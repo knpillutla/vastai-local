@@ -1,0 +1,9 @@
+.git
+.gitignore
+.vast_instances*.json
+config.toml
+*.bat
+*.md
+__pycache__
+**/__pycache__
+*.pyc

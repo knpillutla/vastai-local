@@ -1,0 +1,34 @@
+[
+  {
+    "style": "realistic",
+    "prompt": "Photorealistic cinematic live-action shot of a misty mountain lake at sunrise, a wooden rowboat gliding smoothly across glassy water, golden sunlight piercing pine trees, 35mm film lens, natural motion."
+  },
+  {
+    "style": "anime",
+    "prompt": "High-budget Japanese 2D anime scene in the style of Studio Ghibli and Makoto Shinkai, a young traveler standing on a windswept grassy hill watching drifting cumulonimbus clouds and a distant red train crossing a bridge, vibrant cel shading, fluttering hair and grass."
+  },
+  {
+    "style": "cartoon",
+    "prompt": "Vibrant Western 2D cartoon animation with bold clean outlines and expressive squash-and-stretch motion, a cheerful fox wearing a red scarf riding a skateboard down a sunny cobblestone street past colorful shops."
+  },
+  {
+    "style": "3d_pixar",
+    "prompt": "3D CGI animated film in Pixar style, a tiny curious robot with glowing blue eyes carefully watering a glowing sprout inside a cozy sunlit greenhouse, soft subsurface scattering, shallow depth of field, smooth cinematic camera orbit."
+  },
+  {
+    "style": "claymation",
+    "prompt": "Handcrafted stop-motion claymation miniature diorama, a plump clay penguin chef flipping a pancake in a tiny rustic kitchen, visible thumbprint clay textures, warm studio lighting, gentle stop-motion frame cadence."
+  },
+  {
+    "style": "cyberpunk_scifi",
+    "prompt": "Futuristic cyberpunk sci-fi city at night in heavy rain, sleek flying vehicles gliding between towering neon holographic skyscrapers, wet street reflections, volumetric fog, dramatic sweeping drone camera shot."
+  },
+  {
+    "style": "watercolor",
+    "prompt": "Animated hand-painted watercolor illustration on textured cold-press paper, a sailing ship crossing gentle painted waves under a swirling sunset sky, soft bleeding pigment edges and flowing brushstrokes."
+  },
+  {
+    "style": "product_commercial",
+    "prompt": "Ultra-sharp macro studio product commercial in slow motion, a luxury glass perfume bottle rotating on dark obsidian stone as crystal-clear water droplets and golden light rays splash dramatically around it."
+  }
+]

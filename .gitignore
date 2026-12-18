@@ -1,0 +1,10 @@
+# Sensitive local config and runtime state
+config.toml
+.vast_instance_state.json
+.vast_idle_tracker.json
+
+# Python artifacts
+__pycache__/
+*.py[cod]
+.venv/
+venv/

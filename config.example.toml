@@ -1,0 +1,123 @@
+# Vast.ai Automation Configuration
+# Copy this file to `config.toml` and fill in your account API key.
+# Never commit `config.toml` to version control.
+
+[account]
+# Get your API key from https://cloud.vast.ai/manage-keys/
+# You can also leave this blank and set the VAST_API_KEY environment variable.
+api_key = "YOUR_VAST_AI_API_KEY"
+api_base_url = "https://console.vast.ai/api/v0"
+# Path to your SSH public key to automatically attach to newly created instances.
+ssh_public_key_path = "~/.ssh/id_ed25519.pub"
+# Optional: Hugging Face access token (required for gated repos like Lightricks/LTX-2.5)
+# Can also be provided via the HF_TOKEN environment variable.
+hf_token = ""
+
+[defaults]
+# Default environment used when --env is not specified ("dev" or "prod")
+env = "dev"
+
+[llm]
+# Optional: API key used by create_story.bat to auto-generate multi-scene storyboards
+# (Can also be set via OPENAI_API_KEY or GEMINI_API_KEY environment variables)
+openai_api_key = ""
+gemini_api_key = ""
+
+[docker]
+# Container registry settings used by build_image.bat and provision_instance.bat
+# For Docker Hub, use registry = "docker.io" and your Docker Hub username.
+# For GitHub Container Registry, use registry = "ghcr.io" and your GitHub username.
+registry = "docker.io"
+username = "YOUR_DOCKER_USERNAME"
+dev_image = "vast-video-dev:cu128"
+prod_image = "vast-video-prod:cu128"
+
+[state]
+# Local file used to remember created instance IDs for easy setup & destruction
+state_file = ".vast_instance_state.json"
+
+# ==============================================================================
+# DEV ENVIRONMENT (default)
+# ==============================================================================
+[env.dev.search]
+# Set machine_id = 0 to pick the cheapest available RTX 5060 Ti 16GB machine
+machine_id = 0
+# Leave gpu_name empty ("") to match any GPU model.
+gpu_name = "RTX 5060 Ti"
+num_gpus = 1
+min_gpu_ram_gb = 16
+max_dph = 0.25
+min_disk_gb = 80
+min_reliability = 0.95
+min_inet_down_mbps = 100
+countries = ["US", "CA", "TR", "KR"]
+exclude_countries = ["CN"]
+verified_only = true
+# "on-demand" or "bid"
+offer_type = "on-demand"
+# RTX 50-series (Blackwell, sm_120) requires CUDA 12.8+
+min_cuda_version = 12.8
+# Maximum number of offers to fetch when searching
+limit = 20
+
+[env.dev.instance]
+# PyTorch 2.7+ with CUDA 12.8 is required for RTX 5060 Ti (Blackwell sm_120)
+image = "pytorch/pytorch:2.7.0-cuda12.8-cudnn9-runtime"
+disk_gb = 80
+# "ssh", "jupyter", or "args"
+runtype = "ssh"
+label = "video-dev-5060ti"
+# Optional shell script/command executed when the container starts
+onstart = ""
+# Optional Vast.ai template hash ID (if set, overrides/supplements image settings)
+template_hash_id = ""
+# Optional environment variables and port mappings
+env = { "-p 8080:8080" = "1", "HF_HOME" = "/workspace/models" }
+# Wait for instance to reach "running" state and print SSH details
+wait_for_ready = true
+ready_timeout_seconds = 300
+poll_interval_seconds = 5
+
+[env.dev.ssh]
+# Alias written into ~/.ssh/config by setup_instance.bat (e.g. `ssh vast-video-dev`)
+alias = "vast-video-dev"
+private_key_path = "~/.ssh/id_ed25519"
+
+# ==============================================================================
+# PROD ENVIRONMENT (RTX 5090 32GB + 320GB disk for LTX-2.5 video generation)
+# ==============================================================================
+[env.prod.search]
+machine_id = 0
+gpu_name = "RTX 5090"
+num_gpus = 1
+min_gpu_ram_gb = 32
+min_cpu_ram_gb = 60
+max_dph = 0.70
+min_disk_gb = 300
+min_reliability = 0.97
+min_inet_down_mbps = 500
+min_inet_up_mbps = 500
+# Restrict to fast US/Canada/Turkiye/South Korea hosts and pick the cheapest
+countries = ["US", "CA", "TR", "KR"]
+exclude_countries = ["CN"]
+verified_only = true
+offer_type = "on-demand"
+min_cuda_version = 12.8
+limit = 20
+
+[env.prod.instance]
+image = "pytorch/pytorch:2.7.0-cuda12.8-cudnn9-runtime"
+disk_gb = 300
+runtype = "ssh"
+label = "video-prod-5090"
+onstart = ""
+template_hash_id = ""
+env = { "-p 8080:8080" = "1", "HF_HOME" = "/workspace/models", "HF_XET_HIGH_PERFORMANCE" = "1" }
+wait_for_ready = true
+ready_timeout_seconds = 900
+poll_interval_seconds = 5
+
+[env.prod.ssh]
+# Alias written into ~/.ssh/config by setup_instance.bat (e.g. `ssh vast-video-prod`)
+alias = "vast-video-prod"
+private_key_path = "~/.ssh/id_ed25519"
