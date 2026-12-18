@@ -66,7 +66,7 @@ def parse_args() -> argparse.Namespace:
         "--type",
         dest="video_type",
         default="skit",
-        help="Content type: skit, dance, shortfilm, music_video, mythology, commercial (default: skit).",
+        help="Content type: skit, dance, shortfilm, music_video, concert, jam_session, devotional, mythology, commercial (default: skit).",
     )
     parser.add_argument(
         "--format",
@@ -165,6 +165,22 @@ def parse_args() -> argparse.Namespace:
         help="Disable automatic last-frame chaining and generate all scene keyframes upfront from character sheets.",
     )
     parser.add_argument(
+        "--restore-chained-frames",
+        action="store_true",
+        help="Run FLUX/Qwen identity-restoration pass on chained last frames (useful for very long 8+ hop continuous scenes; off by default since -sseof -0.20 frames are already crisp).",
+    )
+    parser.add_argument(
+        "--end-frames",
+        action="store_true",
+        help="Start+End keyframe interpolation mode (K0->K1, K1->K2, ...): LLM generates start & end poses per scene, upfront keyframes are generated for every boundary, and Scene N+1 starts from Scene N's exact end keyframe.",
+    )
+    parser.add_argument(
+        "--end-image-strength",
+        type=float,
+        default=0.9,
+        help="Ending keyframe conditioning strength for --end-frames (default: 0.9 for smooth fluid arrival).",
+    )
+    parser.add_argument(
         "--no-audio",
         action="store_true",
         help="Strip audio track from every generated MP4 so you can mix your own music with ffmpeg.",
@@ -196,6 +212,11 @@ def parse_args() -> argparse.Namespace:
         choices=["none", "1080p", "4k"],
         default="none",
         help="Optional fast Lanczos+sharpen upscale of the final stitched video ('1080p' or '4k').",
+    )
+    parser.add_argument(
+        "--tight-cuts",
+        action="store_true",
+        help="Trim excess trailing silence beyond ~1.2s after speech ends on middle shots (~1.8s on final shot) for snappy Shorts pacing.",
     )
     parser.add_argument("--storyboard-file", default=None, help="Use an existing storyboard.json instead of generating one.")
     parser.add_argument("--dry-run", action="store_true", help="Generate and save storyboard.json without calling the video API.")
@@ -254,7 +275,83 @@ TYPE_DIRECTIVES: dict[str, tuple[str, str]] = {
         "VISUAL IMPACT IS #1: Use ultra-crisp hero framing, slow-motion kinetic reveals, dramatic studio lighting, "
         "and punchy sound design.",
     ),
+    "concert": (
+        "world-class live concert & festival film director",
+        "LIVE STAGE ENERGY & LIGHTING ARE #1: Direct electrifying live concert cinematography — soaring wide stage "
+        "reveals, tight performer/DJ/vocalist close-ups with passionate expressions, synchronized volumetric laser "
+        "beams, crowd silhouettes, smoke/haze, and booming live music/vocals/crowd acoustics synced to the beat. "
+        "Do NOT force spoken conversation unless requested.",
+    ),
+    "jam_session": (
+        "acclaimed live-studio music & acoustic jam-session director",
+        "CASUAL BAND / FRIENDS MUSICAL CHEMISTRY & GROOVE ARE #1: Capture a band or group of friends casually hanging out, "
+        "singing together, and jamming live with acoustic/live instruments (acoustic guitar, tabla/cajon, bamboo flute, "
+        "keyboard, percussion) in a cozy studio, living room, or terrace — musicians locking eyes, smiling, nodding to the "
+        "rhythm, sharing chorus vocals, expressive natural singing, authentic live room acoustics, and smooth cinematic "
+        "slider moves. Keep instruments and hand positions physically grounded and consistent across scenes.",
+    ),
+    "devotional": (
+        "reverent spiritual, devotional & mythological music video director",
+        "SACRED DEVOTION & SPIRITUAL AWE ARE #1: Blend authentic devotional/spiritual reverence with epic mythological "
+        "imagery — glowing temple oil lamps (diyas), rising incense smoke, sacred chants/bhajans/mantras/devotional "
+        "singing vocals, serene or transcendent expressions (NEVER casual goofy grinning), luminous divine rays, "
+        "sacred iconography, flowing silk garments, and slow majestic camera movements synced to resonant devotional music.",
+    ),
 }
+
+
+def _style_visual_directives(style: str) -> tuple[str, str]:
+    """Return (turnaround_sheet_style, scene_frame_style) tailored to --style (anime, 3d_pixar, realistic, etc.)."""
+    s = (style or "realistic").lower().strip()
+    if s == "anime":
+        return (
+            "high-budget Japanese 2D cel-shaded anime character turnaround sheet, crisp clean ink lineart, vibrant anime shading, expressive anime eyes, Makoto Shinkai / Studio Ghibli quality, NOT live-action photo or 3D CGI",
+            "high-budget Japanese 2D cel-shaded anime film still, crisp clean ink lineart, rich hand-painted anime backgrounds, expressive anime faces, Makoto Shinkai / Studio Ghibli quality, NOT live-action photo or 3D CGI",
+        )
+    if s == "cartoon":
+        return (
+            "vibrant 2D animated series character model sheet, bold clean ink outlines, expressive cartoon proportions, crisp cel shading, NOT live-action photo",
+            "vibrant 2D animated cartoon film still, bold clean ink outlines, expressive cartoon styling, rich colorful painted backgrounds, NOT live-action photo",
+        )
+    if s == "3d_pixar":
+        return (
+            "high-end 3D animated feature film character turnaround sheet, Pixar / DreamWorks stylized 3D rendering, soft subsurface scattering, appealing expressive stylized proportions",
+            "high-end 3D animated feature film still, Pixar / DreamWorks cinematic 3D rendering, rich global illumination, expressive stylized characters",
+        )
+    if s == "claymation":
+        return (
+            "handcrafted stop-motion claymation character turnaround sheet, tactile sculpted clay textures, miniature studio lighting, Aardman / Laika style",
+            "handcrafted stop-motion claymation film still, tactile sculpted clay characters, miniature handcrafted sets, Aardman / Laika stop-motion lighting",
+        )
+    if s == "watercolor":
+        return (
+            "hand-painted watercolor illustration character turnaround sheet, delicate ink outlines, luminous watercolor washes on textured paper",
+            "hand-painted watercolor storybook film still, delicate ink outlines, luminous watercolor washes, textured watercolor paper",
+        )
+    if s == "mythological_realism":
+        return (
+            "epic live-action mythological cinema character turnaround sheet, IMAX 65mm photography, photorealistic natural skin texture, noble commanding physique and presence, subtle film grain, NOT plastic or video-game CGI",
+            "epic live-action mythological IMAX 65mm cinema still (Baahubali / Dune production scale), photorealistic natural skin texture, monumental ancient stone architecture, volumetric god-rays, dramatic fire/ash/mist atmosphere, commanding posture, rich film grain, NOT plastic or video-game CGI",
+        )
+    if s == "cyberpunk_scifi":
+        return (
+            "cinematic live-action cyberpunk sci-fi character turnaround sheet, 35mm anamorphic photography, sharp natural skin texture, subtle film grain, NOT plastic or CGI",
+            "cinematic live-action cyberpunk sci-fi IMAX film still, 35mm anamorphic lens, rich neon reflections, rain-slicked futuristic streets, atmospheric haze, sharp natural skin texture, subtle film grain, NOT plastic",
+        )
+    if s == "psytrance_concert":
+        return (
+            "cinematic live-action festival performer character turnaround sheet, 35mm photography, sharp natural skin texture, vibrant UV neon rim light, subtle film grain, NOT plastic or CGI",
+            "epic live psytrance music festival concert film still, 35mm anamorphic lens, colossal neon laser beams, volumetric stage haze, holographic geometric visuals, glowing crowd silhouettes, sharp natural skin texture, subtle film grain, NOT plastic",
+        )
+    if s == "noir":
+        return (
+            "classic black-and-white 35mm film noir character turnaround sheet, crisp natural skin texture, monochrome contrast, subtle film grain",
+            "classic black-and-white 35mm film noir cinema still, dramatic chiaroscuro lighting, crisp monochrome film grain",
+        )
+    return (
+        "raw candid 35mm DSLR photograph, natural skin pores and texture, subtle film grain, NOT airbrushed or 3D CGI",
+        "raw candid 35mm cinema still photograph shot on a 50mm eye-level lens, natural skin pores, accurate realistic human head-to-shoulder proportions (NO oversized heads or wide-angle distortion), subtle film grain, NOT plastic or CGI",
+    )
 
 
 def _llm_prompt_instructions(
@@ -267,6 +364,7 @@ def _llm_prompt_instructions(
     video_type: str = "skit",
     video_format: str = "long",
     native_script: bool = False,
+    end_frames: bool = False,
 ) -> str:
     role_desc, type_focus = TYPE_DIRECTIVES.get(
         video_type.lower().strip(),
@@ -292,11 +390,11 @@ def _llm_prompt_instructions(
         )
         dur_schema = "<integer 3..12 chosen naturally for this scene>"
 
-    if video_type.lower().strip() in {"dance", "music_video"}:
+    if video_type.lower().strip() in {"dance", "music_video", "concert", "jam_session", "devotional"}:
         lang_line = (
-            f"4. Music & vocal style: Incorporate authentic {language} musical/rhythmic vibes and vocals if applicable.\n"
+            f"4. Music, vocals & chants: Incorporate authentic {language} musical/rhythmic vibes, live instruments, and devotional/song vocals if applicable.\n"
             if language
-            else "4. Include vivid musical, rhythmic, and ambient sound cues synced to the dance choreography.\n"
+            else "4. Include vivid musical, rhythmic, live instrument, vocal, and ambient sound cues synced to the performance.\n"
         )
     elif language:
         script_rule = (
@@ -342,6 +440,7 @@ def _llm_prompt_instructions(
         else "WIDESCREEN 16:9 FORMAT (YouTube / Cinema, 1280x768 / 1920x1088): Compose rich horizontal cinematic framing.\n"
     )
 
+    sheet_style_desc, _ = _style_visual_directives(style)
     rand_letters = ", ".join(random.sample("BCDGHJKLMNPQRSTVY", 3))
     return (
         f"You are a {role_desc} {scene_intro} for the theme:\n"
@@ -366,9 +465,10 @@ def _llm_prompt_instructions(
         "embroidered kurtis, stylish tailored shirts/jackets/kurtas, chic modern wear, statement earrings/jhumkas, "
         "delicate bangles, sleek wristwatches, subtle necklaces — NEVER bland plain white/gray/beige t-shirts or dull "
         "sweatpants unless the theme asks for it; vary colors widely across stories and avoid defaulting to yellow/gold). "
-        "Choose lighting and color temperature that genuinely match the scene's mood, time of day, and context (e.g., clean "
-        "natural white daylight for daytime scenes without accidental yellow/sepia cast, warm ambient lamps/moonlight for "
-        "intimate night scenes, golden hour for sunset, neon for cyberpunk). "
+        "Choose lighting and color temperature that genuinely match the scene's mood, time of day, and context — for daytime "
+        "scenes, write 'crisp bright natural white daylight' (NEVER write 'golden morning sunlight', 'warm golden light', "
+        "or 'golden hour' on daytime skits, and avoid defaulting to mustard-yellow/gold outfits!). Use warm lamps/moonlight "
+        "ONLY for night/intimate scenes, golden hour ONLY when sunset is requested, and neon ONLY for cyberpunk/concerts. "
         "Fill indoor home settings with warm, lived-in homely decor (colorful cushions, framed art, brass/copper accents, "
         "fresh flowers, curtains, mugs, books, kitchen jars, lush plants) and flattering front/side lighting "
         "(avoid harsh backlighting that washes out faces). Carry the EXACT same outfits, room decor, active props, and "
@@ -412,10 +512,13 @@ def _llm_prompt_instructions(
         "and held props across every scene. "
         "1 SPEAKER PER SHOT, DIALOGUE PACING & LAST-FRAME CONTINUATION (ZERO SPEAKER SWAPS OR CUTOFFS): Write natural, witty, "
         "expressive dialogue spoken at normal human conversational speed. STRICTLY USE ONLY 1 SPEAKER PER 5-8s SHOT (the other "
-        "character listens, smiles, or chuckles silently — NEVER cram 2 back-and-forth speakers into one clip, which causes "
-        "LTX-2.5 to swap voices or clip the final syllable!). Anchor the speaker by BOTH screen side AND outfit (e.g., "
+        "character listens, smiles, or reacts naturally — NEVER cram 2 back-and-forth speakers into one clip, which causes "
+        "LTX-2.5 to swap voices or clip the final syllable!). For post-dialogue reaction beats in skits, prefer subtle, "
+        "natural, charming reactions (a soft blushing smile, shy smirk, playful eyebrow raise, or warm quiet smile — do NOT "
+        "write loud wide-open-mouth 'hearty laughter' at the end of every scene unless a big punchline truly calls for it!). "
+        "Anchor the speaker by BOTH screen side AND outfit (e.g., "
         "'On the left, Nikhila (woman in teal kurti) speaks softly... while on the right, Rishi (man in beige shirt) listens "
-        "silently with a warm smile.') so every line PLUS a full 1.5s reaction beat finish comfortably! "
+        "silently with a warm smile.') so every line PLUS a ~1s natural smile beat finish comfortably! "
         "When Shot N+1 is an unbroken direct continuation of Shot N in the exact same camera angle & moment (e.g., "
         "Character B immediately replying right after Character A finishes), set `\"continue_from_previous_frame\": true` "
         "so Shot N+1 starts seamlessly from the exact last frame of Shot N's video. When Shot N+1 changes camera angle, "
@@ -436,7 +539,7 @@ def _llm_prompt_instructions(
         "    {\n"
         '      "name": "Character first name (e.g. Karthik)",\n'
         '      "description": "Exact age, ethnicity, height/body composition, facial features, skin tone, and hairstyle (NO story costume here)",\n'
-        '      "turnaround_prompt": "Full-body character turnaround reference sheet of this single person on a neutral light-gray background, wearing plain form-fitting light-gray t-shirt and plain dark fitted trousers so exact body shape, proportions, height, face, and hairstyle are clearly visible across 3 crisp views side-by-side: full-body front, full-body 3/4 side profile, and full-body back view, raw candid 35mm DSLR photograph, natural skin pores and texture, subtle film grain, NOT airbrushed or 3D CGI, NO text or labels"\n'
+        f'      "turnaround_prompt": "Full-body character turnaround reference sheet of this single person on a neutral light-gray background, wearing plain form-fitting light-gray t-shirt and plain dark fitted trousers so exact body shape, proportions, height, face, and hairstyle are clearly visible across 3 crisp views side-by-side: full-body front, full-body 3/4 side profile, and full-body back view, {sheet_style_desc}, NO text or labels"\n'
         "    }\n"
         "  ],\n"
         '  "scenes": [\n'
@@ -449,7 +552,12 @@ def _llm_prompt_instructions(
         '      "continue_from_previous_frame": false,\n'
         '      "outfits": "MANDATORY exact color, fabric, pattern, sleeve length, and accessories (earrings, bangles, watch) for EVERY character — NEVER vague outfits without color/accessories; copy VERBATIM from previous scene when same_outfit_as_previous is true",\n'
         '      "keyframe_prompt": "Starting still frame for this scene (exact camera angle, pose, setting, lighting, and exact story outfits for frame 0, NO text/watermarks)",\n'
-        '      "prompt": "Complete self-contained LTX-2.5 video + audio prompt"\n'
+        + (
+            '      "end_keyframe_prompt": "Ending still frame for this scene at the EXACT SAME camera scale, room, lighting, and outfits showing the natural ending pose/expression after this clip finishes (will seamlessly serve as Scene N+1 start frame when same_outfit_as_previous is true — keep pose transition smooth and physically grounded, NO text/watermarks)",\n'
+            if end_frames
+            else ""
+        )
+        + '      "prompt": "Complete self-contained LTX-2.5 video + audio prompt"\n'
         "    }\n"
         "  ]\n"
         "}"
@@ -467,9 +575,10 @@ def generate_storyboard_gemini(
     video_type: str = "skit",
     video_format: str = "long",
     native_script: bool = False,
+    end_frames: bool = False,
 ) -> dict:
     prompt_text = _llm_prompt_instructions(
-        theme, num_scenes, duration, style, language, total_duration, video_type, video_format, native_script=native_script
+        theme, num_scenes, duration, style, language, total_duration, video_type, video_format, native_script=native_script, end_frames=end_frames
     )
     last_exc: Exception | None = None
     for model_name in ("gemini-flash-latest", "gemini-3.5-flash", "gemini-3.5-flash-lite"):
@@ -505,6 +614,7 @@ def generate_storyboard_openai(
     video_type: str = "skit",
     video_format: str = "long",
     native_script: bool = False,
+    end_frames: bool = False,
 ) -> dict:
     body = {
         "model": "gpt-4o-mini",
@@ -520,7 +630,7 @@ def generate_storyboard_openai(
             {
                 "role": "user",
                 "content": _llm_prompt_instructions(
-                    theme, num_scenes, duration, style, language, total_duration, video_type, video_format, native_script=native_script
+                    theme, num_scenes, duration, style, language, total_duration, video_type, video_format, native_script=native_script, end_frames=end_frames
                 ),
             },
         ],
@@ -933,12 +1043,16 @@ def generate_scene_keyframe(
     seed: int = 42,
     setting: str = "",
     ref_labels: list[str] | None = None,
+    style: str = "realistic",
+    anchor_prev_for_flux: bool = False,
 ) -> Path | None:
     """Generate a character-consistent scene keyframe using selected cloud or local Vast.ai GPU backend."""
     width, height = (1024, 1536) if video_format == "short" else (1536, 1024)
     aspect_desc = "9:16 vertical portrait" if video_format == "short" else "16:9 widescreen"
-    # For FLUX.2-klein, pass ONLY character sheets (not prev_keyframe) so it doesn't clone the previous scene's pose
-    local_refs = list(ref_images) if image_backend == "flux" else (list(ref_images) + ([prev_keyframe] if prev_keyframe and prev_keyframe.exists() else []))
+    # For FLUX.2-klein, pass ONLY character sheets for fresh scenes (prevents pose cloning),
+    # EXCEPT when generating a matching end_keyframe where we MUST lock the exact table/furniture/camera layout of start_keyframe!
+    use_prev = prev_keyframe and prev_keyframe.exists() and (image_backend != "flux" or anchor_prev_for_flux)
+    local_refs = list(ref_images) + ([prev_keyframe] if use_prev else [])
     if ref_labels:
         mapping_str = " ".join(
             f"Reference Image {i + 1} is {lbl}." for i, lbl in enumerate(ref_labels[: len(ref_images)])
@@ -957,9 +1071,12 @@ def generate_scene_keyframe(
         mapping_line = "Keep each character's exact face, gender, build, and proportions locked to their reference image. "
     setting_line = f"Environment (IGNORE the plain gray studio wall in the reference sheets): {setting}. " if setting else ""
     mood_check = f"{setting} {scene_prompt}".lower()
-    is_dark_or_warm = any(
-        k in mood_check
-        for k in ("night", "midnight", "sunset", "sunrise", "golden hour", "candle", "neon", "moonlight", "dimly lit", "evening lamp")
+    is_dark_or_warm = (
+        (style or "").lower().strip() in {"mythological_realism", "cyberpunk_scifi", "noir", "psytrance_concert"}
+        or any(
+            k in mood_check
+            for k in ("night", "midnight", "sunset", "sunrise", "golden hour", "candle", "neon", "moonlight", "dimly lit", "evening lamp", "temple", "fire", "torch", "storm", "divine")
+        )
     )
     lighting_cue = (
         "lighting and color temperature strictly matching the scene's mood and setting"
@@ -971,20 +1088,38 @@ def generate_scene_keyframe(
         "contact with each other (NEVER standing stiffly side-by-side facing straight into the camera lens), with BOTH "
         "characters' faces in crisp, sharp focus (f/5.6 deep focus — NEVER blur or soft-focus either person's face). "
         if len(ref_images) >= 2
-        else ""
+        else "SOLO CHARACTER SHOT: Depict ONLY ONE SINGLE PERSON in the entire frame — DO NOT draw multiple views, twins, or duplicate copies of this character from the multi-view turnaround sheet! "
     )
+    # Align outfit description order to match Reference Image 1 (LEFT) -> Reference Image 2 (RIGHT) so FLUX never swaps outfits!
+    ordered_outfits = outfits
+    if outfits and ref_labels and len(ref_labels) >= 2:
+        parts = [p.strip() for p in re.split(r"(?<=[.;])\s+", outfits) if p.strip()]
+        if len(parts) >= 2:
+            matched_parts: list[str] = []
+            used_idx: set[int] = set()
+            for idx_lbl, lbl in enumerate(ref_labels[: len(ref_images)], start=1):
+                first_name = lbl.split("(")[0].strip().lower()
+                side_tag = "LEFT person" if idx_lbl == 1 else ("RIGHT person" if idx_lbl == 2 else f"Person {idx_lbl}")
+                for pi, ptxt in enumerate(parts):
+                    if pi not in used_idx and first_name and first_name in ptxt.lower():
+                        matched_parts.append(f"{side_tag} (Reference Image {idx_lbl}): {ptxt}")
+                        used_idx.add(pi)
+                        break
+            if matched_parts:
+                leftover = [parts[pi] for pi in range(len(parts)) if pi not in used_idx]
+                ordered_outfits = " ".join(matched_parts + leftover)
+
+    _, frame_style_desc = _style_visual_directives(style)
     local_prompt = (
         f"{mapping_line}"
         f"Ignore the plain gray studio t-shirt/pants in the reference sheets; dress each character strictly in their own "
         f"vibrant, colorful, stylish, elegant outfit with tasteful accessories (zero bland loungewear unless requested; "
-        f"NO color/pattern bleed between people): {outfits or 'vibrant colorful stylish outfits with tasteful accessories'}. "
+        f"NO color/pattern bleed between people): {ordered_outfits or 'vibrant colorful stylish outfits with tasteful accessories'}. "
         f"{setting_line}"
         f"{eyeline_line}"
-        f"Generate a single {aspect_desc} raw candid 35mm cinema still photograph of attractive, charismatic, well-groomed, "
-        f"stylish actors shot on a 50mm eye-level lens with {lighting_cue}, natural skin pores, accurate realistic human "
-        f"head-to-shoulder proportions (NO oversized heads or wide-angle distortion), anatomically natural hands and arms "
-        f"cleanly separated from clothing with simple physically grounded props (NO floating cups or broken mid-air pours), "
-        f"subtle film grain, NOT plastic or CGI:\n{scene_prompt}"
+        f"Generate a single {aspect_desc} {frame_style_desc} of attractive, charismatic, well-groomed, stylish characters "
+        f"with {lighting_cue}, anatomically natural hands and arms cleanly separated from clothing with simple physically "
+        f"grounded props (NO floating cups or broken mid-air pours):\n{scene_prompt}"
     )
 
     if image_backend in LOCAL_GPU_IMAGE_BACKENDS:
@@ -1052,6 +1187,7 @@ def generate_storyboard_local_router(args: argparse.Namespace) -> dict | None:
         "total_duration": args.total_duration,
         "model": args.llm_model,
         "native_script": bool(args.native_script),
+        "end_frames": bool(args.end_frames),
     }
     headers = {"Content-Type": "application/json", "Accept": "application/json"}
     if args.api_key:
@@ -1094,7 +1230,7 @@ def build_storyboard(args: argparse.Namespace) -> dict:
         print(f"Generating '{args.video_type}' storyboard using Gemini API...")
         try:
             return generate_storyboard_gemini(
-                gemini_key, args.theme, args.scenes, args.duration, args.style, args.language, args.total_duration, args.video_type, args.video_format, native_script=bool(args.native_script)
+                gemini_key, args.theme, args.scenes, args.duration, args.style, args.language, args.total_duration, args.video_type, args.video_format, native_script=bool(args.native_script), end_frames=bool(args.end_frames)
             )
         except Exception as exc:
             print(f"Warning: Gemini API failed ({exc}); trying next backend...", file=sys.stderr)
@@ -1103,7 +1239,7 @@ def build_storyboard(args: argparse.Namespace) -> dict:
         print(f"Generating '{args.video_type}' storyboard using OpenAI API...")
         try:
             return generate_storyboard_openai(
-                openai_key, args.theme, args.scenes, args.duration, args.style, args.language, args.total_duration, args.video_type, args.video_format, native_script=bool(args.native_script)
+                openai_key, args.theme, args.scenes, args.duration, args.style, args.language, args.total_duration, args.video_type, args.video_format, native_script=bool(args.native_script), end_frames=bool(args.end_frames)
             )
         except Exception as exc:
             print(f"Warning: OpenAI API failed ({exc}); trying next backend...", file=sys.stderr)
@@ -1120,6 +1256,34 @@ def build_storyboard(args: argparse.Namespace) -> dict:
     fallback_dur = args.duration or 8
     fallback_scenes = args.scenes or (max(2, round(args.total_duration / fallback_dur)) if args.total_duration else 4)
     return generate_storyboard_fallback(f"{args.theme} {args.language}".strip(), fallback_scenes, fallback_dur, args.style)
+
+
+def _match_color_balance(target_path: Path, anchor_path: Path, strength: float = 0.85) -> bool:
+    """Match target image's per-channel RGB mean/std to anchor image so chained scenes never drift yellow/goldish."""
+    if not target_path.exists() or not anchor_path.exists() or target_path.resolve() == anchor_path.resolve():
+        return False
+    try:
+        import numpy as np  # type: ignore
+        from PIL import Image  # type: ignore
+
+        tgt_im = Image.open(target_path).convert("RGB")
+        ref_im = Image.open(anchor_path).convert("RGB")
+        tgt = np.asarray(tgt_im, dtype=np.float32)
+        ref = np.asarray(ref_im, dtype=np.float32)
+
+        t_mean = tgt.mean(axis=(0, 1), keepdims=True)
+        t_std = np.maximum(tgt.std(axis=(0, 1), keepdims=True), 1.0)
+        r_mean = ref.mean(axis=(0, 1), keepdims=True)
+        r_std = np.maximum(ref.std(axis=(0, 1), keepdims=True), 1.0)
+
+        # Clamp std ratio so contrast never blows out if framing shifts slightly
+        scale = np.clip(r_std / t_std, 0.75, 1.33)
+        matched = (tgt - t_mean) * scale + r_mean
+        blended = np.clip(tgt * (1.0 - strength) + matched * strength, 0.0, 255.0).astype(np.uint8)
+        Image.fromarray(blended, mode="RGB").save(target_path, format="PNG")
+        return True
+    except Exception:
+        return False
 
 
 def extract_last_frame(mp4_path: Path, dest_png: Path, ssh_alias: str | None = None) -> Path | None:
@@ -1139,24 +1303,119 @@ def extract_last_frame(mp4_path: Path, dest_png: Path, ssh_alias: str | None = N
             pass
     if not ssh_alias:
         return None
-    remote_tmp = f"/tmp/vast_lastframe_{int(time.time())}"
+    ssh_opts = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"]
+    for attempt in range(2):
+        remote_tmp = f"/tmp/vast_lastframe_{int(time.time())}_{attempt}"
+        try:
+            subprocess.run(["ssh", *ssh_opts, "-T", ssh_alias, f"mkdir -p {remote_tmp}"], check=True, capture_output=True, timeout=45)
+            subprocess.run(["scp", *ssh_opts, str(mp4_path), f"{ssh_alias}:{remote_tmp}/in.mp4"], check=True, capture_output=True, timeout=90)
+            subprocess.run(
+                [
+                    "ssh",
+                    *ssh_opts,
+                    "-T",
+                    ssh_alias,
+                    f"ffmpeg -y -loglevel error -sseof -0.20 -i {remote_tmp}/in.mp4 -frames:v 1 -q:v 2 {remote_tmp}/last.png",
+                ],
+                check=True,
+                capture_output=True,
+                timeout=60,
+            )
+            subprocess.run(["scp", *ssh_opts, f"{ssh_alias}:{remote_tmp}/last.png", str(dest_png)], check=True, capture_output=True, timeout=60)
+            subprocess.run(["ssh", *ssh_opts, "-T", ssh_alias, f"rm -rf {remote_tmp}"], check=False, capture_output=True, timeout=30)
+            if dest_png.exists() and dest_png.stat().st_size > 0:
+                return dest_png
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            continue
+    return None
+
+
+def trim_trailing_silence(
+    mp4_path: Path,
+    *,
+    tail_sec: float = 1.2,
+    ssh_alias: str | None = None,
+) -> bool:
+    """Optionally trim excess trailing silence beyond `tail_sec` after the last spoken audio."""
+    if not mp4_path.exists() or mp4_path.stat().st_size == 0:
+        return False
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg:
+        try:
+            probe = subprocess.run(
+                [ffmpeg, "-i", str(mp4_path), "-af", "silencedetect=n=-32dB:d=0.4", "-f", "null", "-"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            log = probe.stderr or ""
+            dur_m = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", log)
+            if not dur_m:
+                return False
+            total_dur = int(dur_m.group(1)) * 3600 + int(dur_m.group(2)) * 60 + float(dur_m.group(3))
+            starts = [float(x) for x in re.findall(r"silence_start:\s*([0-9.]+)", log)]
+            ends = [float(x) for x in re.findall(r"silence_end:\s*([0-9.]+)", log)]
+            if not starts:
+                return False
+            trailing_start = starts[-1]
+            if len(ends) >= len(starts) and (total_dur - ends[-1]) > 0.35:
+                return False
+            cut_at = round(trailing_start + tail_sec, 2)
+            if trailing_start >= 1.5 and (total_dur - cut_at) >= 0.35:
+                tmp_out = mp4_path.with_suffix(".tight.mp4")
+                subprocess.run(
+                    [ffmpeg, "-y", "-loglevel", "error", "-i", str(mp4_path), "-t", str(cut_at), "-c", "copy", str(tmp_out)],
+                    check=True,
+                    capture_output=True,
+                )
+                if tmp_out.exists() and tmp_out.stat().st_size > 0:
+                    tmp_out.replace(mp4_path)
+                    print(f"  -> Tight cut: trimmed {mp4_path.name} ({total_dur:.1f}s -> {cut_at:.1f}s)")
+                    return True
+        except Exception:
+            return False
+        return False
+
+    if not ssh_alias:
+        return False
+    ssh_opts = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"]
+    remote_dir = f"/tmp/vast_tight_{int(time.time())}"
     try:
-        subprocess.run(["ssh", ssh_alias, f"mkdir -p {remote_tmp}"], check=True, capture_output=True)
-        subprocess.run(["scp", str(mp4_path), f"{ssh_alias}:{remote_tmp}/in.mp4"], check=True, capture_output=True)
-        subprocess.run(
-            [
-                "ssh",
-                ssh_alias,
-                f"ffmpeg -y -loglevel error -sseof -0.20 -i {remote_tmp}/in.mp4 -frames:v 1 -q:v 2 {remote_tmp}/last.png",
-            ],
-            check=True,
-            capture_output=True,
+        subprocess.run(["ssh", *ssh_opts, "-T", ssh_alias, f"mkdir -p {remote_dir}"], check=True, capture_output=True, timeout=30)
+        subprocess.run(["scp", *ssh_opts, str(mp4_path), f"{ssh_alias}:{remote_dir}/in.mp4"], check=True, capture_output=True, timeout=90)
+        py_trim = (
+            "import re, subprocess, sys\n"
+            f"tail = {tail_sec}\n"
+            "p = subprocess.run(['ffmpeg','-i',sys.argv[1],'-af','silencedetect=n=-32dB:d=0.4','-f','null','-'], capture_output=True, text=True)\n"
+            "log = p.stderr or ''\n"
+            "dm = re.search(r'Duration:\\s*(\\d+):(\\d+):(\\d+(?:\\.\\d+)?)', log)\n"
+            "if not dm: sys.exit(0)\n"
+            "tot = int(dm.group(1))*3600 + int(dm.group(2))*60 + float(dm.group(3))\n"
+            "starts = [float(x) for x in re.findall(r'silence_start:\\s*([0-9.]+)', log)]\n"
+            "ends = [float(x) for x in re.findall(r'silence_end:\\s*([0-9.]+)', log)]\n"
+            "if not starts or (len(ends) >= len(starts) and (tot - ends[-1]) > 0.35): sys.exit(0)\n"
+            "cut = round(starts[-1] + tail, 2)\n"
+            "if starts[-1] >= 1.5 and (tot - cut) >= 0.35:\n"
+            "  subprocess.run(['ffmpeg','-y','-loglevel','error','-i',sys.argv[1],'-t',str(cut),'-c','copy',sys.argv[2]], check=True)\n"
+            "  print(f'TRIMMED:{tot:.1f}:{cut:.1f}')\n"
         )
-        subprocess.run(["scp", f"{ssh_alias}:{remote_tmp}/last.png", str(dest_png)], check=True, capture_output=True)
-        subprocess.run(["ssh", ssh_alias, f"rm -rf {remote_tmp}"], check=False, capture_output=True)
-        return dest_png if dest_png.exists() and dest_png.stat().st_size > 0 else None
-    except subprocess.CalledProcessError:
-        return None
+        res = subprocess.run(
+            ["ssh", *ssh_opts, "-T", ssh_alias, f"python3 -c {json.dumps(py_trim)} {remote_dir}/in.mp4 {remote_dir}/out.mp4"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+        m_trim = re.search(r"TRIMMED:([0-9.]+):([0-9.]+)", res.stdout or "")
+        if m_trim:
+            subprocess.run(["scp", *ssh_opts, f"{ssh_alias}:{remote_dir}/out.mp4", str(mp4_path)], check=True, capture_output=True, timeout=90)
+            print(f"  -> Tight cut: trimmed {mp4_path.name} ({m_trim.group(1)}s -> {m_trim.group(2)}s)")
+            subprocess.run(["ssh", *ssh_opts, "-T", ssh_alias, f"rm -rf {remote_dir}"], check=False, capture_output=True, timeout=30)
+            return True
+        subprocess.run(["ssh", *ssh_opts, "-T", ssh_alias, f"rm -rf {remote_dir}"], check=False, capture_output=True, timeout=30)
+    except Exception:
+        return False
+    return False
 
 
 def mix_bgm_audio(
@@ -1431,17 +1690,28 @@ def main() -> int:
         print(f'  create_story.bat --storyboard-file "{sb_path}"')
         return 0
 
-    # 1) Always pre-load any existing per-scene keyframes already saved in story_dir
+    # 1) Always pre-load any existing per-scene start & end keyframes already saved in story_dir
+    use_end_frames = bool(args.end_frames) or any(bool(sc.get("end_keyframe_prompt")) for sc in scenes)
     scene_keyframes: dict[int, Path] = {}
+    scene_end_keyframes: dict[int, Path] = {}
     for sc in scenes:
         num = int(sc["scene_number"])
         existing_kf = story_dir / f"scene_{num:02d}_keyframe.png"
         if existing_kf.exists() and existing_kf.stat().st_size > 0:
             print(f"Reusing existing keyframe -> {existing_kf.name}")
             scene_keyframes[num] = existing_kf
+        existing_end_kf = story_dir / f"scene_{num:02d}_end_keyframe.png"
+        if existing_end_kf.exists() and existing_end_kf.stat().st_size > 0:
+            print(f"Reusing existing end keyframe -> {existing_end_kf.name}")
+            scene_end_keyframes[num] = existing_end_kf
 
-    # 2) Only generate character sheets & missing keyframes if any scene lacks a keyframe
-    missing_nums = [int(sc["scene_number"]) for sc in scenes if int(sc["scene_number"]) not in scene_keyframes]
+    # 2) Only generate character sheets & missing keyframes if any scene lacks a start (or end) keyframe
+    missing_nums = [
+        int(sc["scene_number"])
+        for sc in scenes
+        if (int(sc["scene_number"]) not in scene_keyframes)
+        or (use_end_frames and int(sc["scene_number"]) not in scene_end_keyframes)
+    ]
     gemini_key, openai_key = get_llm_keys(args.config)
     vast_api_url = _resolve_vast_api_url(args)
     image_backend = args.image_backend
@@ -1581,11 +1851,11 @@ def main() -> int:
                     if len(char_descs) >= 2
                     else ""
                 )
+                _, direct_frame_style = _style_visual_directives(str(sc.get("style") or args.style))
                 direct_prompt = (
-                    f"Single {aspect_desc} raw candid 35mm cinema still photograph shot on a 50mm eye-level lens with "
-                    f"lighting and color temperature strictly matching the scene's mood and setting, natural skin "
-                    f"pores, realistic human proportions, anatomically natural hands and grounded props, subtle film "
-                    f"grain, NOT plastic or CGI, NO text or watermarks. "
+                    f"Single {aspect_desc} {direct_frame_style} with "
+                    f"lighting and color temperature strictly matching the scene's mood and setting, "
+                    f"anatomically natural hands and grounded props, NO text or watermarks. "
                     f"{cast_line}{outfit_line}{setting_line}{eyeline_line}{kf_prompt}"
                 )
 
@@ -1615,79 +1885,153 @@ def main() -> int:
                     scene_keyframes[num] = kf
         elif ref_images and not args.no_auto_image and has_img_backend:
             edit_backend = args.edit_backend_image
-            print(f"\n=== Generating character-consistent per-scene keyframes (edit backend: {edit_backend}) ===")
+            mode_label = "start+end boundary keyframes (K0->K1->K2...)" if use_end_frames else "per-scene keyframes"
+            print(f"\n=== Generating character-consistent {mode_label} (edit backend: {edit_backend}) ===")
             last_keyframe: Path | None = None
+            upfront_color_anchor: Path | None = None
             for sc in scenes:
                 num = int(sc["scene_number"])
+                carry_outfit = bool(sc.get("same_outfit_as_previous", num > 1))
+                outfits = str(sc.get("outfits") or "").strip()
+
+                # In --end-frames mode, Scene N (same location) starts from Scene N-1's exact end keyframe!
+                if use_end_frames and num > 1 and carry_outfit and (num - 1) in scene_end_keyframes and num not in scene_keyframes:
+                    scene_keyframes[num] = scene_end_keyframes[num - 1]
+                    last_keyframe = scene_keyframes[num]
+                    print(f"  Scene {num}: start frame linked seamlessly to Scene {num - 1} end frame -> {scene_keyframes[num].name}")
+
                 if num in scene_keyframes:
                     last_keyframe = scene_keyframes[num]
-                    continue
-                if num > 1 and (
+                    if num == 1 or not carry_outfit:
+                        upfront_color_anchor = scene_keyframes[num]
+                elif not use_end_frames and num > 1 and (
                     bool(sc.get("continue_from_previous_frame", False))
-                    or (args.chain_frames and bool(sc.get("same_outfit_as_previous", True)))
+                    or (args.chain_frames and carry_outfit)
                 ):
                     print(f"  Scene {num}: will chain from Scene {num - 1}'s last video frame at render time.")
                     continue
-                kf_dest = story_dir / f"scene_{num:02d}_keyframe.png"
-                kf_prompt = sc.get("keyframe_prompt") or sc["prompt"]
-                outfits = str(sc.get("outfits") or "").strip()
-                carry_outfit = bool(sc.get("same_outfit_as_previous", num > 1))
-                prev_ref = last_keyframe if carry_outfit else None
-
-                # Filter reference sheets to ONLY characters visible on-screen, and sort them in left-to-right / prompt order
-                # so Reference Image 1 always matches the LEFT character and Reference Image 2 matches the RIGHT character!
-                scene_refs = list(ref_images)
-                scene_labels = list(ref_labels)
-                if isinstance(raw_chars, list) and len(ref_images) == len(raw_chars) and len(ref_images) > 1:
-                    kf_low = kf_prompt.lower()
-                    matched: list[tuple[int, Path, str]] = []
-                    for r_img, r_lbl, ch in zip(ref_images, ref_labels, raw_chars):
-                        cn = str(ch.get("name") or "").strip().lower()
-                        if not cn:
-                            continue
-                        offscreen = any(
-                            pat in kf_low
-                            for pat in (f"{cn} not visible", f"{cn} is not visible", f"{cn} off-screen", f"{cn} is off-screen", f"without {cn}")
-                        )
-                        pos = kf_low.find(cn)
-                        if not offscreen and pos != -1:
-                            # Explicitly honor "on the left, <name>" -> sort first (0), "on the right, <name>" -> sort second (2)
-                            side_rank = 1
-                            if re.search(rf"on the left[^.\n]{{0,40}}\b{re.escape(cn)}\b|\b{re.escape(cn)}\b[^.\n]{{0,25}}on the left|\b{re.escape(cn)}\s*\(left\)", kf_low):
-                                side_rank = 0
-                            elif re.search(rf"on the right[^.\n]{{0,40}}\b{re.escape(cn)}\b|\b{re.escape(cn)}\b[^.\n]{{0,25}}on the right|\b{re.escape(cn)}\s*\(right\)", kf_low):
-                                side_rank = 2
-                            matched.append((side_rank * 100000 + pos, r_img, r_lbl))
-                    if matched:
-                        matched.sort(key=lambda item: item[0])
-                        scene_refs = [m[1] for m in matched]
-                        scene_labels = [m[2] for m in matched]
-
-                t_img = time.perf_counter()
-                kf = generate_scene_keyframe(
-                    gemini_key,
-                    openai_key,
-                    scene_refs,
-                    kf_prompt,
-                    kf_dest,
-                    outfits=outfits,
-                    prev_keyframe=prev_ref,
-                    video_format=video_format,
-                    image_backend=edit_backend,
-                    vast_api_url=vast_api_url,
-                    vast_api_key=args.api_key,
-                    seed=random.randint(1, 999999),
-                    setting=str(storyboard.get("setting") or "").strip(),
-                    ref_labels=scene_labels,
-                )
-                img_sec = round(time.perf_counter() - t_img, 2)
-                if kf and kf.exists():
-                    print(f"  -> Done in {img_sec:.1f}s ({kf.name})")
-                    image_timings.append({"kind": "keyframe", "file": kf.name, "elapsed_sec": img_sec})
-                    scene_keyframes[num] = kf
-                    last_keyframe = kf
                 else:
-                    scene_keyframes[num] = ref_images[0]
+                    kf_dest = story_dir / f"scene_{num:02d}_keyframe.png"
+                    kf_prompt = sc.get("keyframe_prompt") or sc["prompt"]
+                    prev_ref = last_keyframe if carry_outfit else None
+
+                    # Filter reference sheets to ONLY characters visible on-screen, and sort them in left-to-right / prompt order
+                    scene_refs = list(ref_images)
+                    scene_labels = list(ref_labels)
+                    if isinstance(raw_chars, list) and len(ref_images) == len(raw_chars) and len(ref_images) > 1:
+                        kf_low = kf_prompt.lower()
+                        matched: list[tuple[int, Path, str]] = []
+                        for r_img, r_lbl, ch in zip(ref_images, ref_labels, raw_chars):
+                            cn = str(ch.get("name") or "").strip().lower()
+                            if not cn:
+                                continue
+                            offscreen = any(
+                                pat in kf_low
+                                for pat in (f"{cn} not visible", f"{cn} is not visible", f"{cn} off-screen", f"{cn} is off-screen", f"without {cn}")
+                            )
+                            pos = kf_low.find(cn)
+                            if not offscreen and pos != -1:
+                                side_rank = 1
+                                if re.search(rf"on the left[^.\n]{{0,40}}\b{re.escape(cn)}\b|\b{re.escape(cn)}\b[^.\n]{{0,25}}on the left|\b{re.escape(cn)}\s*\(left\)", kf_low):
+                                    side_rank = 0
+                                elif re.search(rf"on the right[^.\n]{{0,40}}\b{re.escape(cn)}\b|\b{re.escape(cn)}\b[^.\n]{{0,25}}on the right|\b{re.escape(cn)}\s*\(right\)", kf_low):
+                                    side_rank = 2
+                                matched.append((side_rank * 100000 + pos, r_img, r_lbl))
+                        if matched:
+                            matched.sort(key=lambda item: item[0])
+                            scene_refs = [m[1] for m in matched]
+                            scene_labels = [m[2] for m in matched]
+
+                    t_img = time.perf_counter()
+                    kf = generate_scene_keyframe(
+                        gemini_key,
+                        openai_key,
+                        scene_refs,
+                        kf_prompt,
+                        kf_dest,
+                        outfits=outfits,
+                        prev_keyframe=prev_ref,
+                        video_format=video_format,
+                        image_backend=edit_backend,
+                        vast_api_url=vast_api_url,
+                        vast_api_key=args.api_key,
+                        seed=random.randint(1, 999999),
+                        setting=str(storyboard.get("setting") or "").strip(),
+                        ref_labels=scene_labels,
+                        style=str(sc.get("style") or args.style),
+                    )
+                    img_sec = round(time.perf_counter() - t_img, 2)
+                    if kf and kf.exists():
+                        if num == 1 or not carry_outfit:
+                            upfront_color_anchor = kf
+                        elif upfront_color_anchor:
+                            _match_color_balance(kf, upfront_color_anchor)
+                        print(f"  -> Done in {img_sec:.1f}s ({kf.name})")
+                        image_timings.append({"kind": "keyframe", "file": kf.name, "elapsed_sec": img_sec})
+                        scene_keyframes[num] = kf
+                        last_keyframe = kf
+                    else:
+                        scene_keyframes[num] = ref_images[0]
+
+                # Generate ending keyframe (KN) when --end-frames is active
+                if use_end_frames and num not in scene_end_keyframes:
+                    end_kf_prompt = str(sc.get("end_keyframe_prompt") or sc.get("keyframe_prompt") or sc["prompt"]).strip()
+                    end_kf_dest = story_dir / f"scene_{num:02d}_end_keyframe.png"
+                    end_refs = list(ref_images)
+                    end_labels = list(ref_labels)
+                    if isinstance(raw_chars, list) and len(ref_images) == len(raw_chars) and len(ref_images) > 1:
+                        ekf_low = end_kf_prompt.lower()
+                        e_matched: list[tuple[int, Path, str]] = []
+                        for r_img, r_lbl, ch in zip(ref_images, ref_labels, raw_chars):
+                            cn = str(ch.get("name") or "").strip().lower()
+                            if not cn:
+                                continue
+                            pos = ekf_low.find(cn)
+                            if pos != -1:
+                                side_rank = 1
+                                if re.search(rf"on the left[^.\n]{{0,40}}\b{re.escape(cn)}\b|\b{re.escape(cn)}\b[^.\n]{{0,25}}on the left|\b{re.escape(cn)}\s*\(left\)", ekf_low):
+                                    side_rank = 0
+                                elif re.search(rf"on the right[^.\n]{{0,40}}\b{re.escape(cn)}\b|\b{re.escape(cn)}\b[^.\n]{{0,25}}on the right|\b{re.escape(cn)}\s*\(right\)", ekf_low):
+                                    side_rank = 2
+                                e_matched.append((side_rank * 100000 + pos, r_img, r_lbl))
+                        if e_matched:
+                            e_matched.sort(key=lambda item: item[0])
+                            end_refs = [m[1] for m in e_matched]
+                            end_labels = [m[2] for m in e_matched]
+
+                    t_eimg = time.perf_counter()
+                    start_anchor_note = (
+                        "EXACT LAYOUT LOCK: Keep the EXACT same table position (in front or behind), furniture placement, "
+                        "camera angle, shot scale, and background from the LAST attached reference image (the start frame "
+                        "of this exact shot) — NEVER teleport the table or move furniture; ONLY adjust the characters' "
+                        "expressions and subtle hand/arm gestures to reach this ending beat: "
+                    )
+                    ekf = generate_scene_keyframe(
+                        gemini_key,
+                        openai_key,
+                        end_refs,
+                        f"{start_anchor_note}{end_kf_prompt}",
+                        end_kf_dest,
+                        outfits=outfits,
+                        prev_keyframe=scene_keyframes.get(num),
+                        video_format=video_format,
+                        image_backend=edit_backend,
+                        vast_api_url=vast_api_url,
+                        vast_api_key=args.api_key,
+                        seed=random.randint(1, 999999),
+                        setting=str(storyboard.get("setting") or "").strip(),
+                        ref_labels=end_labels,
+                        style=str(sc.get("style") or args.style),
+                        anchor_prev_for_flux=True,
+                    )
+                    e_sec = round(time.perf_counter() - t_eimg, 2)
+                    if ekf and ekf.exists():
+                        if upfront_color_anchor and _match_color_balance(ekf, upfront_color_anchor):
+                            print(f"  -> Color-matched {ekf.name} white balance to {upfront_color_anchor.name}")
+                        print(f"  -> Done in {e_sec:.1f}s ({ekf.name})")
+                        image_timings.append({"kind": "end_kf", "file": ekf.name, "elapsed_sec": e_sec})
+                        scene_end_keyframes[num] = ekf
+                        last_keyframe = ekf
         elif ref_images:
             for sc in scenes:
                 num = int(sc["scene_number"])
@@ -1724,6 +2068,7 @@ def main() -> int:
 
     ssh_alias = f"vast-video-{args.env}"
     last_rendered_mp4: Path | None = None
+    scene_color_anchor: Path | None = None
     # Collect original plain-clothing actor turnaround sheets in story_dir for identity-restored last-frame chaining
     actor_sheets = sorted(story_dir.glob("char_*_sheet.png"))
     if not actor_sheets and (story_dir / "character_reference.png").exists():
@@ -1739,7 +2084,7 @@ def main() -> int:
         prompt = sc["prompt"]
         # Strip accidental LLM meta-labels & negative audio tokens that activate singing/shouting under CFG=1 distilled LTX-2.5
         prompt = re.sub(r"\bLTX-2\.5\s+audio\b", "Spoken dialogue", prompt, flags=re.IGNORECASE)
-        if args.video_type.lower().strip() not in {"music_video", "dance"}:
+        if args.video_type.lower().strip() not in {"music_video", "dance", "concert", "jam_session", "devotional"}:
             prompt = re.sub(r",?\s*\b(?:NOT|NO|NEVER)\s+(?:singing|singing melody|singing vocals|shouting|yelling|background music)\b", "", prompt, flags=re.IGNORECASE)
             if "everyday spoken conversation" not in prompt.lower():
                 prompt = prompt.rstrip() + " Casual everyday spoken conversation, quiet natural room ambience."
@@ -1750,8 +2095,8 @@ def main() -> int:
         quoted_chunks = re.findall(r"['\"]([^'\"]{4,})['\"]", prompt)
         spoken_words = sum(len(chunk.split()) for chunk in quoted_chunks)
         if args.duration is None and spoken_words >= 5:
-            # Allow ~1.5 words/sec + 4s laugh/reaction buffer (handles multi-syllable Indian words so final syllable never clips)
-            min_speech_dur = int(spoken_words / 1.5) + 4
+            # ~1.7 words/sec + 2s reaction buffer: prevents clipped syllables WITHOUT over-stretching clips into slow-motion
+            min_speech_dur = int(spoken_words / 1.7) + 2
             if min_speech_dur > raw_dur:
                 print(f"  Pacing guard: bumping Scene {num} duration {raw_dur}s -> {min(12, min_speech_dur)}s for {spoken_words} spoken words.")
                 raw_dur = min_speech_dur
@@ -1761,13 +2106,21 @@ def main() -> int:
             print(f"\nSkipping Scene {num}/{len(scenes)} (already rendered): {expected_name.name}")
             scene_mp4s.append(expected_name)
             last_rendered_mp4 = expected_name
+            existing_kf_p = scene_keyframes.get(num)
+            if existing_kf_p and (num == 1 or not bool(sc.get("same_outfit_as_previous", True))):
+                scene_color_anchor = existing_kf_p
             timings.append({"scene": num, "title": title, "file": expected_name.name, "duration_sec": dur, "total_sec": 0.0})
             continue
 
         scene_img = scene_keyframes.get(num)
+        scene_end_img = scene_end_keyframes.get(num)
+        if use_end_frames and num > 1 and bool(sc.get("same_outfit_as_previous", True)) and (num - 1) in scene_end_keyframes:
+            scene_img = scene_end_keyframes[num - 1]
+        if scene_img and (num == 1 or not bool(sc.get("same_outfit_as_previous", True))):
+            scene_color_anchor = scene_img
         exact_continue = bool(sc.get("continue_from_previous_frame", False))
         chain_continue = bool(args.chain_frames and bool(sc.get("same_outfit_as_previous", True)))
-        if num > 1 and (exact_continue or chain_continue) and last_rendered_mp4 is not None and (scene_img is None or exact_continue):
+        if not use_end_frames and num > 1 and (exact_continue or chain_continue) and last_rendered_mp4 is not None and (scene_img is None or exact_continue):
             raw_lf = story_dir / f"scene_{num:02d}_raw_lastframe.png"
             extracted = extract_last_frame(last_rendered_mp4, raw_lf, ssh_alias=ssh_alias)
             if extracted:
@@ -1775,10 +2128,10 @@ def main() -> int:
                 chained_kf = story_dir / (
                     f"scene_{num:02d}_lastframe_restored.png" if exact_continue else f"scene_{num:02d}_keyframe.png"
                 )
-                if chained_kf.exists() and chained_kf.stat().st_size > 0:
+                if chained_kf.exists() and chained_kf.stat().st_size > 0 and args.restore_chained_frames:
                     scene_img = chained_kf
                     print(f"  Reusing chained keyframe -> {chained_kf.name}")
-                elif not args.no_auto_image:
+                elif args.restore_chained_frames and not args.no_auto_image:
                     w_lf, h_lf = (1024, 1536) if video_format == "short" else (1536, 1024)
                     outfits = str(sc.get("outfits") or "").strip()
                     kf_prompt = str(sc.get("keyframe_prompt") or sc["prompt"]).strip()
@@ -1803,24 +2156,36 @@ def main() -> int:
                         if chain_is_dark
                         else "clean, bright, crisp natural white daylight matching the previous frame (accurate neutral 5500K white balance, NO yellow, amber, or golden glow shift)"
                     )
+                    _, chain_frame_style = _style_visual_directives(str(sc.get("style") or args.style))
+                    setting_lock = str(storyboard.get("setting") or "").strip()
+                    bg_lock_note = (
+                        f"CRITICAL BACKGROUND LOCK: Strictly keep the EXACT real environment/background from the LAST "
+                        f"attached video frame ({setting_lock}) — COMPLETELY IGNORE the plain gray/white studio wall "
+                        f"of the earlier character turnaround reference sheets! "
+                        if setting_lock
+                        else "CRITICAL BACKGROUND LOCK: Strictly keep the EXACT real environment/background from the LAST attached video frame — COMPLETELY IGNORE the plain gray/white studio wall of the earlier character turnaround reference sheets! "
+                    )
                     if actor_sheets:
                         chain_prompt = (
                             f"{mapping_prefix}"
-                            "IDENTITY-RESTORATION CONTINUATION FRAME: Keep the EXACT camera angle, framing, body poses, "
+                            f"{bg_lock_note}"
+                            "IDENTITY-RESTORATION CONTINUATION FRAME: Keep the EXACT camera angle, camera distance, shot scale "
+                            "(DO NOT zoom in, zoom out, or crop), framing, body poses, "
                             "arm and hand positions, props, outfits, room background, and lighting from the LAST attached "
-                            "video frame — DO NOT move any arms, hands, cups, or furniture! Restore crisp 35mm DSLR "
-                            "sharpness, natural skin pores, and 100% exact facial likeness from the earlier character "
+                            f"video frame — DO NOT move any arms, hands, cups, or furniture! Restore crisp {chain_frame_style} "
+                            "quality and 100% exact facial likeness from the earlier character "
                             f"reference sheet(s) (NEVER swap heads or faces). Outfits: {outfits or 'unchanged'}. "
-                            f"{chain_light_cue}. NO pose change, NO new hands/props, NO background change, NO plastic blur."
+                            f"{chain_light_cue}. NO pose change, NO new hands/props, NO background change."
                         )
                     else:
                         chain_prompt = (
                             f"{mapping_prefix}"
-                            "IDENTITY-RESTORATION CONTINUATION FRAME: Keep the EXACT camera angle, framing, body poses, "
+                            "IDENTITY-RESTORATION CONTINUATION FRAME: Keep the EXACT camera angle, camera distance, shot scale "
+                            "(DO NOT zoom in, zoom out, or crop), framing, body poses, "
                             "arm and hand positions, faces, identities, props, outfits, room background, and lighting from "
-                            "Reference Image 1 — DO NOT move any arms, hands, cups, or furniture! Restore crisp 35mm DSLR "
-                            f"sharpness and natural skin pores. Outfits: {outfits or 'unchanged'}. "
-                            f"{chain_light_cue}. NO pose change, NO new hands/props, NO background change, NO plastic blur."
+                            f"Reference Image 1 — DO NOT move any arms, hands, cups, or furniture! Restore crisp {chain_frame_style} "
+                            f"quality. Outfits: {outfits or 'unchanged'}. "
+                            f"{chain_light_cue}. NO pose change, NO new hands/props, NO background change."
                         )
                     edit_be = "flux" if args.edit_backend_image == "zimage" else args.edit_backend_image
                     restored = None
@@ -1851,6 +2216,8 @@ def main() -> int:
                         )
                     cf_sec = round(time.perf_counter() - t_cf, 2)
                     if restored and restored.exists():
+                        if scene_color_anchor and _match_color_balance(restored, scene_color_anchor):
+                            print(f"  -> Color-matched {restored.name} white balance to {scene_color_anchor.name}")
                         scene_img = restored
                         print(f"  -> Chained keyframe done in {cf_sec:.1f}s ({restored.name})")
                     else:
@@ -1864,7 +2231,9 @@ def main() -> int:
         print(f"\n==================================================================")
         print(f"Rendering Scene {num}/{len(scenes)}: {title} ({dur}s, {video_format} {video_resolution}, style={style})")
         if scene_img:
-            print(f"Using keyframe: {scene_img.name} (strength={args.image_strength})")
+            print(f"Using start keyframe: {scene_img.name} (strength={args.image_strength})")
+        if scene_end_img and not args.audio:
+            print(f"Using end keyframe:   {scene_end_img.name} (strength={args.end_image_strength})")
         if args.audio:
             print(f"Using audio slice: {args.audio} [{scene_audio_start:.1f}s -> {scene_audio_start + dur:.1f}s]")
         print(f"==================================================================")
@@ -1900,6 +2269,8 @@ def main() -> int:
             cmd.extend(["--api-key", args.api_key])
         if scene_img is not None:
             cmd.extend(["--image", str(scene_img), "--image-strength", str(args.image_strength)])
+        if scene_end_img is not None and not args.audio:
+            cmd.extend(["--end-image", str(scene_end_img), "--end-image-strength", str(args.end_image_strength)])
         if args.audio:
             cmd.extend(["--audio", args.audio, "--audio-start-time", str(scene_audio_start)])
         elif args.no_audio:
@@ -1913,6 +2284,9 @@ def main() -> int:
             newest = after_files[-1]
             ordered_name = story_dir / f"scene_{num:02d}_{re.sub(r'[^a-zA-Z0-9]+', '_', title.lower()).strip('_')}.mp4"
             newest.rename(ordered_name)
+            if args.tight_cuts and args.video_type.lower().strip() not in {"music_video", "dance", "concert", "jam_session", "devotional"}:
+                tail_buf = 1.8 if num == len(scenes) else 1.2
+                trim_trailing_silence(ordered_name, tail_sec=tail_buf, ssh_alias=ssh_alias)
             scene_mp4s.append(ordered_name)
             last_rendered_mp4 = ordered_name
             file_name = ordered_name.name

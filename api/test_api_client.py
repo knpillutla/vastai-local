@@ -98,8 +98,10 @@ def parse_args() -> argparse.Namespace:
         help="Target resolution: '720p' (1280x768 / 768x1280, ~2.5x faster) or '1080p' (1920x1088 / 1088x1920).",
     )
     parser.add_argument("--model", default=None, help="Model name (default: ltx-2.5 on prod, wan-2.1 on dev).")
-    parser.add_argument("--image", default=None, help="Optional local reference image (.png/.jpg/.webp) for image-to-video.")
-    parser.add_argument("--image-strength", type=float, default=1.0, help="Reference image conditioning strength 0.1..1.0 (default: 1.0).")
+    parser.add_argument("--image", default=None, help="Optional local reference image (.png/.jpg/.webp) for image-to-video (frame 0).")
+    parser.add_argument("--image-strength", type=float, default=1.0, help="Start reference image conditioning strength 0.1..1.0 (default: 1.0).")
+    parser.add_argument("--end-image", default=None, help="Optional ending keyframe image (.png/.jpg/.webp) for LTX-2.5 start->end interpolation.")
+    parser.add_argument("--end-image-strength", type=float, default=0.9, help="End reference image conditioning strength 0.1..1.0 (default: 0.9).")
     parser.add_argument("--audio", default=None, help="Optional local audio file (.mp3/.wav) for beat-synced / lip-synced audio-to-video.")
     parser.add_argument("--audio-start-time", type=float, default=0.0, help="Start offset in seconds within --audio (default: 0.0).")
     parser.add_argument("--no-audio", action="store_true", help="Strip audio track from output MP4 (video-only for mixing your own music).")
@@ -211,6 +213,8 @@ def main() -> int:
     print(f"Duration:     {args.duration}s")
     if args.image:
         print(f"Ref Image:    {args.image} (strength={args.image_strength})")
+    if args.end_image:
+        print(f"End Image:    {args.end_image} (strength={args.end_image_strength})")
     if args.audio:
         print(f"Audio Track:  {args.audio} (start={args.audio_start_time}s, duration={args.duration}s)")
     print(f"Prompt:       {prompt}")
@@ -251,19 +255,28 @@ def main() -> int:
             if not img_path.exists():
                 print(f"Error: reference image not found: {img_path}", file=sys.stderr)
                 return 1
+            files_img: dict[str, Path] = {"image": img_path}
+            fields_img = {
+                "prompt": prompt,
+                "style": args.style,
+                "duration": str(args.duration),
+                "image_strength": str(args.image_strength),
+                "width": str(width),
+                "height": str(height),
+                "seed": str(seed),
+                "disable_audio": "true" if args.no_audio else "false",
+            }
+            if args.end_image:
+                end_p = Path(args.end_image).expanduser()
+                if not end_p.exists():
+                    print(f"Error: end reference image not found: {end_p}", file=sys.stderr)
+                    return 1
+                files_img["end_image"] = end_p
+                fields_img["end_image_strength"] = str(args.end_image_strength)
             job = api_multipart(
                 f"{base_url}/jobs/image",
-                fields={
-                    "prompt": prompt,
-                    "style": args.style,
-                    "duration": str(args.duration),
-                    "image_strength": str(args.image_strength),
-                    "width": str(width),
-                    "height": str(height),
-                    "seed": str(seed),
-                    "disable_audio": "true" if args.no_audio else "false",
-                },
-                files={"image": img_path},
+                fields=fields_img,
+                files=files_img,
                 api_key=args.api_key,
             )
         else:

@@ -39,7 +39,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN curl -LsSf https://astral.sh/uv/install.sh | sh \
     && curl -fsSL https://ollama.com/install.sh | sh \
     && pip install --upgrade --no-cache-dir \
-        huggingface_hub hf_transfer fastapi "uvicorn[standard]" pydantic python-multipart \
+        huggingface_hub "brotli>=1.2.0" hf_transfer fastapi "uvicorn[standard]" pydantic python-multipart \
         transformers accelerate safetensors pillow sentencepiece protobuf bitsandbytes \
         "git+https://github.com/huggingface/diffusers.git"
 

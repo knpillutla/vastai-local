@@ -164,6 +164,29 @@ def _extract_json(raw: str) -> dict[str, Any]:
     return json.loads(cleaned)
 
 
+def _sheet_style_for(style: str) -> str:
+    s = (style or "realistic").lower().strip()
+    if s == "anime":
+        return "high-budget Japanese 2D cel-shaded anime character turnaround sheet, crisp clean ink lineart, vibrant anime shading, NOT live-action photo or 3D CGI"
+    if s == "cartoon":
+        return "vibrant 2D animated cartoon character model sheet, bold clean ink outlines, crisp cel shading, NOT live-action photo"
+    if s == "3d_pixar":
+        return "high-end Pixar/DreamWorks 3D animated character turnaround sheet, stylized 3D rendering, soft subsurface scattering"
+    if s == "claymation":
+        return "handcrafted stop-motion claymation character turnaround sheet, sculpted clay textures, miniature studio lighting"
+    if s == "watercolor":
+        return "hand-painted watercolor illustration character turnaround sheet, delicate ink outlines, luminous watercolor washes"
+    if s == "mythological_realism":
+        return "epic live-action mythological cinema character turnaround sheet, IMAX 65mm photography, photorealistic natural skin texture, noble commanding presence, subtle film grain, NOT plastic or CGI"
+    if s == "cyberpunk_scifi":
+        return "cinematic live-action cyberpunk sci-fi character turnaround sheet, 35mm anamorphic photography, sharp natural skin texture, subtle film grain, NOT plastic"
+    if s == "psytrance_concert":
+        return "cinematic live-action festival performer character turnaround sheet, 35mm photography, sharp natural skin texture, vibrant UV neon rim light, subtle film grain, NOT plastic"
+    if s == "noir":
+        return "classic black-and-white 35mm film noir character turnaround sheet, crisp monochrome skin texture, film grain"
+    return "raw candid 35mm DSLR photograph, natural skin pores, subtle film grain, NOT airbrushed or CGI"
+
+
 def run_multi_llm_director(
     *,
     theme: str,
@@ -176,6 +199,7 @@ def run_multi_llm_director(
     total_duration: int | None = None,
     model_override: str | None = None,
     native_script: bool = False,
+    end_frames: bool = False,
     cast: list[dict[str, Any]] | None = None,
     ollama_url: str = OLLAMA_URL,
 ) -> dict[str, Any]:
@@ -268,6 +292,20 @@ def run_multi_llm_director(
     dur_rule = f"Every scene duration MUST be {duration} seconds." if duration else "Each scene duration must be an integer between 3 and 12 seconds."
     aspect_desc = "9:16 vertical portrait (1088x1920)" if video_format == "short" else "16:9 widescreen (1920x1088)"
 
+    is_musical = video_type.lower().strip() in {"music_video", "dance", "concert", "jam_session", "devotional"}
+    vocal_rule = (
+        "- MUSICAL / PERFORMANCE AUDIO: Preserve authentic singing vocals, devotional chants/mantras, live instruments, crowd energy, and rhythmic beats synced to the performance (NEVER force spoken skit dialogue unless requested).\n"
+        if is_musical
+        else (
+            "- VOCAL TONE & LANGUAGE LOCK (CFG=1 POSITIVE PHRASING ONLY): Describe speech using ONLY positive everyday spoken cues — e.g., '<Name> says in casual, soft, warm, flirty everyday spoken " + (language or "natural") + " conversation with quiet indoor room ambience' — EXPLICITLY name BOTH the speaker AND the language '" + (language or "matching theme") + "' in EVERY scene's `prompt`. CRITICAL FOR LTX-2.5 (CFG=1): NEVER write words like 'singing', 'melody', 'music', 'vocals', 'shouting', 'yelling', 'LTX-2.5 audio', or '[Audio:]' inside `prompt` (even preceded by 'NOT' or 'NO', because CFG=1 activates those exact words!). "
+            + (
+                "Write ALL spoken dialogue quotes inside `prompt` in NATIVE SCRIPT (e.g., తెలుగు for Telugu, हिन्दी for Hindi, தமிழ் for Tamil — NEVER Romanized English letters inside dialogue quotes!) using 100% MODERN COLLOQUIAL AT-HOME SPOKEN SLANG across EVERY SINGLE SCENE from Scene 1 to the end (not just the last scene! Use relaxed home-spoken contractions, casual fillers, and transliterated everyday English words — e.g., in Telugu write 'షుగర్' NOT 'పంచదార', 'మొహం/ఫేస్' NOT 'ముఖం', 'అబ్బా చా', 'అయ్యో', 'పొద్దున్నే', 'బావుందిలే', 'మర్చిపోయావా ఏంటి', 'సరే లే', 'ఓవరాక్షన్' — NEVER formal textbook verb endings in Scene 1/2!) in natural 7-12 word witty lines. "
+                if native_script
+                else "In spoken dialogue quotes inside `prompt`, use clear Romanized phonetics with 100% modern colloquial everyday spoken slang (real young-couple Tenglish/Hinglish/Tanglish — NEVER bookish/textbook words!) in natural 7-12 word witty lines. "
+            )
+            + "Use periods ('.'), commas (','), or question marks ('?') instead of exclamation marks ('!') so the voice stays warm and conversational. For dialogue skits/shortfilms, keep audio to clean spoken speech + consistent quiet natural room ambience ONLY (do NOT add per-clip guitar/violin/BGM cues so cuts blend seamlessly).\n"
+        )
+    )
     rand_letters = ", ".join(random.sample("BCDGHJKLMNPQRSTVY", 3))
     assembler_prompt = (
         f"Theme: {theme}\n"
@@ -279,18 +317,12 @@ def run_multi_llm_director(
         "- Characters list MUST explicitly specify regional & cultural ethnicity/features matching the exact language, country, and culture (e.g., South Indian Telugu, North Indian Hindi, Japanese, Korean, Spanish/Latin American, French, Arab, African, American, etc. — never generic), pick RANDOM fresh everyday names (try starting letters like " + rand_letters + "; NEVER reuse Sameer/Riya, Rahul/Pooja, Aarav/Ananya, Arjun/Priya, Rohan/Meera, Aditya/Kavya), vary outfits across stories, and use plain neutral gray studio clothing in turnaround_prompt ONLY to lock face/body.\n"
         "- Unless the theme overrides it, make BOTH male and female characters naturally attractive, charming, cute, elegant, well-groomed, and stylish in VIBRANT, COLORFUL outfits with tasteful accessories (statement earrings/jhumkas, bangles, sleek watches, chic embroidered kurtis, tailored shirts/jackets — NEVER bland plain white/gray t-shirts or dull sweatpants; avoid overusing mustard-yellow/gold!). Choose lighting that genuinely matches the story's mood and time of day — for daytime scenes, prefer bright, crisp natural white daylight (do NOT default to 'golden hour' unless the theme explicitly asks for sunset/evening!). For 9:16 vertical Shorts, frame waist-up medium close-ups / over-the-shoulder shots on a 50mm lens to keep realistic head-to-body proportions.\n"
         "- CONTINUITY FLAGS, POSTURE, LIGHTING & PROP LOCK: Set `same_outfit_as_previous: true` whenever a scene continues in the SAME location, lighting, and outfits as the previous scene (and `false` when moving to a brand-new location, day, or outfit). When `same_outfit_as_previous: true`, keep BOTH characters in the EXACT SAME physical posture and at the SAME furniture across all shots of that scene (e.g., if seated at a table in Scene 1, stay seated at that same table in Scenes 2-4 — NEVER jump from standing to sitting mid-conversation!), strictly keep the EXACT same lighting, watches/jewelry, and color temperature established in the first shot of that scene, and ALWAYS account for every active prop from the previous scene (e.g., if a character puts down a coffee cup to hold hands, explicitly place the cup resting on the table — NEVER let props vanish!). Set `continue_from_previous_frame: true` ONLY when a scene is an unbroken, exact-same-camera-angle continuation of the previous shot, and `false` whenever the camera angle, framing, or location changes.\n"
-        "- Body language, posture, and facial expressions MUST match the scene's mood (never casual smiling in serious/mythological scenes; for romantic comedies/skits, keep chemistry warm, flirty, affectionate, loving, witty, and playfully teasing with soft smiles and romantic spark — NEVER angry arguing, glaring, or shouting).\n"
-        "- VOCAL TONE & LANGUAGE LOCK (CFG=1 POSITIVE PHRASING ONLY): Unless video_type is music_video/dance, describe speech using ONLY positive everyday spoken cues — e.g., '<Name> says in casual, soft, warm, flirty everyday spoken " + (language or "natural") + " conversation with quiet indoor room ambience' — EXPLICITLY name BOTH the speaker AND the language '" + (language or "matching theme") + "' in EVERY scene's `prompt`. CRITICAL FOR LTX-2.5 (CFG=1): NEVER write words like 'singing', 'melody', 'music', 'vocals', 'shouting', 'yelling', 'LTX-2.5 audio', or '[Audio:]' inside `prompt` (even preceded by 'NOT' or 'NO', because CFG=1 activates those exact words!). "
-        + (
-            "Write ALL spoken dialogue quotes inside `prompt` in NATIVE SCRIPT (e.g., తెలుగు for Telugu, हिन्दी for Hindi, தமிழ் for Tamil — NEVER Romanized English letters inside dialogue quotes!) using 100% MODERN COLLOQUIAL AT-HOME SPOKEN SLANG across EVERY SINGLE SCENE from Scene 1 to the end (not just the last scene! Use relaxed home-spoken contractions, casual fillers, and transliterated everyday English words — e.g., in Telugu write 'షుగర్' NOT 'పంచదార', 'మొహం/ఫేస్' NOT 'ముఖం', 'అబ్బా చా', 'అయ్యో', 'పొద్దున్నే', 'బావుందిలే', 'మర్చిపోయావా ఏంటి', 'సరే లే', 'ఓవరాక్షన్' — NEVER formal textbook verb endings in Scene 1/2!) in natural 7-12 word witty lines. "
-            if native_script
-            else "In spoken dialogue quotes inside `prompt`, use clear Romanized phonetics with 100% modern colloquial everyday spoken slang (real young-couple Tenglish/Hinglish/Tanglish — NEVER bookish/textbook words!) in natural 7-12 word witty lines. "
-        )
-        + "Use periods ('.'), commas (','), or question marks ('?') instead of exclamation marks ('!') so the voice stays warm and conversational. For dialogue skits/shortfilms, keep audio to clean spoken speech + consistent quiet natural room ambience ONLY (do NOT add per-clip guitar/violin/BGM cues so cuts blend seamlessly).\n"
-        "- CLEAN KEYFRAME POSES & PROPS (NO GLITCHY HANDS/POURING): In `keyframe_prompt` (the still start frame), ALWAYS use simple, physically grounded poses with hands cleanly separated from patterned clothing (e.g., holding one simple steaming ceramic/steel coffee mug or resting hands naturally on a table). NEVER freeze complex mid-air liquid pouring or multi-piece exotic vessels (like pouring from a brass dabara in mid-air) inside `keyframe_prompt` — put any pouring/sipping motion in the video `prompt` instead.\n"
+        "- Body language, posture, and facial expressions MUST match the scene's mood (never casual smiling in serious/mythological/devotional scenes; for romantic comedies/skits, keep chemistry warm, flirty, affectionate, loving, witty, and playfully teasing with soft smiles and romantic spark — NEVER angry arguing, glaring, or shouting).\n"
+        + vocal_rule
+        + "- CLEAN KEYFRAME POSES & PROPS (NO GLITCHY HANDS/POURING): In `keyframe_prompt` (the still start frame), ALWAYS use simple, physically grounded poses with hands cleanly separated from patterned clothing (e.g., holding one simple steaming ceramic/steel coffee mug or resting hands naturally on a table). NEVER freeze complex mid-air liquid pouring or multi-piece exotic vessels (like pouring from a brass dabara in mid-air) inside `keyframe_prompt` — put any pouring/sipping motion in the video `prompt` instead.\n"
         "- EYE-LINE & SHARP FOCUS ON BOTH ACTORS: In 2-character dialogue/skit scenes, BOTH `keyframe_prompt` AND `prompt` MUST explicitly place characters angled toward EACH OTHER (3/4 conversational angle) making warm, direct eye contact with each other, with BOTH actors' faces in crisp, sharp focus (f/5.6 deep focus — NEVER blur or soft-focus either character's face, NEVER stand side-by-side facing straight at the camera, and NEVER stare into the camera lens).\n"
         "- Keep faces visible and angled toward EACH OTHER from the first frame to the very last frame of every clip (3/4 conversational view, camera arcs <= 45 degrees — NO turning away, NO backs turned, NO theatrical bows or 360-degree spins) and one continuous pose/action per clip.\n"
-        "- 1 SPEAKER PER SHOT & DIALOGUE PACING (ZERO SPEAKER SWAPS OR CUTOFFS): Strictly use ONLY ONE speaker per 5-7s shot (the other character listens, smiles, or reacts silently — NEVER cram 2 back-and-forth speakers into one short clip, which causes speaker-swaps and cut-off syllables!). Anchor the speaker by BOTH screen side AND outfit (e.g., 'On the left, Nikhila (woman in teal kurti) speaks softly... while on the right, Rishi (man in beige shirt) listens silently with a warm smile.'). Size `duration` generously (6-9s) so the single line PLUS a full 1.5s reaction beat finish comfortably.\n\n"
+        "- 1 SPEAKER PER SHOT & DIALOGUE PACING (ZERO SPEAKER SWAPS OR CUTOFFS): Strictly use ONLY ONE speaker per 5-7s shot (the other character listens with a subtle, natural reaction — a soft blushing smile, shy smirk, or playful eyebrow raise; do NOT force loud wide-open-mouth 'hearty laughter' at the end of every scene unless a big punchline truly calls for it!). Anchor the speaker by BOTH screen side AND outfit (e.g., 'On the left, Nikhila (woman in teal kurti) speaks softly... while on the right, Rishi (man in beige shirt) listens silently with a warm smile.'). Size `duration` cleanly (6-8s) so the single line PLUS a ~1s natural smile beat finish comfortably.\n\n"
         "Return ONLY valid JSON with this exact top-level schema:\n"
         "{\n"
         '  "storyboard": {\n'
@@ -301,7 +333,7 @@ def run_multi_llm_director(
         '      {\n'
         '        "name": "Name",\n'
         '        "description": "Age, ethnicity, build, face, skin tone, hair (no story outfit)",\n'
-        '        "turnaround_prompt": "Full-body 3-view turnaround sheet (front, 3/4 side profile, back) on neutral light-gray background in plain fitted gray t-shirt and dark pants, raw candid 35mm DSLR photograph, natural skin pores, subtle film grain, NOT airbrushed or CGI, NO text"\n'
+        '        "turnaround_prompt": "Full-body 3-view turnaround sheet (front, 3/4 side profile, back) on neutral light-gray background in plain fitted gray t-shirt and dark pants, ' + _sheet_style_for(style) + ', NO text"\n'
         '      }\n'
         '    ],\n'
         '    "scenes": [\n'
@@ -314,7 +346,12 @@ def run_multi_llm_director(
         '        "continue_from_previous_frame": false,\n'
         '        "outfits": "MANDATORY exact color, fabric, pattern, sleeve length, and accessories (earrings, bangles, watch) for EVERY character (e.g. crisp sky-blue rolled-sleeve linen shirt + navy jeans + leather watch; coral-pink white-embroidered cotton kurti + silver jhumkas + thin silver bangles) — NEVER vague outfits without color/accessories; copy VERBATIM across scenes when same_outfit_as_previous=true",\n'
         '        "keyframe_prompt": "Starting still frame (exact angle, pose, outfits, lighting, expression, NO text)",\n'
-        '        "prompt": "Complete self-contained LTX-2.5 video + audio prompt with ' + ('native script' if native_script else 'Romanized') + ' dialogue/lyrics if any"\n'
+        + (
+            '        "end_keyframe_prompt": "Ending still frame at the EXACT SAME camera scale, room, and outfits showing the natural end pose/expression after this clip finishes (will seamlessly serve as Scene N+1 start frame when same_outfit_as_previous=true; keep pose transition physically smooth, NO text)",\n'
+            if end_frames
+            else ""
+        )
+        + '        "prompt": "Complete self-contained LTX-2.5 video + audio prompt with ' + ('native script' if native_script else 'Romanized') + ' dialogue/lyrics if any"\n'
         '      }\n'
         '    ]\n'
         '  },\n'
@@ -509,6 +546,7 @@ def run_studio_concept(
     theme: str,
     video_type: str = "shortfilm",
     genre: str = "",
+    style: str = "realistic",
     language: str = "",
     video_format: str = "long",
     total_duration: int | None = None,
@@ -554,7 +592,7 @@ def run_studio_concept(
             '"music_and_sound_direction": {"style": "...", "bpm": 120, "suno_style_prompt": "..."}, '
             '"scene_outline": [{"scene_number": 1, "title": "...", "location": "...", "time_of_day": "...", "approx_duration_sec": 30, "summary": "..."}], '
             '"characters": [{"name": "...", "role": "...", "description": "age, ethnicity, build, face, skin tone, hair (NO story outfit)", '
-            '"turnaround_prompt": "Full-body 3-view turnaround sheet (front, 3/4 side profile, back) on neutral light-gray background in plain fitted gray t-shirt and dark pants, raw candid 35mm DSLR photograph, natural skin pores, subtle film grain, NOT airbrushed or CGI, NO text"}]}'
+            '"turnaround_prompt": "Full-body 3-view turnaround sheet (front, 3/4 side profile, back) on neutral light-gray background in plain fitted gray t-shirt and dark pants, ' + _sheet_style_for(style) + ', NO text"}]}'
         ),
         json_mode=True,
         ollama_url=ollama_url,
@@ -584,7 +622,7 @@ def run_studio_screenplay(
     vtype = video_type or str(concept.get("video_type") or "shortfilm")
     plan = plan_routing(theme_hint, lang, vtype, installed)
     model = model_override or plan["dialogue_model"]
-    is_music = vtype.lower().strip() in {"music_video", "dance", "concert"}
+    is_music = vtype.lower().strip() in {"music_video", "dance", "concert", "jam_session", "devotional"}
     chunk_instructions = ""
     if scene_focus:
         chunk_instructions = (
@@ -745,6 +783,7 @@ def run_studio_produce(
         theme=theme,
         video_type=video_type,
         genre=genre,
+        style=style,
         language=language,
         video_format=video_format,
         total_duration=total_duration,
@@ -802,6 +841,7 @@ def run_studio_scene_chunk(
     style: str = "realistic",
     language: str = "",
     video_format: str = "long",
+    native_script: bool = False,
     ollama_url: str = OLLAMA_URL,
 ) -> dict[str, Any]:
     """Run Stages 2 -> 3 -> 4 for ONE single scene (ideal for 30-min episodes & 3-hour movies)."""
@@ -814,6 +854,7 @@ def run_studio_scene_chunk(
         scene_focus=scene_outline_item,
         previous_scene_summary=previous_scene_summary,
         previous_outfits=previous_outfits,
+        native_script=native_script,
         ollama_url=ollama_url,
     )
     s3 = run_studio_cinematography(
@@ -830,6 +871,7 @@ def run_studio_scene_chunk(
         cinematography=s3["cinematography"],
         style=style,
         video_format=video_format,
+        native_script=native_script,
         ollama_url=ollama_url,
     )
     scenes_list = s2["screenplay"].get("scenes") or []

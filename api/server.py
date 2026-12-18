@@ -234,6 +234,8 @@ def _execute_job(job_id: str, gpu_id: int = 0) -> None:
             disable_audio_arg = "1" if record.get("disable_audio") else "0"
             width = record.get("width") or 1920
             height = record.get("height") or 1088
+            end_img_arg = str(record.get("end_image_path") or "")
+            end_img_str = str(record.get("end_image_strength", 0.9))
             cmd = [
                 "bash",
                 "/workspace/run_ltx25.sh",
@@ -245,6 +247,8 @@ def _execute_job(job_id: str, gpu_id: int = 0) -> None:
                 disable_audio_arg,
                 str(width),
                 str(height),
+                end_img_arg,
+                end_img_str,
             ]
             subprocess.run(cmd, check=True, env=gpu_env, capture_output=True, text=True)
 
@@ -504,7 +508,19 @@ def list_styles() -> dict:
     return {
         "video_models": ["ltx-2.5", "ltx-2.5-dev", "wan-2.1"],
         "image_models": ["flux", "qwen", "omnigen2", "zimage"],
-        "video_types": ["shortfilm", "skit", "music_video", "dance", "concert", "mythology", "movie", "episode", "commercial"],
+        "video_types": [
+            "shortfilm",
+            "skit",
+            "music_video",
+            "dance",
+            "concert",
+            "jam_session",
+            "devotional",
+            "mythology",
+            "movie",
+            "episode",
+            "commercial",
+        ],
         "video_formats": {"long": "16:9 landscape (1920x1088)", "short": "9:16 vertical Shorts/Reels (1088x1920)"},
         "styles": list(STYLE_PREFIXES.keys()),
         "style_descriptions": STYLE_PREFIXES,
@@ -562,6 +578,8 @@ async def submit_image_job(
     style: StyleName = Form(default="none"),
     duration: int = Form(default=5, ge=1, le=12),
     image_strength: float = Form(default=1.0, ge=0.1, le=1.0),
+    end_image: UploadFile | None = File(default=None, description="Optional ending keyframe image for LTX-2.5 start->end frame interpolation."),
+    end_image_strength: float = Form(default=0.9, ge=0.1, le=1.0),
     width: int | None = Form(default=None),
     height: int | None = Form(default=None),
     seed: int = Form(default=42),
@@ -571,6 +589,13 @@ async def submit_image_job(
     img_ext = Path(image.filename or "ref.png").suffix or ".png"
     image_dest = JOBS_DIR / f"{job_id}_image{img_ext}"
     image_dest.write_bytes(await image.read())
+
+    end_image_dest_str: str | None = None
+    if end_image is not None and end_image.filename:
+        end_ext = Path(end_image.filename or "end.png").suffix or ".png"
+        end_dest = JOBS_DIR / f"{job_id}_end_image{end_ext}"
+        end_dest.write_bytes(await end_image.read())
+        end_image_dest_str = str(end_dest)
 
     record = {
         "job_id": job_id,
@@ -583,6 +608,8 @@ async def submit_image_job(
         "negative_prompt_applied": False,
         "image_path": str(image_dest),
         "image_strength": image_strength,
+        "end_image_path": end_image_dest_str,
+        "end_image_strength": end_image_strength,
         "width": width,
         "height": height,
         "seed": seed,
@@ -773,6 +800,7 @@ class DirectorStoryboardRequest(BaseModel):
     total_duration: int | None = Field(default=None, ge=5, le=300)
     model: str | None = Field(default=None, description="Optional Ollama model override (e.g. qwen3:30b, gemma4:26b, mashriram/sarvam-1:latest).")
     native_script: bool = Field(default=False, description="Write spoken dialogue inside LTX-2.5 prompts in native script (e.g. తెలుగు / हिन्दी) instead of Romanized letters.")
+    end_frames: bool = Field(default=False, description="Generate explicit end_keyframe_prompt per scene for start->end keyframe interpolation (K0->K1, K1->K2, ...).")
     cast: list[dict] | None = Field(default=None, description="Optional recurring series cast lock: [{'name': 'Lavanya', 'description': '...'}].")
 
 
@@ -802,6 +830,7 @@ def generate_director_storyboard(req: DirectorStoryboardRequest) -> dict:
                 total_duration=req.total_duration,
                 model_override=req.model,
                 native_script=req.native_script,
+                end_frames=req.end_frames,
                 cast=req.cast,
             )
     except Exception as exc:
@@ -936,8 +965,9 @@ def call_specific_llm(req: DirectLLMRequest) -> dict:
 
 class StudioConceptRequest(BaseModel):
     theme: str = Field(..., min_length=1, max_length=2000)
-    video_type: str = Field(default="shortfilm", description="shortfilm, skit, music_video, dance, concert, mythology, movie, commercial")
-    genre: str = Field(default="", description="e.g. rom-com, comedy, psytrance concert, jam session, thriller, epic mythology")
+    video_type: str = Field(default="shortfilm", description="shortfilm, skit, music_video, dance, concert, jam_session, devotional, mythology, movie, episode, commercial")
+    genre: str = Field(default="", description="e.g. rom-com, comedy, psytrance concert, jam session, devotional, thriller, epic mythology")
+    style: str = Field(default="realistic", description="Visual style preset (anime, mythological_realism, psytrance_concert, realistic, 3d_pixar, etc.)")
     language: str = Field(default="")
     video_format: Literal["long", "short"] = Field(default="long")
     total_duration: int | None = Field(default=None, ge=5, le=600)
@@ -998,6 +1028,7 @@ def studio_stage1_concept(req: StudioConceptRequest) -> dict:
                 theme=req.theme,
                 video_type=req.video_type,
                 genre=req.genre,
+                style=req.style,
                 language=req.language,
                 video_format=req.video_format,
                 total_duration=req.total_duration,
@@ -1099,17 +1130,20 @@ class StudioSceneChunkRequest(BaseModel):
     style: str = Field(default="realistic")
     language: str = Field(default="")
     video_format: Literal["long", "short"] = Field(default="long")
+    native_script: bool = Field(default=False)
 
 
 class StudioProjectRequest(BaseModel):
     theme: str = Field(..., min_length=1, max_length=4000)
-    video_type: str = Field(default="movie", description="episode, movie, shortfilm, music_video, concert, skit")
+    video_type: str = Field(default="movie", description="episode, movie, shortfilm, music_video, concert, jam_session, devotional, mythology, skit")
     genre: str = Field(default="")
     style: str = Field(default="realistic")
     language: str = Field(default="")
     video_format: Literal["long", "short"] = Field(default="long")
     total_duration: int | None = Field(default=1800, ge=30, le=14400, description="Total runtime in seconds (e.g. 1800 for 30-min episode, 10800 for 3-hr movie).")
     existing_script: str = Field(default="")
+    native_script: bool = Field(default=False)
+    cast: list[dict] | None = Field(default=None)
 
 
 PROJECTS_DIR = JOBS_DIR.parent / "projects"
@@ -1137,10 +1171,12 @@ def _run_project_worker(project_id: str, req_data: dict) -> None:
                 theme=req_data["theme"],
                 video_type=req_data["video_type"],
                 genre=req_data["genre"],
+                style=req_data.get("style", "realistic"),
                 language=req_data["language"],
                 video_format=req_data["video_format"],
                 total_duration=req_data["total_duration"],
                 existing_script=req_data["existing_script"],
+                cast=req_data.get("cast"),
             )
         concept = s1["concept"]
         outline = concept.get("scene_outline") or [
@@ -1170,6 +1206,7 @@ def _run_project_worker(project_id: str, req_data: dict) -> None:
                     style=req_data["style"],
                     language=req_data["language"],
                     video_format=req_data["video_format"],
+                    native_script=bool(req_data.get("native_script", False)),
                 )
             (pdir / f"scene_{snum:03d}.json").write_text(
                 json.dumps(chunk, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
@@ -1212,6 +1249,7 @@ def studio_single_scene_chunk(req: StudioSceneChunkRequest) -> dict:
                 style=req.style,
                 language=req.language,
                 video_format=req.video_format,
+                native_script=req.native_script,
             )
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Studio scene chunk failed: {exc}") from exc

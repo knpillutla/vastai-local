@@ -13,6 +13,8 @@ IMAGE_STRENGTH="${5:-1.0}"
 DISABLE_AUDIO="${6:-0}"
 WIDTH="${7:-1920}"
 HEIGHT="${8:-1088}"
+END_IMAGE_PATH="${9:-}"
+END_IMAGE_STRENGTH="${10:-0.9}"
 
 # Clamp duration to 1..12 seconds max (24 fps, 8k+1 frame rule: 5s=121, 10s=241, 12s=289)
 if [ "$DURATION_SEC" -gt 12 ]; then
@@ -42,8 +44,13 @@ echo "Generation start time: $START_WALL"
 
 EXTRA_ARGS=()
 if [ -n "$IMAGE_PATH" ] && [ -f "$IMAGE_PATH" ]; then
-    echo "  Reference image: $IMAGE_PATH (strength=$IMAGE_STRENGTH)"
+    echo "  Start reference image: $IMAGE_PATH (frame=0, strength=$IMAGE_STRENGTH)"
     EXTRA_ARGS+=(--image "$IMAGE_PATH" 0 "$IMAGE_STRENGTH")
+fi
+if [ -n "$END_IMAGE_PATH" ] && [ -f "$END_IMAGE_PATH" ]; then
+    LAST_FRAME_IDX=$((NUM_FRAMES - 1))
+    echo "  End reference image:   $END_IMAGE_PATH (frame=${LAST_FRAME_IDX}, strength=$END_IMAGE_STRENGTH)"
+    EXTRA_ARGS+=(--image "$END_IMAGE_PATH" "$LAST_FRAME_IDX" "$END_IMAGE_STRENGTH")
 fi
 
 uv run python -m ltx_pipelines.distilled \

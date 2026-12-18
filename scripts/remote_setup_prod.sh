@@ -65,10 +65,13 @@ for repo in "${LORA_REPOS[@]}"; do
     fi
 done
 
-echo "=== [PROD 5/5] Downloading open-source image editing weights (FLUX.2-klein-4B; optional Qwen-Image-Edit-2511) ==="
-mkdir -p /workspace/models/flux2-klein-4b /workspace/models/qwen-image-edit-2511
+echo "=== [PROD 5/5] Downloading open-source image weights (FLUX.2-klein-4B + Z-Image-Turbo; optional Qwen-Image-Edit-2511) ==="
+pip install -q --upgrade "brotli>=1.2.0" 2>/dev/null || true
+mkdir -p /workspace/models/flux2-klein-4b /workspace/models/z-image-turbo /workspace/models/qwen-image-edit-2511
 $HF_CLI download black-forest-labs/FLUX.2-klein-4B --local-dir /workspace/models/flux2-klein-4b \
     || echo "  Skipped FLUX.2-klein-4B (will download on first use if HF_TOKEN has access)."
+$HF_CLI download Tongyi-MAI/Z-Image-Turbo --local-dir /workspace/models/z-image-turbo \
+    || echo "  Skipped Z-Image-Turbo (will download on first use)."
 if [ "${DOWNLOAD_QWEN_IMAGE:-0}" = "1" ]; then
     $HF_CLI download Qwen/Qwen-Image-Edit-2511 --local-dir /workspace/models/qwen-image-edit-2511 \
         || echo "  Skipped Qwen-Image-Edit-2511 (will download on first use)."
