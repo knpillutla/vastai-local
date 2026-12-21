@@ -182,8 +182,14 @@ def api_multipart(url: str, fields: dict[str, str], files: dict[str, Path], api_
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
     req = urllib.request.Request(url, data=bytes(body), headers=headers, method="POST")
-    with urllib.request.urlopen(req, timeout=60) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    for attempt in range(1, 4):
+        try:
+            with urllib.request.urlopen(req, timeout=180) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except Exception:
+            if attempt >= 3:
+                raise
+            time.sleep(3 * attempt)
 
 
 def main() -> int:

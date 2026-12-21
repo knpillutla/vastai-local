@@ -42,10 +42,8 @@ if not exist "%SCRIPT_DIR%.vast_instance_state.json" echo []>"%SCRIPT_DIR%.vast_
 
 echo   Shared Studio Data Dir: %LUMINA_DATA_DIR%
 
-:: Free port 8765 if an old local python process is listening
-for /f "tokens=5" %%a in ('netstat -aon ^| findstr ":8765 " ^| findstr "LISTENING"') do (
-    taskkill /F /PID %%a >nul 2>&1
-)
+:: Free port 8765 ONLY if an old local python.exe is listening (NEVER kill Docker Desktop!)
+powershell -NoProfile -Command "$pids = (Get-NetTCPConnection -LocalPort 8765 -State Listen -ErrorAction SilentlyContinue).OwningProcess | Select-Object -Unique; foreach ($p in $pids) { $proc = Get-Process -Id $p -ErrorAction SilentlyContinue; if ($proc -and $proc.ProcessName -match '^python') { Stop-Process -Id $p -Force -ErrorAction SilentlyContinue } }"
 
 docker info >nul 2>&1
 if errorlevel 1 (

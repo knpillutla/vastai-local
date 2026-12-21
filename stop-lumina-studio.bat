@@ -13,10 +13,8 @@ if errorlevel 1 (
     echo   [Note] docker compose down returned an error ^(Docker may not be running^).
 )
 
-:: Also stop any standalone local Python instance listening on 8765
-for /f "tokens=5" %%a in ('netstat -aon ^| findstr ":8765 " ^| findstr "LISTENING"') do (
-    taskkill /F /PID %%a >nul 2>&1
-)
+:: Also stop any standalone local python.exe listening on 8765 (NEVER kill Docker Desktop!)
+powershell -NoProfile -Command "$pids = (Get-NetTCPConnection -LocalPort 8765 -State Listen -ErrorAction SilentlyContinue).OwningProcess | Select-Object -Unique; foreach ($p in $pids) { $proc = Get-Process -Id $p -ErrorAction SilentlyContinue; if ($proc -and $proc.ProcessName -match '^python') { Stop-Process -Id $p -Force -ErrorAction SilentlyContinue } }"
 
 echo.
 echo   [OK] Lumina Studio stopped.

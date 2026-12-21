@@ -288,10 +288,18 @@ async function pollWorkflow(forceRender = false) {
     if (r.ok) {
       const nextData = await r.json();
       const prevSig = _workflowStructuralSig(state.workflowData);
+      const prevStatus = state.workflowData?.status || "";
       const nextSig = _workflowStructuralSig(nextData);
       state.workflowData = nextData;
       // Only re-render DOM when a stage/step/artifact actually changes (NEVER on elapsed_sec or log ticks!)
       if (state.view === "workflow") {
+        const newlyCreatedProd = nextData.production_id && !(state.dashboard?.productions || []).some((p) => p.id === nextData.production_id);
+        const justFinished = prevStatus === "running" && nextData.status !== "running";
+        if (newlyCreatedProd || justFinished) {
+          fetch("/api/dashboard").then((dr) => dr.ok ? dr.json() : null).then((dd) => {
+            if (dd) { state.dashboard = dd; if (state.view === "workflow" && !isAnyMediaPlaying()) render(); }
+          }).catch(() => {});
+        }
         if (forceRender || (nextSig !== prevSig && !isAnyMediaPlaying())) {
           render();
         } else {
@@ -1032,6 +1040,15 @@ function renderWorkflow() {
           </select>
         </div>
         <div class="flex-1 overflow-y-auto space-y-2 pr-1">
+          ${wf && wf.status === "running" && (!wf.production_id || !filteredProds.some((p) => p.id === wf.production_id)) ? `
+            <div class="w-full p-2.5 rounded-xl border bg-indigo-500/10 border-indigo-500/60">
+              <div class="flex items-start justify-between gap-1.5">
+                <div class="text-xs font-bold text-white line-clamp-2">${wf.title}</div>
+                <span class="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase shrink-0 bg-indigo-500 text-white animate-pulse">RUNNING</span>
+              </div>
+              <div class="text-[10px] text-slate-400 mt-1">Initializing storyboard &amp; assets • ${wf.progress_pct || 0}%</div>
+              <div class="h-1 rounded-full bg-slate-800 mt-1.5 overflow-hidden"><div class="h-full bg-indigo-500" style="width:${Math.max(5, wf.progress_pct || 0)}%"></div></div>
+            </div>` : ""}
           ${filteredProds.length ? filteredProds.map((p) => {
             const pct = p.status === "completed" ? 100 : Math.round((p.rendered_scenes / Math.max(1, p.scene_count)) * 80);
             const active = wf?.production_id === p.id;

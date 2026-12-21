@@ -43,12 +43,12 @@ RUN curl -LsSf https://astral.sh/uv/install.sh | sh \
         transformers accelerate safetensors pillow sentencepiece protobuf bitsandbytes \
         "git+https://github.com/huggingface/diffusers.git"
 
-# Clone and sync official Lightricks/LTX-2 repo (all packages + natten for fast DiffVAE decode)
+# Clone and sync official Lightricks/LTX-2 repo (try natten extra; fall back cleanly if whl.natten.org is 404)
 WORKDIR /workspace
 RUN mkdir -p /workspace/models/ltx-2.5/loras /workspace/outputs/jobs /workspace/api \
     && git clone https://github.com/Lightricks/LTX-2.git /workspace/LTX-2 \
     && cd /workspace/LTX-2 \
-    && uv sync --all-packages --extra natten
+    && (uv sync --all-packages --extra natten || (sed -i '/whl\.natten\.org/d' pyproject.toml packages/*/pyproject.toml 2>/dev/null || true; uv sync --all-packages))
 
 COPY scripts/remote_setup_prod.sh /workspace/remote_setup_prod.sh
 COPY scripts/run_ltx25.sh /workspace/run_ltx25.sh

@@ -12,6 +12,7 @@ Endpoints:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import queue
@@ -775,10 +776,13 @@ async def generate_or_edit_image(
         "HF_HOME": "/workspace/models",
         "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True",
     }
-    try:
+    def _run_sync_gpu_image() -> None:
         with _gpu_lock:
             _free_ollama_vram()
             subprocess.run(cmd, check=True, env=env, capture_output=True, text=True)
+
+    try:
+        await asyncio.to_thread(_run_sync_gpu_image)
     except subprocess.CalledProcessError as exc:
         err_tail = (exc.stderr or exc.stdout or str(exc))[-1500:]
         raise HTTPException(status_code=500, detail=f"Local image generation ({model}) failed: {err_tail}") from exc

@@ -86,7 +86,7 @@ disk_gb = 80
 runtype = "ssh"
 label = "video-dev-5060ti"
 # Optional shell script/command executed when the container starts
-onstart = ""
+onstart = "bash -lc 'if [ -f /workspace/api/server.py ]; then nohup python3 -m uvicorn server:app --app-dir /workspace/api --host 0.0.0.0 --port 8080 >/workspace/api.log 2>&1 </dev/null & fi'"
 # Optional Vast.ai template hash ID (if set, overrides/supplements image settings)
 template_hash_id = ""
 # Optional environment variables and port mappings
@@ -128,7 +128,7 @@ image = "pytorch/pytorch:2.7.0-cuda12.8-cudnn9-runtime"
 disk_gb = 300
 runtype = "ssh"
 label = "video-prod-5090"
-onstart = ""
+onstart = "bash -lc 'if [ -f /workspace/api/server.py ]; then nohup python3 -m uvicorn server:app --app-dir /workspace/api --host 0.0.0.0 --port 8080 >/workspace/api.log 2>&1 </dev/null & fi'"
 template_hash_id = ""
 env = { "-p 8080:8080" = "1", "HF_HOME" = "/workspace/models", "HF_XET_HIGH_PERFORMANCE" = "1" }
 wait_for_ready = true
