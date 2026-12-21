@@ -274,6 +274,16 @@ class VastClient:
         if min_cuda and float(min_cuda) > 0:
             query["cuda_max_good"] = {"gte": float(min_cuda)}
 
+        min_direct_ports = search_cfg.get("min_direct_ports")
+        if min_direct_ports and int(min_direct_ports) > 0:
+            query["direct_port_count"] = {"gte": int(min_direct_ports)}
+
+        if search_cfg.get("static_ip_only", False):
+            query["static_ip"] = {"eq": True}
+
+        if search_cfg.get("datacenter_only", False):
+            query["datacenter"] = {"eq": True}
+
         result = self._request("POST", "/bundles/", payload=query)
         offers = result.get("offers", []) if isinstance(result, dict) else []
 

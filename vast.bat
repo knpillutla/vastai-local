@@ -70,10 +70,19 @@ REM ============================================================================
 echo ============================================================================
 echo [%ENV%] PHASE: PROVISION (From custom Docker image)
 echo ============================================================================
+set "PROV_ARGS="
+shift
+shift
+:collect_prov_args
+if "%~1"=="" goto :run_prov_args
+set "PROV_ARGS=!PROV_ARGS! %1"
+shift
+goto :collect_prov_args
+:run_prov_args
 if /I "%ENV%"=="prod" (
-    call "%SCRIPT_DIR%provision_instance.bat" --env prod --download-models
+    call "%SCRIPT_DIR%provision_instance.bat" --env prod --download-models!PROV_ARGS!
 ) else (
-    call "%SCRIPT_DIR%provision_instance.bat" --env dev
+    call "%SCRIPT_DIR%provision_instance.bat" --env dev!PROV_ARGS!
 )
 exit /b %errorlevel%
 

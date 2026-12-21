@@ -132,7 +132,17 @@ def discover_api_url(config_path: str, env_name: str, port: int) -> str:
     public_ip = inst.get("public_ipaddr")
     mapped = (inst.get("ports") or {}).get(f"{port}/tcp")
     if public_ip and isinstance(mapped, list) and mapped and mapped[0].get("HostPort"):
-        return f"http://{public_ip}:{mapped[0]['HostPort']}"
+        public_url = f"http://{public_ip}:{mapped[0]['HostPort']}"
+        try:
+            with urllib.request.urlopen(f"{public_url}/health", timeout=2.5):
+                return public_url
+        except Exception:
+            local_url = f"http://127.0.0.1:{port}"
+            try:
+                with urllib.request.urlopen(f"{local_url}/health", timeout=1.5):
+                    return local_url
+            except Exception:
+                return public_url
     return f"http://127.0.0.1:{port}"
 
 

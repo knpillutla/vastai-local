@@ -24,8 +24,8 @@ from test_api_client import discover_api_url  # noqa: E402
 from vast_client import DEFAULT_CONFIG_PATH  # noqa: E402
 
 FORMAT_DIMS = {
-    "short": (1024, 1536),
-    "long": (1536, 1024),
+    "short": (1088, 1920),
+    "long": (1920, 1088),
     "square": (1024, 1024),
 }
 
@@ -66,7 +66,7 @@ def parse_args() -> argparse.Namespace:
         "--format",
         choices=["short", "long", "square"],
         default="long",
-        help="Aspect preset: long (1536x1024, default), short (1024x1536), square (1024x1024).",
+        help="Aspect preset: long (1920x1088 16:9 1080p, default), short (1088x1920 9:16 1080p), square (1024x1024).",
     )
     parser.add_argument("--width", type=int, default=None, help="Optional explicit width override (multiple of 16).")
     parser.add_argument("--height", type=int, default=None, help="Optional explicit height override (multiple of 16).")

@@ -1,0 +1,355 @@
+#!/usr/bin/env python3
+"""Modular prompt loader for Vast.ai Cinema Studio.
+
+Loads editable prompt files dynamically from `prompts/`:
+  - prompts/common/base_rules.md
+  - prompts/common/styles.json
+  - prompts/common/song_sync.md
+  - prompts/types/<video_type>.md
+  - prompts/documentary/<doc_mode>.md
+
+Adding a new video type or documentary sub-mode only requires dropping a new `.md` file
+into `prompts/types/` or `prompts/documentary/` — no Python changes needed.
+"""
+
+from __future__ import annotations
+
+import json
+import random
+from pathlib import Path
+
+PROMPTS_ROOT = Path(__file__).resolve().parent.parent / "prompts"
+
+
+def _parse_frontmatter_md(path: Path) -> tuple[dict[str, str], str]:
+    """Parse optional `key: value` header lines separated by `---` from Markdown body."""
+    text = path.read_text(encoding="utf-8").strip()
+    meta: dict[str, str] = {}
+    if "\n---\n" in text:
+        head, body = text.split("\n---\n", 1)
+        for line in head.splitlines():
+            if ":" in line:
+                k, v = line.split(":", 1)
+                meta[k.strip().lower()] = v.strip()
+        return meta, body.strip()
+    return meta, text
+
+
+def get_style_visual_directives(style: str) -> tuple[str, str]:
+    """Return `(turnaround_sheet_style, keyframe_style)` from `prompts/common/styles.json`."""
+    styles_path = PROMPTS_ROOT / "common" / "styles.json"
+    s = (style or "realistic").lower().strip()
+    try:
+        data = json.loads(styles_path.read_text(encoding="utf-8"))
+        entry = data.get(s) or data.get("default") or {}
+        if entry.get("sheet") and entry.get("frame"):
+            return str(entry["sheet"]), str(entry["frame"])
+    except Exception:
+        pass
+    return (
+        "raw candid 35mm DSLR photograph, natural skin pores and texture, subtle film grain, NOT airbrushed or 3D CGI",
+        "raw candid 35mm cinema still photograph shot on a 50mm eye-level lens, natural skin pores, subtle film grain, NOT plastic or CGI",
+    )
+
+
+def load_type_directive(video_type: str) -> tuple[str, str]:
+    """Return `(role_desc, type_focus)` loaded from `prompts/types/<video_type>.md`."""
+    vt = (video_type or "skit").lower().strip()
+    if vt == "psytrance":
+        vt = "concert"
+    md_path = PROMPTS_ROOT / "types" / f"{vt}.md"
+    if md_path.exists():
+        meta, body = _parse_frontmatter_md(md_path)
+        role = meta.get("role") or f"award-winning {vt} director and writer"
+        return role, body
+    return (
+        f"award-winning {vt} director and writer",
+        f"Craft an engaging, visually cohesive {vt} with vivid action, natural pacing, expressive visuals, and rich audio.",
+    )
+
+
+def list_doc_modes() -> list[str]:
+    """Dynamically list all available documentary modes from `prompts/documentary/*.md`."""
+    doc_dir = PROMPTS_ROOT / "documentary"
+    modes = sorted(p.stem for p in doc_dir.glob("*.md")) if doc_dir.exists() else []
+    return ["auto"] + modes
+
+
+def resolve_doc_mode(doc_mode: str, theme: str) -> str:
+    """Resolve `doc_mode='auto'` from keywords in `theme`."""
+    if doc_mode and doc_mode != "auto":
+        return doc_mode
+    t = (theme or "").lower()
+    if any(k in t for k in ("safe areas", "unsafe", "areas to avoid", "nightlife", "night life", "shopping centers", "shopping areas", "hidden gems", "before you visit", "city tourism")):
+        return "city_tourism_guide"
+    if any(k in t for k in ("rural", "village", "countryside", "villages of", "farm life")):
+        return "rural_life"
+    if any(k in t for k in ("mountain", "highland", "alpine", "himalaya", "andes", "alps", "peaks")):
+        return "mountains_highlands"
+    if any(k in t for k in ("beach", "coast", "coastline", "island", "islands", "seaside")):
+        return "beaches_coasts"
+    if any(k in t for k in ("unspoiled", "untouched nature", "hidden wilderness", "pristine", "remote valleys")):
+        return "unspoiled_nature"
+    if any(k in t for k in ("resort", "eco-lodge", "luxury hotel", "tourism", "retreat", "vacation spots")):
+        return "resorts_tourism"
+    if any(k in t for k in ("culture", "tradition", "custom", "marriage", "festival", "tribal", "heritage of")):
+        return "culture_traditions"
+    if any(k in t for k in ("economy", "economic", "policy", "policies", "industries", "commerce", "exports", "gdp")):
+        return "economy_policy"
+    if any(k in t for k in ("population", "demographic", "immigration", "migration", "diaspora", "society")):
+        return "demographics_society"
+    if any(k in t for k in ("encyclopedia", "complete guide", "everything about", "explained")):
+        return "encyclopedia"
+    if any(k in t for k in ("countries in", "continent", "asia", "europe", "africa", "south america", "north america", "middle east", "southeast asia", "scandinavia", "world wonders", "around the world")):
+        return "region_tour"
+    if any(k in t for k in ("itinerary", "1 day", "2 day", "3 day", "5 day", "7 day", "10 day", "days in", "day trip")):
+        return "itinerary"
+    if any(k in t for k in ("top 10", "top ten", "10 best", "10 must")):
+        return "top_10"
+    if any(k in t for k in ("top ", "best ", "attractions", "places to visit", "must visit")):
+        return "top_attractions"
+    if any(k in t for k in ("city tour", "walking tour", "24 hours in", "48 hours in", "tour of", "itinerary", "explore ")):
+        return "city_tour"
+    if any(k in t for k in ("street food", "food tour", "culinary", "dishes", "biryani", "ramen", "tacos")):
+        return "food_street"
+    if any(k in t for k in ("wildlife", "bbc earth", "sanctuary", "safari", "tiger", "lion", "elephant", "eagle", "whale", "jungle")):
+        return "wildlife"
+    if any(k in t for k in ("product review", "unboxing", "hands-on", "review of", "iphone", "camera", "car review", "gadget")):
+        return "product_review"
+    if any(k in t for k in ("space", "black hole", "mars", "galaxy", "jwst", "universe", "planet", "cosmos", "nasa", "isro")):
+        return "space"
+    if any(k in t for k in ("mega engineering", "megastructure", "bridge", "burj", "bullet train", "dam", "tunnel", "skyscraper", "gigafactory", "rocket engine")):
+        return "mega_engineering"
+    if any(k in t for k in ("history", "ancient", "empire", "civilization", "kingdom", "war", "dynasty", "medieval", "pharaoh", "roman")):
+        return "historical"
+    if any(k in t for k in ("science", "quantum", "physics", "biology", "how ", "dna", "atom", "brain", "chemistry")):
+        return "science"
+    if any(k in t for k in ("mystery", "unsolved", "bermuda", "lost city", "atlantis", "secret of", "disappeared")):
+        return "mystery"
+    if any(k in t for k in ("business", "how apple", "how nvidia", "brand", "startup", "empire", "rivalry", "billion dollar")):
+        return "business_case"
+    if any(k in t for k in ("survival", "extreme", "everest", "arctic", "deep sea", "rescue", "dangerous job")):
+        return "survival_extreme"
+    if any(k in t for k in ("country", "nation", "travel guide", "japan", "india", "italy", "iceland", "switzerland")):
+        return "country"
+    return "nature"
+
+
+def load_doc_mode_directive(doc_mode: str, theme: str = "") -> tuple[str, str, bool]:
+    """Return `(resolved_mode, guidance_text, wants_gps_map)` from `prompts/documentary/<mode>.md`."""
+    eff_mode = resolve_doc_mode(doc_mode, theme)
+    md_path = PROMPTS_ROOT / "documentary" / f"{eff_mode}.md"
+    if not md_path.exists():
+        md_path = PROMPTS_ROOT / "documentary" / "nature.md"
+    if md_path.exists():
+        meta, body = _parse_frontmatter_md(md_path)
+        wants_map = meta.get("wants_gps_map", "false").lower() in ("true", "1", "yes")
+        return eff_mode, body, wants_map
+    return eff_mode, "Cinematic documentary cinematography, clear narration, and authentic environmental Foley.", False
+
+
+def build_storyboard_prompt(
+    theme: str,
+    num_scenes: int | None,
+    duration: int | None,
+    style: str,
+    language: str = "",
+    total_duration: int | None = None,
+    video_type: str = "skit",
+    video_format: str = "long",
+    native_script: bool = False,
+    end_frames: bool = False,
+    song_context: dict | None = None,
+    doc_mode: str = "auto",
+    narrator: str = "auto",
+    itinerary_days: int | None = None,
+    itinerary_type: str = "",
+) -> str:
+    """Assemble the complete LLM storyboard instruction prompt from modular files under `prompts/`."""
+    role_desc, type_focus = load_type_directive(video_type)
+    sheet_style_desc, _ = get_style_visual_directives(style)
+
+    if duration is not None:
+        dur_rule = f"Each scene will be rendered as a {duration}-second video clip by LTX-2.5 (native video + audio).\n"
+        dur_schema = f"{duration}"
+    else:
+        target_note = (
+            f" Aim for the sum of all scene durations to be close to ~{total_duration} seconds total."
+            if total_duration
+            else ""
+        )
+        dur_rule = (
+            "Choose a NATURAL integer duration (between 3 and 12 seconds) for EACH scene independently based on "
+            "cinematic pacing (e.g., 3-5s for quick reactions/cutaways, 6-9s for dialogue/groove beats, 10-12s for "
+            f"extended continuous dance/action/emotional takes).{target_note}\n"
+        )
+        dur_schema = "<integer 3..12 chosen naturally for this scene>"
+
+    if language:
+        script_rule = (
+            f"Write the quoted spoken lines in native {language} script (e.g. తెలుగు for Telugu, हिन्दी for Hindi, தமிழ் for Tamil) with natural pronunciation"
+            if native_script
+            else f"Write the quoted spoken lines in clear phonetic Romanized {language} (using English letters)"
+        )
+        lang_line = (
+            f"4b. ALL spoken dialogue MUST be in natural, modern, colloquial everyday spoken **{language}** — NEVER formal, literary, or textbook {language}! "
+            f"Use witty, funny, flirty everyday spoken slang, playful teasing, and punchy comebacks (e.g., if Telugu: "
+            f"authentic conversational Hyderabad/Andhra youthful banter like 'Ayyo', 'Overaction aapu', 'Nijanga na?', 'Abba cha', 'Sare le', using 'sugar' not 'panchadara'). "
+            f"{script_rule} so LTX-2.5 pronounces it naturally AND explicitly mention the spoken language & tone in each scene.\n"
+        )
+    else:
+        lang_line = (
+            "4b. Write sharp, natural, witty everyday spoken dialogue (NEVER stiff or textbook phrasing). "
+            "If a regional language (like Telugu, Hindi, Tamil) is mentioned in the theme, use authentic youthful "
+            "conversational slang in clear Romanized phonetics AND note the language & tone.\n"
+        )
+
+    if num_scenes is not None:
+        scene_intro = f"creating a {num_scenes}-scene '{video_type}' video"
+    elif total_duration is not None:
+        scene_intro = (
+            f"creating a ~{total_duration}-second '{video_type}' video — YOU decide the optimal number of scenes "
+            f"(each 3..12s) so the sum of all scene durations closely matches ~{total_duration} seconds"
+        )
+    else:
+        scene_intro = (
+            f"creating a '{video_type}' video — YOU decide the optimal number of scenes (typically 3 to 6 scenes) "
+            f"that best fits the story arc and pacing"
+        )
+
+    format_line = (
+        "VERTICAL 9:16 FORMAT (YouTube Shorts / Reels, 768x1280 / 1088x1920): Compose tight waist-up medium close-ups "
+        "or vertical cinematic framing on a 50mm eye-level lens.\n"
+        if video_format == "short"
+        else "WIDESCREEN 16:9 FORMAT (YouTube / Cinema, 1280x768 / 1920x1088): Compose rich horizontal cinematic framing.\n"
+    )
+
+    song_block = ""
+    if song_context:
+        song_tpl_path = PROMPTS_ROOT / "common" / "song_sync.md"
+        sc_dur = int(round(float(song_context.get("duration") or total_duration or 30)))
+        sc_title = str(song_context.get("title") or "").strip()
+        sc_tags = str(song_context.get("tags") or "").strip()
+        sc_lyrics = str(song_context.get("lyrics") or "").strip() or "(Instrumental / rhythmic performance)"
+        if song_tpl_path.exists():
+            song_block = "\n" + song_tpl_path.read_text(encoding="utf-8").format(
+                song_title=sc_title, song_tags=sc_tags, song_duration=sc_dur, song_lyrics=sc_lyrics
+            ).strip() + "\n\n"
+
+    doc_block = ""
+    wants_gps_map = False
+    is_doc = video_type.lower().strip() == "documentary"
+    if is_doc:
+        eff_doc_mode, doc_guidance, wants_gps_map = load_doc_mode_directive(
+            "itinerary" if itinerary_days and doc_mode == "auto" else doc_mode, theme
+        )
+        itype_txt = f" with a **{itinerary_type}** travel vibe/focus" if itinerary_type else ""
+        days_note = (
+            f"- ITINERARY LENGTH & STYLE: Plan a complete, realistic **{itinerary_days or 3}-day** itinerary{itype_txt} "
+            f"(Day 1 through Day {itinerary_days or 3}), including `recommended_hotels` (3 real, well-known established hotels in the safest tourist areas: Budget, Mid-Range, Luxury).\n"
+            if (itinerary_days or itinerary_type or eff_doc_mode == "itinerary")
+            else ""
+        )
+        narr_lang = language.strip() or "English"
+        narr_gender = (
+            "female" if narrator == "female"
+            else ("male" if narrator == "male" else "warm, clear authoritative documentary")
+        )
+        doc_block = (
+            f"\nDOCUMENTARY MODE ({eff_doc_mode.upper()}):\n"
+            f"- {doc_guidance}\n"
+            f"{days_note}"
+            "- ZERO HALLUCINATIONS / REAL-WORLD ENTITIES & FACTS ONLY (MANDATORY): Every monument, city, country, "
+            "species, product, historical figure, date, statistic, GPS coordinate, and architectural detail MUST be "
+            "100% real and factually accurate. NEVER fabricate facts, fake numbers, or non-existent landmarks.\n"
+            f"- STUDIO VOICEOVER NARRATION (`narration` FIELD — MANDATORY IN EVERY SCENE): Write crisp, engaging, "
+            f"natural documentary narration in {narr_lang} ({'native script' if native_script else 'clear natural phrasing'}, "
+            f"tone suited for a {narr_gender} narrator, ~8-15 words per 6-8s scene) inside each scene's `narration` field "
+            "(rendered via studio Edge-TTS neural voiceover for 100% consistent voice across the entire film). "
+            "Keep the scene's `prompt` focused 100% on jaw-dropping visuals, camera movement, and realistic synchronized "
+            "environmental Foley (do NOT write voiceover/narrator dialogue inside `prompt` when using studio TTS!).\n"
+            "- LOCATION & SHOT VARIETY: Set `\"same_outfit_as_previous\": false` and `\"continue_from_previous_frame\": false` "
+            "whenever moving to a new attraction, animal, monument, or topic so each scene renders a fresh crisp 1080p establishing shot! "
+            "Leave `\"characters\": []` empty unless the documentary specifically follows a recurring human host.\n"
+            + (
+                "- GPS ROUTE METADATA (MANDATORY FOR ANIMATED MAP TRANSITIONS): For EVERY scene, include accurate real-world "
+                "`\"location\": {\"name\": \"Exact Landmark/City Name\", \"subtitle\": \"Punchy 3-6 word hook\", \"lat\": <accurate float latitude>, \"lon\": <accurate float longitude>}` "
+                "ordered in a logical geographic tour path!\n"
+                if wants_gps_map
+                else ""
+            )
+            + "\n"
+        )
+
+    rand_letters = ", ".join(random.sample("BCDGHJKLMNPQRSTVY", 3))
+    base_rules_path = PROMPTS_ROOT / "common" / "base_rules.md"
+    base_rules = base_rules_path.read_text(encoding="utf-8").format(
+        rand_letters=rand_letters,
+        type_focus=type_focus,
+        lang_line=lang_line,
+    ).strip()
+
+    return (
+        f"You are a {role_desc} {scene_intro} for the theme:\n"
+        f'"{theme}"\n\n'
+        f"{song_block}"
+        f"{doc_block}"
+        f"{format_line}"
+        f"{dur_rule}"
+        f"{base_rules}\n\n"
+        "Return ONLY valid JSON with this exact schema (no markdown fences):\n"
+        "{\n"
+        '  "title": "Short title",\n'
+        '  "thumbnail_hook": "Punchy 3-6 word SPOILER-FREE curiosity question in the exact story language that creates suspense WITHOUT revealing the twist, secret, or answer to burn onto thumbnail.png",\n'
+        '  "youtube_packaging": {\n'
+        f'    "title": "High-CTR YouTube {"Short" if video_format == "short" else "video"} title (<= 70 chars, catchy native+English mix with 1-2 emojis)",\n'
+        '    "alt_titles": ["Alternative catchy title 1", "Alternative catchy title 2"],\n'
+        '    "description": "Engaging 2-3 sentence YouTube description with a fun comment-trigger question and 5-7 relevant hashtags",\n'
+        '    "tags": ["tag1", "tag2", "tag3", "tag4", "tag5", "tag6", "tag7", "tag8", "tag9", "tag10", "tag11", "tag12"],\n'
+        f'    "hashtags": [{"\"#Shorts\", " if video_format == "short" else ""}"#Tag1", "#Tag2", "#Tag3", "#Tag4", "#Tag5"],\n'
+        '    "pinned_comment": "Short engagement-boosting pinned comment in the story language"\n'
+        '  },\n'
+        '  "setting": "Main setting & lighting description",\n'
+        + (
+            '  "recommended_hotels": [{"tier": "Luxury", "name": "Real Established Hotel Name", "neighborhood": "Safest Central Area", "why_safe": "Brief factual reason"}],\n'
+            if is_doc and (itinerary_days or doc_mode == "itinerary")
+            else ""
+        )
+        + '  "characters": [\n'
+        "    {\n"
+        '      "name": "Character first name",\n'
+        '      "description": "Exact age, ethnicity, height/body composition, facial features, skin tone, and hairstyle (NO story costume here)",\n'
+        f'      "turnaround_prompt": "Full-body character turnaround reference sheet of this single person on a neutral light-gray background, wearing plain form-fitting light-gray t-shirt and plain dark fitted trousers so exact body shape, proportions, height, face, and hairstyle are clearly visible across 3 crisp views side-by-side: full-body front, full-body 3/4 side profile, and full-body back view, {sheet_style_desc}, NO text or labels"\n'
+        "    }\n"
+        "  ],\n"
+        '  "scenes": [\n'
+        "    {\n"
+        '      "scene_number": 1,\n'
+        '      "title": "Scene title",\n'
+        f'      "duration": {dur_schema},\n'
+        f'      "style": "{style}",\n'
+        '      "same_outfit_as_previous": false,\n'
+        '      "continue_from_previous_frame": false,\n'
+        '      "outfits": "MANDATORY exact color, fabric, pattern, sleeve length, and accessories for EVERY character (empty string for pure landscape/wildlife documentaries)",\n'
+        '      "keyframe_prompt": "Starting still frame for this scene (exact camera angle, pose, setting, lighting, NO text/watermarks)",\n'
+        + (
+            '      "end_keyframe_prompt": "Ending still frame for this scene at the EXACT SAME camera scale, room, lighting, and outfits (NO text/watermarks)",\n'
+            if end_frames
+            else ""
+        )
+        + (
+            '      "location": {"name": "Exact Landmark or Stop Name", "subtitle": "Short 3-6 word hook", "lat": 17.3616, "lon": 78.4747},\n'
+            if wants_gps_map
+            else ""
+        )
+        + (
+            '      "narration": "Crisp studio voiceover narration line for this scene in the target language (8-15 words)",\n'
+            if is_doc
+            else ""
+        )
+        + '      "foley_sfx": "Concrete, physically grounded environmental Foley & SFX synced to on-screen actions (leave empty string for pure music-video clips)",\n'
+        + '      "prompt": "Complete self-contained LTX-2.5 video + audio prompt"\n'
+        "    }\n"
+        "  ]\n"
+        "}"
+    )

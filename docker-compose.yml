@@ -1,0 +1,45 @@
+services:
+  lumina-story-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.story
+    container_name: lumina-story-worker
+    restart: unless-stopped
+    ports:
+      - "8766:8766"
+    environment:
+      - STORY_WORKER_PORT=8766
+      - LUMINA_BASE_DIR=/data/vast-stories
+    volumes:
+      - "${LUMINA_DATA_DIR:-./data/vast-stories}:/data/vast-stories"
+      - "./config.toml:/app/config.toml:ro"
+      - "./.vast_instance_state.json:/app/.vast_instance_state.json"
+      - "./prompts:/app/prompts"
+      - "./studio/web:/app/studio/web:ro"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  lumina-ui:
+    build:
+      context: .
+      dockerfile: Dockerfile.ui
+    container_name: lumina-ui
+    restart: unless-stopped
+    depends_on:
+      lumina-story-worker:
+        condition: service_healthy
+    ports:
+      - "8765:8765"
+    environment:
+      - LUMINA_HOST=0.0.0.0
+      - LUMINA_PORT=8765
+      - LUMINA_BASE_DIR=/data/vast-stories
+      - STORY_WORKER_URL=http://lumina-story-worker:8766
+    volumes:
+      - "${LUMINA_DATA_DIR:-./data/vast-stories}:/data/vast-stories"
+      - "./config.toml:/app/config.toml:ro"
+      - "./.vast_instance_state.json:/app/.vast_instance_state.json"
+      - "./prompts:/app/prompts"
+      - "./studio/web:/app/studio/web:ro"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"

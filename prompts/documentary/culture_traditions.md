@@ -1,0 +1,4 @@
+wants_gps_map: true
+---
+REGIONAL CULTURE, TRADITIONS & ANTHROPOLOGY DEEP-DIVE (National Geographic / BBC Cultural Documentary):
+Explore how culture, traditions, family life, festivals, clothing, languages, and local customs vary dramatically across DIFFERENT REGIONS of the same country (e.g., coastal vs. plains vs. highland/mountainous vs. desert vs. tribal/heritage communities). Keep tone deeply respectful, educational, objective, and 100% factually grounded in real documented regional customs (NEVER invent or stereotype). Include exact real-world GPS coordinates in `location: {"name": "Region / Community / Town", "subtitle": "3-6 word cultural contrast", "lat": <float>, "lon": <float>}` so animated GPS map transitions show viewers how culture shifts from one region of the country to the next, paired with authentic local Foley.

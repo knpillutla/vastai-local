@@ -23,6 +23,19 @@ env = "dev"
 openai_api_key = ""
 gemini_api_key = ""
 
+[music]
+# Optional: MusicAPI.ai API key for Suno / Sonic song & instrumental BGM generation
+# (Can also be set via MUSIC_API_KEY environment variable)
+api_key = ""
+api_base_url = "https://api.musicapi.ai/api/v1"
+model = "sonic-v4-5"
+
+[studio]
+# Base storage directory for Lumina Studio (users/<user_slug>/ productions, webseries/, and cache/)
+base_dir = "~/Downloads/vast-stories"
+# Optional: Google OAuth 2.0 Client ID for live Google Sign-In in Lumina Studio SaaS
+google_client_id = ""
+
 [docker]
 # Container registry settings used by build_image.bat and provision_instance.bat
 # For Docker Hub, use registry = "docker.io" and your Docker Hub username.
@@ -53,6 +66,11 @@ min_inet_down_mbps = 100
 countries = ["US", "CA", "TR", "KR"]
 exclude_countries = ["CN"]
 verified_only = true
+# Require open direct public TCP ports (avoids firewalled/NAT hosts where API port 8080 times out)
+min_direct_ports = 2
+static_ip_only = true
+# Optional: set datacenter_only = true to restrict strictly to commercial datacenters
+datacenter_only = false
 # "on-demand" or "bid"
 offer_type = "on-demand"
 # RTX 50-series (Blackwell, sm_120) requires CUDA 12.8+
@@ -121,3 +139,11 @@ poll_interval_seconds = 5
 # Alias written into ~/.ssh/config by setup_instance.bat (e.g. `ssh vast-video-prod`)
 alias = "vast-video-prod"
 private_key_path = "~/.ssh/id_ed25519"
+
+[studio]
+# Base storage directory for Lumina Studio (users/<user_slug>/ productions, webseries/, and cache/)
+base_dir = "~/Downloads/vast-stories"
+# Default production mode: "test" (Z-Image local GPU + 720p fast draft) or "prod" (Gemini monuments + 1080p native)
+mode = "test"
+google_client_id = ""
+

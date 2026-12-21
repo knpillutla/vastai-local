@@ -85,9 +85,9 @@ if command -v ollama >/dev/null 2>&1; then
         nohup env OLLAMA_MODELS="$OLLAMA_MODELS" ollama serve >/workspace/ollama.log 2>&1 </dev/null &
         sleep 4
     fi
-    ollama pull qwen3:30b || ollama pull qwen3:14b || true
+    #ollama pull qwen3:30b || ollama pull qwen3:14b || true
     ollama pull gemma4:26b || ollama pull gemma4:12b || true
-    ollama pull sarvam-m || true
+    #ollama pull sarvam-m || true
 fi
 
 echo "=== LTX-2.5 + Open-Source Image Edit + Ollama Multi-LLM prod setup complete! ==="

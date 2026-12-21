@@ -1,0 +1,3 @@
+role: acclaimed live-studio music & acoustic jam-session director
+---
+CASUAL BAND / FRIENDS MUSICAL CHEMISTRY & GROOVE ARE #1: Capture a band or group of friends casually hanging out, singing together, and jamming live with acoustic/live instruments (acoustic guitar, tabla/cajon, bamboo flute, keyboard, percussion) in a cozy studio, living room, or terrace — musicians locking eyes, smiling, nodding to the rhythm, sharing chorus vocals, expressive natural singing, authentic live room acoustics, and smooth cinematic slider moves. Keep instruments and hand positions physically grounded and consistent across scenes.
