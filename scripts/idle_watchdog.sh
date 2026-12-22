@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# In-container Vast.ai idle auto-destroy watchdog.
-# Destroys this Vast.ai instance via Vast.ai API if GPU + REST API + video scripts
-# have no activity for IDLE_TIMEOUT_MINUTES (default: 60).
+# In-container Vast.ai idle auto-pause watchdog.
+# Pauses (stops) this Vast.ai instance via Vast.ai API if GPU + REST API + video scripts
+# have no activity for IDLE_TIMEOUT_MINUTES (default: 60), saving GPU cost while keeping
+# downloaded models on disk for instant resume. (The local Lumina Studio reaper destroys
+# any instance that remains paused for > 8 hours.)
 
 set -u
 
@@ -73,9 +75,11 @@ while true; do
         IDLE_SEC=$((IDLE_SEC + CHECK_INTERVAL_SEC))
         log "Idle for $((IDLE_SEC / 60))/${IDLE_LIMIT_MIN} min."
         if [ "$IDLE_SEC" -ge "$IDLE_LIMIT_SEC" ]; then
-            log "Idle limit reached (${IDLE_LIMIT_MIN}m). Destroying instance $INSTANCE_ID..."
-            curl -s -X DELETE \
+            log "Idle limit reached (${IDLE_LIMIT_MIN}m). Pausing (stopping) instance $INSTANCE_ID..."
+            curl -s -X PUT \
                 -H "Authorization: Bearer ${API_KEY}" \
+                -H "Content-Type: application/json" \
+                -d '{"state":"stopped"}' \
                 "${API_BASE}/instances/${INSTANCE_ID}/" >> "$LOG_FILE" 2>&1 || true
             exit 0
         fi

@@ -1,10 +1,12 @@
-"""Shared Vast.ai REST API client, config loader, and local state manager.
+#!/usr/bin/env python3
+"""Shared Vast.ai REST API client, config loader, and thread-safe local state manager.
 
 Uses only the Python 3.11+ standard library (no third-party packages required).
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import time
@@ -13,7 +15,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 DEFAULT_API_BASE_URL = "https://console.vast.ai/api/v0"
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent.parent / "config.toml"
@@ -126,6 +128,31 @@ def get_state_path(config: dict[str, Any], config_path: str | Path = DEFAULT_CON
     return state_path
 
 
+@contextlib.contextmanager
+def _state_lock(state_path: Path, timeout_seconds: float = 15.0) -> Iterator[None]:
+    """Cross-platform advisory lockfile to prevent concurrent multi-worker state corruption."""
+    lock_path = state_path.parent / f".{state_path.name}.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    deadline = time.monotonic() + timeout_seconds
+    fd: int | None = None
+    while True:
+        try:
+            fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
+            break
+        except FileExistsError:
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(0.05)
+    try:
+        yield
+    finally:
+        if fd is not None:
+            with contextlib.suppress(OSError):
+                os.close(fd)
+            with contextlib.suppress(OSError):
+                lock_path.unlink()
+
+
 def load_state(state_path: Path) -> list[dict[str, Any]]:
     """Load tracked instances from the local JSON state file."""
     if not state_path.exists():
@@ -140,29 +167,46 @@ def load_state(state_path: Path) -> list[dict[str, Any]]:
 
 
 def save_state(state_path: Path, instances: list[dict[str, Any]]) -> None:
-    """Persist tracked instances to the local JSON state file."""
+    """Atomically persist tracked instances to the local JSON state file."""
     payload = {
         "updated_at": datetime.now(timezone.utc).isoformat(),
         "instances": instances,
     }
-    state_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = state_path.parent / f".{state_path.name}.tmp.{os.getpid()}"
+    tmp_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp_path, state_path)
 
 
 def record_instance(state_path: Path, entry: dict[str, Any]) -> None:
-    """Add or update an instance entry in the local state file."""
-    instances = [item for item in load_state(state_path) if item.get("id") != entry.get("id")]
-    instances.append(entry)
-    save_state(state_path, instances)
+    """Add or update an instance entry in the local state file under a lock."""
+    with _state_lock(state_path):
+        existing_map = {
+            item.get("id"): item
+            for item in load_state(state_path)
+            if item.get("id") is not None
+        }
+        entry_id = entry.get("id")
+        merged = dict(entry)
+        if entry_id in existing_map and not merged.get("created_at"):
+            merged["created_at"] = existing_map[entry_id].get("created_at")
+        if entry_id is not None:
+            existing_map[entry_id] = merged
+            instances = list(existing_map.values())
+        else:
+            instances = [*existing_map.values(), merged]
+        save_state(state_path, instances)
 
 
 def remove_instances_from_state(state_path: Path, instance_ids: set[int]) -> None:
-    """Remove destroyed instance IDs from the local state file."""
-    remaining = [item for item in load_state(state_path) if item.get("id") not in instance_ids]
-    save_state(state_path, remaining)
+    """Remove destroyed instance IDs from the local state file under a lock."""
+    with _state_lock(state_path):
+        remaining = [item for item in load_state(state_path) if item.get("id") not in instance_ids]
+        save_state(state_path, remaining)
 
 
 class VastClient:
-    """Minimal REST client for the Vast.ai v0 API."""
+    """Minimal REST client for the Vast.ai v0/v1 API."""
 
     def __init__(self, api_key: str, base_url: str = DEFAULT_API_BASE_URL, timeout: int = 30):
         self.api_key = api_key
@@ -171,7 +215,7 @@ class VastClient:
 
     def _v1_base_url(self) -> str:
         if self.base_url.endswith("/api/v0"):
-            return self.base_url[:-len("/api/v0")] + "/api/v1"
+            return self.base_url[: -len("/api/v0")] + "/api/v1"
         return self.base_url
 
     def _request(
@@ -187,7 +231,7 @@ class VastClient:
         headers = {
             "Authorization": f"Bearer {self.api_key}",
             "Accept": "application/json",
-            "User-Agent": "vast-ai-setup-scripts/1.0",
+            "User-Agent": "vast-ai-setup-scripts/1.1",
         }
         data: bytes | None = None
         if payload is not None:
@@ -215,12 +259,14 @@ class VastClient:
         """Search available GPU offers matching config criteria, sorted by lowest $/hr."""
         requested_limit = int(search_cfg.get("limit", 20))
         has_country_filter = bool(search_cfg.get("countries")) or bool(search_cfg.get("exclude_countries"))
+        offer_type = search_cfg.get("offer_type", "on-demand")
+        price_field = "min_bid" if offer_type == "bid" else "dph_total"
         query: dict[str, Any] = {
             "rentable": {"eq": True},
             "rented": {"eq": False},
             "external": {"eq": False},
-            "order": [["dph_total", "asc"]],
-            "type": search_cfg.get("offer_type", "on-demand"),
+            "order": [[price_field, "asc"]],
+            "type": offer_type,
             "limit": max(requested_limit, 200) if has_country_filter else requested_limit,
         }
 
@@ -231,9 +277,15 @@ class VastClient:
         if machine_id and int(machine_id) > 0:
             query["machine_id"] = {"eq": int(machine_id)}
 
-        gpu_name = (search_cfg.get("gpu_name") or "").strip()
-        if gpu_name:
-            query["gpu_name"] = {"eq": gpu_name}
+        raw_gpu = search_cfg.get("gpu_name")
+        if isinstance(raw_gpu, list):
+            gpu_list = [str(g).strip() for g in raw_gpu if str(g).strip()]
+        else:
+            gpu_list = [g.strip() for g in str(raw_gpu or "").split(",") if g.strip()]
+        if len(gpu_list) == 1:
+            query["gpu_name"] = {"eq": gpu_list[0]}
+        elif len(gpu_list) > 1:
+            query["gpu_name"] = {"in": gpu_list}
 
         num_gpus = search_cfg.get("num_gpus")
         if num_gpus:
@@ -241,22 +293,19 @@ class VastClient:
 
         min_gpu_ram_gb = search_cfg.get("min_gpu_ram_gb")
         if min_gpu_ram_gb:
-            # Vast.ai reports gpu_ram in MiB (e.g. ~16311 for 16GB cards), so use 1000 MB/GB
             query["gpu_ram"] = {"gte": int(float(min_gpu_ram_gb) * 1000)}
 
         min_cpu_ram_gb = search_cfg.get("min_cpu_ram_gb")
         if min_cpu_ram_gb:
-            # Vast.ai reports cpu_ram in MiB
             query["cpu_ram"] = {"gte": int(float(min_cpu_ram_gb) * 1000)}
 
         max_dph = search_cfg.get("max_dph")
         if max_dph is not None and float(max_dph) > 0:
-            query["dph_total"] = {"lte": float(max_dph)}
+            query[price_field] = {"lte": float(max_dph)}
 
         min_disk_gb = search_cfg.get("min_disk_gb")
         if min_disk_gb:
             query["disk_space"] = {"gte": float(min_disk_gb)}
-            query["allocated_storage"] = float(min_disk_gb)
 
         min_reliability = search_cfg.get("min_reliability")
         if min_reliability:
@@ -269,6 +318,12 @@ class VastClient:
         min_inet_up = search_cfg.get("min_inet_up_mbps")
         if min_inet_up:
             query["inet_up"] = {"gte": float(min_inet_up)}
+
+        raw_max_dl = search_cfg.get("max_inet_down_cost_per_tb", 3.0)
+        if raw_max_dl is not None:
+            max_dl_cost_per_tb = float(raw_max_dl)
+            if max_dl_cost_per_tb >= 0:
+                query["inet_down_cost"] = {"lte": round(max_dl_cost_per_tb / 1000.0, 6)}
 
         min_cuda = search_cfg.get("min_cuda_version")
         if min_cuda and float(min_cuda) > 0:
@@ -305,10 +360,16 @@ class VastClient:
                 if not any(p.strip().upper() in blocked for p in str(offer.get("geolocation") or "").split(","))
             ]
 
+        if offer_type == "bid":
+            for o in offers:
+                if o.get("min_bid") is not None:
+                    o["on_demand_dph"] = o.get("dph_total")
+                    o["dph_total"] = float(o["min_bid"])
+
         return offers[:requested_limit]
 
     def create_instance(self, offer_id: int, instance_cfg: dict[str, Any]) -> dict[str, Any]:
-        """Rent an offer and create an instance."""
+        """Rent an offer and create an instance via PUT /api/v0/asks/{offer_id}/."""
         payload: dict[str, Any] = {
             "client_id": "me",
             "image": instance_cfg.get("image", "pytorch/pytorch:latest"),
@@ -322,29 +383,39 @@ class VastClient:
 
         onstart = (instance_cfg.get("onstart") or "").strip()
         env = dict(instance_cfg.get("env") or {})
+
         idle_minutes = instance_cfg.get("idle_auto_destroy_minutes", 60)
         if idle_minutes and int(idle_minutes) > 0:
             env.setdefault("IDLE_TIMEOUT_MINUTES", str(int(idle_minutes)))
-            env.setdefault("VAST_API_KEY", self.api_key)
+            if instance_cfg.get("pass_vast_api_key_to_watchdog", False):
+                env.setdefault("VAST_API_KEY", self.api_key)
             watchdog_cmd = (
                 "if [ -x /workspace/idle_watchdog.sh ]; then "
                 "nohup bash /workspace/idle_watchdog.sh >/dev/null 2>&1 </dev/null & fi"
             )
             onstart = f"{watchdog_cmd}; {onstart}" if onstart else watchdog_cmd
 
-        ollama_start_cmd = (
-            "if command -v ollama >/dev/null 2>&1; then "
-            "mkdir -p /workspace/models/ollama && "
-            "nohup env OLLAMA_MODELS=/workspace/models/ollama ollama serve "
-            ">/workspace/ollama.log 2>&1 </dev/null & fi"
-        )
-        api_start_cmd = (
-            "if [ -f /workspace/api/server.py ]; then "
-            "cd /workspace/api && nohup uvicorn server:app --host 0.0.0.0 --port 8080 "
-            ">/workspace/api/server.log 2>&1 </dev/null & echo $! > /workspace/api/server.pid; fi"
-        )
-        boot_cmds = f"{ollama_start_cmd}; {api_start_cmd}"
-        onstart = f"{boot_cmds}; {onstart}" if onstart else boot_cmds
+        boot_parts: list[str] = []
+        if bool(instance_cfg.get("start_ollama", False)):
+            boot_parts.append(
+                "if command -v ollama >/dev/null 2>&1; then "
+                "mkdir -p /workspace/models/ollama && "
+                "nohup env OLLAMA_MODELS=/workspace/models/ollama ollama serve "
+                ">/workspace/ollama.log 2>&1 </dev/null & fi"
+            )
+        if bool(instance_cfg.get("start_api_on_boot", True)):
+            api_port = int(instance_cfg.get("api_port", 8080))
+            boot_parts.append(
+                f"if [ -f /workspace/api/server.py ]; then "
+                f"cd /workspace/api && "
+                f"if [ -f /workspace/api/.env ]; then set -a; . /workspace/api/.env; set +a; fi && "
+                f"nohup uvicorn server:app --host 0.0.0.0 --port {api_port} "
+                f">/workspace/api/server.log 2>&1 </dev/null & echo $! > /workspace/api/server.pid; fi"
+            )
+
+        if boot_parts:
+            boot_cmd = "; ".join(boot_parts)
+            onstart = f"{boot_cmd}; {onstart}" if onstart else boot_cmd
 
         if onstart:
             payload["onstart"] = onstart
@@ -356,8 +427,12 @@ class VastClient:
         if template_hash_id:
             payload["template_hash_id"] = template_hash_id
 
+        bid_price = instance_cfg.get("bid_price")
+        if bid_price is not None and float(bid_price) > 0:
+            payload["price"] = round(float(bid_price), 4)
+
         result = self._request("PUT", f"/asks/{offer_id}/", payload=payload)
-        if not isinstance(result, dict) or not result.get("success", True):
+        if not isinstance(result, dict) or (not result.get("success", True) and not result.get("new_contract")):
             raise VastAPIError(f"Failed to create instance from offer {offer_id}: {result}")
         return result
 

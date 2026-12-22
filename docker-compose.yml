@@ -1,15 +1,37 @@
 services:
+  lumina-postgres:
+    image: postgres:17-alpine
+    container_name: lumina-postgres
+    restart: unless-stopped
+    ports:
+      - "5433:5432"
+    environment:
+      - POSTGRES_DB=lumina_studio
+      - POSTGRES_USER=lumina
+      - POSTGRES_PASSWORD=${LUMINA_PG_PASSWORD:-lumina_studio_dev}
+    volumes:
+      - lumina_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U lumina -d lumina_studio"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
   lumina-story-worker:
     build:
       context: .
       dockerfile: Dockerfile.story
     container_name: lumina-story-worker
     restart: unless-stopped
+    depends_on:
+      lumina-postgres:
+        condition: service_healthy
     ports:
       - "8766:8766"
     environment:
       - STORY_WORKER_PORT=8766
       - LUMINA_BASE_DIR=/data/vast-stories
+      - DATABASE_URL=postgresql://lumina:${LUMINA_PG_PASSWORD:-lumina_studio_dev}@lumina-postgres:5432/lumina_studio
     volumes:
       - "${LUMINA_DATA_DIR:-./data/vast-stories}:/data/vast-stories"
       - "./config.toml:/app/config.toml:ro"
@@ -26,6 +48,8 @@ services:
     container_name: lumina-ui
     restart: unless-stopped
     depends_on:
+      lumina-postgres:
+        condition: service_healthy
       lumina-story-worker:
         condition: service_healthy
     ports:
@@ -35,6 +59,7 @@ services:
       - LUMINA_PORT=8765
       - LUMINA_BASE_DIR=/data/vast-stories
       - STORY_WORKER_URL=http://lumina-story-worker:8766
+      - DATABASE_URL=postgresql://lumina:${LUMINA_PG_PASSWORD:-lumina_studio_dev}@lumina-postgres:5432/lumina_studio
     volumes:
       - "${LUMINA_DATA_DIR:-./data/vast-stories}:/data/vast-stories"
       - "./config.toml:/app/config.toml:ro"
@@ -43,3 +68,6 @@ services:
       - "./studio/web:/app/studio/web:ro"
     extra_hosts:
       - "host.docker.internal:host-gateway"
+
+volumes:
+  lumina_pgdata:

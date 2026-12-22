@@ -15,16 +15,20 @@ echo ===========================================================================
 echo   Lumina Studio — Deploy Vast.ai API + Build ^& Start Docker Containers
 echo ============================================================================
 
-:: Step 1: Deploy any local API changes to active Vast.ai instance
+:: Step 1: Deploy any local API changes to active Vast.ai instance(s) (prod Video Box + optional RTX 3090 Image Box)
 if "%SKIP_DEPLOY%"=="0" (
     echo.
-    echo [1/3] Checking active Vast.ai '%VAST_ENV%' instance ^& deploying API changes...
+    echo [1/3] Checking active Vast.ai '%VAST_ENV%' ^& 'image' instances ^& deploying API changes...
     python "%SCRIPT_DIR%scripts\deploy_api.py" --env %VAST_ENV%
     if errorlevel 1 (
-        echo   [Note] Vast.ai API deploy skipped ^(no active '%VAST_ENV%' instance running or unreachable^).
-        echo          Run `.\vast.bat prod provision` when ready to start a cloud GPU instance.
+        echo   [Note] Vast.ai '%VAST_ENV%' API deploy skipped ^(no active '%VAST_ENV%' instance running or unreachable^).
+        echo          Run `.\vast.bat prod provision` when ready to start cloud GPU instance^(s^).
     ) else (
-        echo   [OK] Vast.ai API deployed and healthy.
+        echo   [OK] Vast.ai '%VAST_ENV%' Video API deployed and healthy.
+    )
+    python "%SCRIPT_DIR%scripts\deploy_api.py" --env image >nul 2>&1
+    if not errorlevel 1 (
+        echo   [OK] Vast.ai 'image' ^(RTX 3090^) Image API deployed and healthy ^(Split-GPU Mode active!^).
     )
 ) else (
     echo [1/3] Skipping Vast.ai API deploy ^(--skip-deploy^).

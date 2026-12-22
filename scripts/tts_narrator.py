@@ -97,6 +97,223 @@ async def _synth_edge_tts(text: str, voice: str, dest_mp3: Path, rate: str = "+0
     await comm.save(str(dest_mp3))
 
 
+GEMINI_FEMALE_VOICES = ["Aoede", "Kore", "Leda", "Zephyr"]
+GEMINI_MALE_VOICES = ["Charon", "Puck", "Fenrir", "Orus"]
+
+
+def _resolve_gemini_api_key() -> str:
+    import os
+    import tomllib
+
+    k = os.environ.get("GEMINI_API_KEY", "").strip()
+    if k:
+        return k
+    for cand in (Path(__file__).resolve().parent.parent / "config.toml", Path("/app/config.toml")):
+        if cand.exists():
+            try:
+                cfg = tomllib.loads(cand.read_text(encoding="utf-8"))
+                k = str((cfg.get("llm") or {}).get("gemini_api_key") or "").strip()
+                if k:
+                    return k
+            except Exception:
+                pass
+    return ""
+
+
+def _resolve_gemini_voice(language: str = "", narrator: str = "auto", custom_voice: str = "") -> str:
+    if custom_voice and custom_voice.strip() in (GEMINI_FEMALE_VOICES + GEMINI_MALE_VOICES):
+        return custom_voice.strip()
+    lang_key = (language or "english").lower().strip()
+    pair = VOICE_MAP.get(lang_key) or VOICE_MAP["english"]
+    eff_gender = pair[2] if narrator == "auto" else narrator
+    return GEMINI_FEMALE_VOICES[0] if eff_gender == "female" else GEMINI_MALE_VOICES[0]
+
+
+def _synth_gemini_tts(
+    text: str,
+    voice_name: str,
+    dest_mp3: Path,
+    *,
+    language: str = "English",
+    style_hint: str = "documentary",
+) -> bool:
+    """Generate natural, expressive human-like spoken audio via Gemini 2.5 Flash Native TTS and encode to MP3."""
+    import base64
+    import json
+    import urllib.request
+
+    api_key = _resolve_gemini_api_key()
+    ffmpeg = _find_ffmpeg()
+    if not api_key or not ffmpeg:
+        return False
+
+    lang_lbl = (language or "English").strip() or "English"
+    if style_hint == "dialogue":
+        direction = (
+            f"Speak naturally in casual, warm, expressive everyday spoken {lang_lbl} like a real human actor "
+            "(authentic conversational rhythm, natural intonation, never robotic or formal):"
+        )
+    else:
+        direction = (
+            f"Speak in warm, engaging, natural everyday spoken {lang_lbl} like an acclaimed storyteller and narrator "
+            "(smooth human pacing, clear natural pronunciation, never robotic):"
+        )
+
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key={api_key}"
+    body = {
+        "contents": [{"parts": [{"text": f"{direction}\n{text}"}]}],
+        "generationConfig": {
+            "responseModalities": ["AUDIO"],
+            "speechConfig": {
+                "voiceConfig": {
+                    "prebuiltVoiceConfig": {"voiceName": voice_name}
+                }
+            },
+        },
+    }
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(body).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=45) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    parts = (data.get("candidates") or [{}])[0].get("content", {}).get("parts", [])
+    pcm_bytes = b""
+    sample_rate = 24000
+    for part in parts:
+        inline = part.get("inlineData") or part.get("inline_data") or {}
+        if inline.get("data"):
+            pcm_bytes = base64.b64decode(inline["data"])
+            m_sr = re.search(r"rate=(\d+)", str(inline.get("mimeType") or ""))
+            if m_sr:
+                sample_rate = int(m_sr.group(1))
+            break
+    if not pcm_bytes or len(pcm_bytes) < 400:
+        return False
+
+    dest_mp3.parent.mkdir(parents=True, exist_ok=True)
+    proc = subprocess.run(
+        [
+            ffmpeg, "-y", "-nostdin", "-loglevel", "error",
+            "-f", "s16le", "-ar", str(sample_rate), "-ac", "1", "-i", "pipe:0",
+            "-c:a", "libmp3lame", "-ar", "48000", "-ac", "1", "-b:a", "192k",
+            str(dest_mp3),
+        ],
+        input=pcm_bytes,
+        capture_output=True,
+        check=False,
+    )
+    return proc.returncode == 0 and dest_mp3.exists() and dest_mp3.stat().st_size > 200
+
+
+def _load_tts_config() -> dict[str, str]:
+    import os
+    import tomllib
+
+    out: dict[str, str] = {
+        "azure_key": os.environ.get("AZURE_SPEECH_KEY", "").strip(),
+        "azure_region": os.environ.get("AZURE_SPEECH_REGION", "").strip() or "eastus",
+        "elevenlabs_api_key": os.environ.get("ELEVENLABS_API_KEY", "").strip(),
+        "elevenlabs_voice_female": os.environ.get("ELEVENLABS_VOICE_FEMALE", "").strip() or "EXAVITQu4vr4xnSDxMaL",
+        "elevenlabs_voice_male": os.environ.get("ELEVENLABS_VOICE_MALE", "").strip() or "pNInz6obpgDQGcFmaJgB",
+    }
+    for cand in (Path(__file__).resolve().parent.parent / "config.toml", Path("/app/config.toml")):
+        if cand.exists():
+            try:
+                cfg = tomllib.loads(cand.read_text(encoding="utf-8"))
+                tcfg = cfg.get("tts") or {}
+                for k in list(out.keys()):
+                    val = str(tcfg.get(k) or "").strip()
+                    if val:
+                        out[k] = val
+                break
+            except Exception:
+                pass
+    return out
+
+
+def _synth_azure_tts(
+    text: str,
+    voice: str,
+    dest_mp3: Path,
+    *,
+    style_hint: str = "documentary",
+) -> bool:
+    """Synthesize expressive SSML speech via official Azure AI Speech REST API."""
+    import urllib.request
+    from xml.sax.saxutils import escape as xml_escape
+
+    tcfg = _load_tts_config()
+    key = tcfg.get("azure_key", "")
+    region = tcfg.get("azure_region", "eastus")
+    if not key:
+        return False
+    lang_code = "-".join(voice.split("-")[:2]) if "-" in voice else "en-US"
+    style = "chat" if style_hint == "dialogue" else "narration-professional"
+    ssml = (
+        f"<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' "
+        f"xmlns:mstts='https://www.w3.org/2001/mstts' xml:lang='{lang_code}'>"
+        f"<voice name='{voice}'><mstts:express-as style='{style}'>"
+        f"{xml_escape(text)}</mstts:express-as></voice></speak>"
+    )
+    url = f"https://{region}.tts.speech.microsoft.com/cognitiveservices/v1"
+    req = urllib.request.Request(
+        url,
+        data=ssml.encode("utf-8"),
+        headers={
+            "Ocp-Apim-Subscription-Key": key,
+            "Content-Type": "application/ssml+xml",
+            "X-Microsoft-OutputFormat": "audio-24khz-96kbitrate-mono-mp3",
+            "User-Agent": "LuminaStudio/1.0",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=35) as resp:
+        audio_bytes = resp.read()
+    if audio_bytes and len(audio_bytes) > 200:
+        dest_mp3.parent.mkdir(parents=True, exist_ok=True)
+        dest_mp3.write_bytes(audio_bytes)
+        return True
+    return False
+
+
+def _synth_elevenlabs_tts(text: str, dest_mp3: Path, *, gender: str = "female") -> bool:
+    """Synthesize expressive multilingual speech via ElevenLabs REST API (`eleven_multilingual_v2`)."""
+    import json
+    import urllib.request
+
+    tcfg = _load_tts_config()
+    key = tcfg.get("elevenlabs_api_key", "")
+    if not key:
+        return False
+    voice_id = tcfg["elevenlabs_voice_female"] if gender == "female" else tcfg["elevenlabs_voice_male"]
+    url = f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}"
+    body = {
+        "text": text,
+        "model_id": "eleven_multilingual_v2",
+        "voice_settings": {"stability": 0.45, "similarity_boost": 0.78, "style": 0.35, "use_speaker_boost": True},
+    }
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(body).encode("utf-8"),
+        headers={
+            "xi-api-key": key,
+            "Content-Type": "application/json",
+            "Accept": "audio/mpeg",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=45) as resp:
+        audio_bytes = resp.read()
+    if audio_bytes and len(audio_bytes) > 200:
+        dest_mp3.parent.mkdir(parents=True, exist_ok=True)
+        dest_mp3.write_bytes(audio_bytes)
+        return True
+    return False
+
+
 def generate_narration_mp3(
     text: str,
     dest_mp3: Path,
@@ -105,26 +322,58 @@ def generate_narration_mp3(
     narrator: str = "auto",
     custom_voice: str = "",
     rate: str = "+0%",
+    engine: str = "gemini",
 ) -> tuple[Path | None, float, str]:
-    """Generate (or reuse if existing) a studio Edge-TTS narration MP3 with retries & multilingual fallback.
+    """Generate (or reuse if existing) a natural studio narration MP3.
 
+    Uses Gemini 2.5 Flash Native Expressive TTS by default (`engine='gemini'`) for natural human spoken
+    delivery across Telugu, Hindi, Tamil, English, etc., with automatic fallback to Edge-TTS (`engine='edge'`).
     Returns `(mp3_path, duration_sec, voice_used)`.
     """
     import time
 
     clean_text = re.sub(r"\.{2,}", ", ", (text or "").strip())
     clean_text = re.sub(r"[\u200b-\u200f\ufeff]", "", clean_text).strip()
-    voice = resolve_voice(language=language, narrator=narrator, custom_voice=custom_voice)
+    edge_voice = resolve_voice(language=language, narrator=narrator, custom_voice=custom_voice)
+    g_voice = _resolve_gemini_voice(language=language, narrator=narrator, custom_voice=custom_voice)
     if not clean_text:
-        return None, 0.0, voice
+        return None, 0.0, (f"gemini:{g_voice}" if engine == "gemini" else edge_voice)
     dest_mp3.parent.mkdir(parents=True, exist_ok=True)
     if dest_mp3.exists() and dest_mp3.stat().st_size > 200:
-        return dest_mp3, probe_audio_duration(dest_mp3), voice
+        return dest_mp3, probe_audio_duration(dest_mp3), (f"gemini:{g_voice}" if engine == "gemini" else edge_voice)
 
+    # 1) Requested engine: Azure Speech SSML / ElevenLabs / Gemini 2.5 Native Expressive TTS
+    eff_gender = (VOICE_MAP.get((language or "english").lower().strip()) or VOICE_MAP["english"])[2] if narrator == "auto" else narrator
+    if engine == "azure":
+        try:
+            if _synth_azure_tts(clean_text, edge_voice, dest_mp3, style_hint="documentary"):
+                return dest_mp3, probe_audio_duration(dest_mp3), f"azure:{edge_voice}"
+        except Exception:
+            if dest_mp3.exists():
+                dest_mp3.unlink(missing_ok=True)
+    elif engine == "elevenlabs":
+        try:
+            if _synth_elevenlabs_tts(clean_text, dest_mp3, gender=eff_gender):
+                return dest_mp3, probe_audio_duration(dest_mp3), f"elevenlabs:{eff_gender}"
+        except Exception:
+            if dest_mp3.exists():
+                dest_mp3.unlink(missing_ok=True)
+    elif engine in ("gemini", "auto", ""):
+        for attempt in range(1, 3):
+            try:
+                if attempt > 1:
+                    time.sleep(2.0)
+                if _synth_gemini_tts(clean_text, g_voice, dest_mp3, language=language, style_hint="documentary"):
+                    return dest_mp3, probe_audio_duration(dest_mp3), f"gemini:{g_voice}"
+            except Exception:
+                if dest_mp3.exists():
+                    dest_mp3.unlink(missing_ok=True)
+
+    # 2) Fallback (or explicit engine='edge'): Microsoft Edge Neural TTS
     fallback_voice = "en-US-AvaMultilingualNeural" if narrator == "female" else "en-US-AndrewMultilingualNeural"
     alt_gender = "male" if narrator == "female" else "female"
     alt_voice = resolve_voice(language=language, narrator=alt_gender)
-    candidate_voices = [voice, voice, alt_voice, fallback_voice]
+    candidate_voices = [edge_voice, edge_voice, alt_voice, fallback_voice]
     last_exc: Exception | None = None
     for attempt, v_try in enumerate(candidate_voices, start=1):
         try:
@@ -139,7 +388,7 @@ def generate_narration_mp3(
                 dest_mp3.unlink(missing_ok=True)
     if last_exc:
         raise last_exc
-    return None, 0.0, voice
+    return None, 0.0, edge_voice
 
 
 def extract_and_strip_narration(scene_dict: dict) -> tuple[str, str]:
@@ -173,6 +422,92 @@ def extract_and_strip_narration(scene_dict: dict) -> tuple[str, str]:
     return narration, cleaned
 
 
+def _generate_broll_ken_burns_mp4(
+    broll_prompt: str,
+    gemini_key: str,
+    dest_png: Path,
+    dest_mp4: Path,
+    *,
+    width: int,
+    height: int,
+    duration_sec: float,
+    fps: float = 24.0,
+    ffmpeg: str = "ffmpeg",
+) -> bool:
+    """Option 2 ($0 GPU): Generate a complementary-angle still via Gemini (cached at `dest_png`)
+    and animate a silky 24fps Ken Burns slow zoom-in MP4 for seamless dub B-roll extension."""
+    import base64 as _b64
+
+    if not dest_png.exists() or dest_png.stat().st_size == 0:
+        aspect_str = "9:16" if height > width else "16:9"
+        full_prompt = (
+            f"Single {aspect_str} cinematic documentary/travel photograph showing a complementary secondary "
+            f"angle, nearby street detail, or atmospheric close-up for this scene (NO text, NO watermarks): {broll_prompt}"
+        )
+        saved = False
+        for model_name in ("gemini-2.5-flash-image", "gemini-2.0-flash-exp-image-generation"):
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={gemini_key}"
+            body = {
+                "contents": [{"parts": [{"text": full_prompt}]}],
+                "generationConfig": {"responseModalities": ["IMAGE"]},
+            }
+            try:
+                req = urllib.request.Request(
+                    url,
+                    data=json.dumps(body).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=60) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                for cand in data.get("candidates") or []:
+                    for part in (cand.get("content") or {}).get("parts") or []:
+                        inline = part.get("inlineData") or part.get("inline_data")
+                        if inline and inline.get("data"):
+                            dest_png.write_bytes(_b64.b64decode(inline["data"]))
+                            saved = dest_png.exists() and dest_png.stat().st_size > 1000
+                            break
+                    if saved:
+                        break
+                if saved:
+                    break
+            except Exception:
+                continue
+        if not saved:
+            return False
+
+    dur = max(1.5, min(8.0, float(duration_sec)))
+    frames = max(24, int(round(dur * fps)))
+    # Silky Ken Burns slow zoom-in (1.00 -> 1.08) at exact target resolution & fps
+    vf = (
+        f"scale={width * 2}:{height * 2}:force_original_aspect_ratio=increase,"
+        f"crop={width * 2}:{height * 2},"
+        f"zoompan=z='min(zoom+0.0008,1.08)':d={frames}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={width}x{height}:fps={fps:.2f},"
+        f"format=yuv420p"
+    )
+    try:
+        subprocess.run(
+            [
+                ffmpeg, "-y", "-nostdin", "-loglevel", "error",
+                "-i", str(dest_png),
+                "-f", "lavfi", "-t", f"{dur:.3f}", "-i", "anullsrc=r=48000:cl=stereo",
+                "-vf", vf,
+                "-map", "0:v:0", "-map", "1:a:0",
+                "-t", f"{dur:.3f}",
+                "-c:v", "libx264", "-crf", "17", "-preset", "fast", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart",
+                str(dest_mp4),
+            ],
+            check=True,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=90,
+        )
+        return dest_mp4.exists() and dest_mp4.stat().st_size > 0
+    except Exception:
+        return False
+
+
 def mix_narration_onto_video(
     video_path: Path,
     narration_mp3: Path,
@@ -181,10 +516,18 @@ def mix_narration_onto_video(
     foley_volume: float = 0.45,
     narration_volume: float = 1.0,
     lead_delay_ms: int = 250,
+    broll_prompt: str = "",
+    gemini_key: str = "",
+    broll_cache_png: Path | None = None,
 ) -> bool:
-    """Layer studio Edge-TTS narration cleanly over a scene MP4's LTX-2.5 Foley audio.
+    """Layer studio TTS narration cleanly over a scene MP4's LTX-2.5 Foley audio.
 
-    Writes to `output_path` if provided, otherwise replaces `video_path` in-place.
+    AUDIO-DRIVEN PACING:
+      - If narration is >2.0s longer than video AND `broll_prompt` + `gemini_key` are provided
+        (Option 2), automatically appends a $0-GPU 1080p Ken Burns B-roll cut of the same landmark
+        so the narration plays naturally across an extra visual angle instead of slow-mo!
+      - If narration is slightly longer (0.08s..2.0s), smoothly slows the video (<=1.30x) +
+        subtle tail hold so 100% of the narration finishes cleanly with ZERO mid-sentence cutoffs.
     """
     if not video_path.exists() or not narration_mp3.exists() or narration_mp3.stat().st_size == 0:
         return False
@@ -194,17 +537,106 @@ def mix_narration_onto_video(
     in_place = output_path is None
     tmp_out = video_path.with_suffix(".narrated.mp4") if in_place else output_path
     assert tmp_out is not None
-    fc = (
-        f"[0:a]volume={foley_volume:.3f}[foley];"
-        f"[1:a]aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo,"
-        f"adelay={lead_delay_ms}|{lead_delay_ms},volume={narration_volume:.3f}[vo];"
-        f"[foley][vo]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[aout]"
-    )
+
+    def _probe_info(p: Path) -> tuple[float, int, int, float]:
+        try:
+            r = subprocess.run([ffmpeg, "-i", str(p)], capture_output=True, text=True, check=False)
+            log = r.stderr or ""
+            m_d = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", log)
+            dur = (int(m_d.group(1)) * 3600 + int(m_d.group(2)) * 60 + float(m_d.group(3))) if m_d else 0.0
+            m_wh = re.search(r"Video:.*?,\s*(\d{3,4})x(\d{3,4})", log)
+            w, h = (int(m_wh.group(1)), int(m_wh.group(2))) if m_wh else (1920, 1088)
+            m_fps = re.search(r"(\d+(?:\.\d+)?)\s*fps", log)
+            fps = float(m_fps.group(1)) if m_fps else 24.0
+            return dur, w, h, fps
+        except Exception:
+            return 0.0, 1920, 1088, 24.0
+
+    vid_dur, vid_w, vid_h, vid_fps = _probe_info(video_path)
+    narr_dur, _, _, _ = _probe_info(narration_mp3)
+    target_dur = (narr_dur + (lead_delay_ms / 1000.0) + 0.35) if narr_dur > 0 else 0.0
+
+    # Option 2: If dub narration is >2.0s longer than video, append a $0-GPU Ken Burns B-roll cut!
+    src_video = video_path
+    tmp_broll_mp4: Path | None = None
+    tmp_concat_mp4: Path | None = None
+    if vid_dur > 0.5 and (target_dur - vid_dur) > 2.0 and broll_prompt and gemini_key:
+        extra_needed = target_dur - vid_dur
+        cache_png = broll_cache_png or (video_path.parent / f"{video_path.stem}_broll.png")
+        tmp_broll_mp4 = video_path.parent / f"_{video_path.stem}_broll_kb.mp4"
+        tmp_concat_mp4 = video_path.parent / f"_{video_path.stem}_with_broll.mp4"
+        if _generate_broll_ken_burns_mp4(
+            broll_prompt, gemini_key, cache_png, tmp_broll_mp4,
+            width=vid_w, height=vid_h, duration_sec=extra_needed, fps=vid_fps, ffmpeg=ffmpeg,
+        ):
+            try:
+                fc_cat = (
+                    f"[0:v]scale={vid_w}:{vid_h}:force_original_aspect_ratio=decrease,"
+                    f"pad={vid_w}:{vid_h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={vid_fps:.2f},format=yuv420p,setpts=PTS-STARTPTS[v0];"
+                    f"[1:v]scale={vid_w}:{vid_h}:force_original_aspect_ratio=decrease,"
+                    f"pad={vid_w}:{vid_h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={vid_fps:.2f},format=yuv420p,setpts=PTS-STARTPTS[v1];"
+                    f"[0:a]aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo,asetpts=PTS-STARTPTS[a0];"
+                    f"[1:a]aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo,asetpts=PTS-STARTPTS[a1];"
+                    f"[v0][a0][v1][a1]concat=n=2:v=1:a=1[vout][aout]"
+                )
+                subprocess.run(
+                    [
+                        ffmpeg, "-y", "-nostdin", "-loglevel", "error",
+                        "-i", str(video_path), "-i", str(tmp_broll_mp4),
+                        "-filter_complex", fc_cat,
+                        "-map", "[vout]", "-map", "[aout]",
+                        "-c:v", "libx264", "-crf", "17", "-preset", "fast", "-pix_fmt", "yuv420p",
+                        "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
+                        str(tmp_concat_mp4),
+                    ],
+                    check=True, stdin=subprocess.DEVNULL, capture_output=True, timeout=120,
+                )
+                if tmp_concat_mp4.exists() and tmp_concat_mp4.stat().st_size > 0:
+                    src_video = tmp_concat_mp4
+                    vid_dur, _, _, _ = _probe_info(src_video)
+                    print(f"  -> Extended {video_path.name} with +{extra_needed:.1f}s Ken Burns B-roll cut ($0 GPU) for full dub!", flush=True)
+            except Exception:
+                pass
+
+    need_extend = vid_dur > 0.5 and target_dur > (vid_dur + 0.08)
+
     try:
-        subprocess.run(
-            [
-                ffmpeg, "-y", "-loglevel", "error",
-                "-i", str(video_path),
+        if need_extend:
+            pts_scale = min(1.30, target_dur / vid_dur)
+            stretched_dur = vid_dur * pts_scale
+            extra_pad = max(0.0, target_dur - stretched_dur)
+            v_chain = f"[0:v]setpts={pts_scale:.4f}*PTS"
+            if extra_pad > 0.02:
+                v_chain += f",tpad=stop_mode=clone:stop_duration={extra_pad:.3f}"
+            v_chain += "[vout];"
+            fc = (
+                v_chain
+                + f"[0:a]volume={foley_volume:.3f},apad=whole_dur={target_dur:.3f},atrim=0:{target_dur:.3f}[foley];"
+                + f"[1:a]aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo,"
+                + f"adelay={lead_delay_ms}|{lead_delay_ms},volume={narration_volume:.3f}[vo];"
+                + f"[foley][vo]amix=inputs=2:duration=longest:dropout_transition=2:normalize=0[aout]"
+            )
+            cmd = [
+                ffmpeg, "-y", "-nostdin", "-loglevel", "error",
+                "-i", str(src_video),
+                "-i", str(narration_mp3),
+                "-filter_complex", fc,
+                "-map", "[vout]", "-map", "[aout]",
+                "-c:v", "libx264", "-crf", "17", "-preset", "fast", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-b:a", "192k",
+                "-movflags", "+faststart",
+                str(tmp_out),
+            ]
+        else:
+            fc = (
+                f"[0:a]volume={foley_volume:.3f}[foley];"
+                f"[1:a]aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo,"
+                f"adelay={lead_delay_ms}|{lead_delay_ms},volume={narration_volume:.3f}[vo];"
+                f"[foley][vo]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[aout]"
+            )
+            cmd = [
+                ffmpeg, "-y", "-nostdin", "-loglevel", "error",
+                "-i", str(src_video),
                 "-i", str(narration_mp3),
                 "-filter_complex", fc,
                 "-map", "0:v:0", "-map", "[aout]",
@@ -212,16 +644,19 @@ def mix_narration_onto_video(
                 "-c:a", "aac", "-b:a", "192k",
                 "-movflags", "+faststart",
                 str(tmp_out),
-            ],
-            check=True,
-            capture_output=True,
-        )
+            ]
+        subprocess.run(cmd, check=True, stdin=subprocess.DEVNULL, capture_output=True)
         if tmp_out.exists() and tmp_out.stat().st_size > 0:
             if in_place:
                 tmp_out.replace(video_path)
             return True
     except Exception:
         return False
+    finally:
+        if tmp_broll_mp4:
+            tmp_broll_mp4.unlink(missing_ok=True)
+        if tmp_concat_mp4:
+            tmp_concat_mp4.unlink(missing_ok=True)
     return False
 
 
@@ -347,7 +782,9 @@ def assign_character_voices(
         pool = extras.get(g) or [resolve_voice(language=language, narrator=g)]
         chosen_voice = pool[idx % len(pool)]
         chosen_pitch = "+0Hz" if idx < len(pool) else pitch_cycle[(idx // len(pool)) % len(pitch_cycle)]
-        voice_map[name] = {"voice": chosen_voice, "pitch": chosen_pitch, "gender": g}
+        g_pool = GEMINI_FEMALE_VOICES if g == "female" else GEMINI_MALE_VOICES
+        chosen_gemini = g_pool[idx % len(g_pool)]
+        voice_map[name] = {"voice": chosen_voice, "gemini_voice": chosen_gemini, "pitch": chosen_pitch, "gender": g}
     return voice_map
 
 
@@ -368,6 +805,8 @@ def extract_dialogue_turns(scene_dict: dict, characters: list[dict]) -> list[tup
 
     # 2) Parse quoted lines from prompt and match nearest character name before each quote
     prompt = str(scene_dict.get("prompt") or "")
+    if re.search(r"\b(zero\s+spoken\s+dialogue|no\s+spoken\s+dialogue|zero\s+dialogue|no\s+dialogue|silent\s+visual)\b", prompt, re.I):
+        return []
     char_names = [str(c.get("name") or "").strip() for c in (characters or []) if str(c.get("name") or "").strip()]
     last_speaker = char_names[0] if char_names else "Speaker"
     for m in re.finditer(r"(?:^|[\s:(,])(['\"])([^'\"]{3,})\1", prompt):
@@ -395,6 +834,7 @@ def synthesize_scene_dialogue_mp3(
     *,
     language: str = "English",
     rate: str = "+0%",
+    engine: str = "gemini",
 ) -> tuple[Path | None, float]:
     """Synthesize a multi-speaker scene dialogue track using each character's locked voice.
 
@@ -437,18 +877,43 @@ def synthesize_scene_dialogue_mp3(
                         v_cfg = v
                         break
             voice = (v_cfg or {}).get("voice") or resolve_voice(language=language, narrator="auto")
+            g_voice = (v_cfg or {}).get("gemini_voice") or _resolve_gemini_voice(language=language, narrator=(v_cfg or {}).get("gender") or "auto")
             pitch = (v_cfg or {}).get("pitch") or "+0Hz"
             seg = tmp / f"turn_{idx:02d}.mp3"
-            for attempt in range(1, 4):
+            seg_gender = (v_cfg or {}).get("gender") or "female"
+            if engine == "azure":
                 try:
-                    if attempt > 1:
-                        time.sleep(1.5 * attempt)
-                    asyncio.run(_synth_edge_tts(clean_txt, voice, seg, rate=rate, pitch=pitch))
-                    if seg.exists() and seg.stat().st_size > 200:
-                        break
+                    _synth_azure_tts(clean_txt, voice, seg, style_hint="dialogue")
                 except Exception:
                     if seg.exists():
                         seg.unlink(missing_ok=True)
+            elif engine == "elevenlabs":
+                try:
+                    _synth_elevenlabs_tts(clean_txt, seg, gender=seg_gender)
+                except Exception:
+                    if seg.exists():
+                        seg.unlink(missing_ok=True)
+            elif engine in ("gemini", "auto", ""):
+                for attempt in range(1, 3):
+                    try:
+                        if attempt > 1:
+                            time.sleep(2.0)
+                        if _synth_gemini_tts(clean_txt, g_voice, seg, language=language, style_hint="dialogue"):
+                            break
+                    except Exception:
+                        if seg.exists():
+                            seg.unlink(missing_ok=True)
+            if not (seg.exists() and seg.stat().st_size > 200):
+                for attempt in range(1, 4):
+                    try:
+                        if attempt > 1:
+                            time.sleep(1.5 * attempt)
+                        asyncio.run(_synth_edge_tts(clean_txt, voice, seg, rate=rate, pitch=pitch))
+                        if seg.exists() and seg.stat().st_size > 200:
+                            break
+                    except Exception:
+                        if seg.exists():
+                            seg.unlink(missing_ok=True)
             if seg.exists() and seg.stat().st_size > 200:
                 if seg_files and gap_mp3.exists():
                     seg_files.append(gap_mp3)

@@ -1,0 +1,69 @@
+# Pre-baked Vast.ai PROD image (RTX 5090 32GB / CUDA 12.8 / Lightricks LTX-2.5)
+# Note: Model weights (~75GB) are NOT baked into the image; download them at runtime
+# with `/workspace/remote_setup_prod.sh` (or mount a Vast.ai network volume at /workspace/models).
+#
+# Build & push with: build_image.bat --env prod
+# Provision with:    provision_instance.bat --env prod
+
+FROM pytorch/pytorch:2.7.0-cuda12.8-cudnn9-runtime
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    HF_HOME=/workspace/models \
+    OLLAMA_MODELS=/workspace/models/ollama \
+    HF_XET_HIGH_PERFORMANCE=1 \
+    PYTHONUNBUFFERED=1 \
+    PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True \
+    MAX_RETAINED_JOBS=20 \
+    PATH="/root/.local/bin:${PATH}"
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    openssh-server \
+    rsync \
+    sudo \
+    build-essential \
+    ffmpeg \
+    git \
+    git-lfs \
+    curl \
+    ca-certificates \
+    tmux \
+    htop \
+    zstd \
+    libgl1 \
+    libglib2.0-0 \
+    && mkdir -p /var/run/sshd \
+    && git lfs install --skip-repo \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install uv, Ollama (for local multi-LLM router), FastAPI/Uvicorn, and diffusers (FLUX.2-klein + Qwen-Image-Edit + OmniGen2 + Z-Image)
+RUN curl -LsSf https://astral.sh/uv/install.sh | sh \
+    && curl -fsSL https://ollama.com/install.sh | sh \
+    && pip install --upgrade --no-cache-dir \
+    huggingface_hub "brotli>=1.2.0" hf_transfer fastapi "uvicorn[standard]" pydantic python-multipart \
+    transformers accelerate safetensors pillow sentencepiece protobuf bitsandbytes \
+    "git+https://github.com/huggingface/diffusers.git"
+
+# Clone and sync official Lightricks/LTX-2 repo (try natten extra; fall back cleanly if whl.natten.org is 404)
+WORKDIR /workspace
+RUN mkdir -p /workspace/models/ltx-2.5/loras /workspace/outputs/jobs /workspace/api \
+    && git clone https://github.com/Lightricks/LTX-2.git /workspace/LTX-2 \
+    && cd /workspace/LTX-2 \
+    && (uv sync --all-packages --extra natten || (sed -i '/whl\.natten\.org/d' pyproject.toml packages/*/pyproject.toml 2>/dev/null || true; uv sync --all-packages))
+
+# Install the Hugging Face Python SDK + fast download backends
+RUN pip install --no-cache-dir -U "huggingface_hub[cli]" hf_xet hf_transfer
+
+# Turn on high-performance parallel downloads by default
+ENV HF_XET_HIGH_PERFORMANCE=1 \
+    HF_HUB_ENABLE_HF_TRANSFER=1 \
+    HF_HOME=/workspace/.cache/huggingface
+
+COPY scripts/remote_setup_prod.sh /workspace/remote_setup_prod.sh
+COPY scripts/run_ltx25.sh /workspace/run_ltx25.sh
+COPY scripts/run_image_edit.py /workspace/run_image_edit.py
+COPY scripts/idle_watchdog.sh /workspace/idle_watchdog.sh
+COPY api/server.py /workspace/api/server.py
+COPY api/llm_router.py /workspace/api/llm_router.py
+COPY api/requirements.txt /workspace/api/requirements.txt
+RUN sed -i 's/\r$//' /workspace/remote_setup_prod.sh /workspace/run_ltx25.sh /workspace/run_image_edit.py /workspace/idle_watchdog.sh /workspace/api/server.py /workspace/api/llm_router.py /workspace/api/requirements.txt \
+    && chmod +x /workspace/remote_setup_prod.sh /workspace/run_ltx25.sh /workspace/run_image_edit.py /workspace/idle_watchdog.sh

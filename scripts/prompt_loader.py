@@ -238,43 +238,73 @@ def build_storyboard_prompt(
 
     doc_block = ""
     wants_gps_map = False
-    is_doc = video_type.lower().strip() == "documentary"
+    vtype_low = video_type.lower().strip()
+    is_tour = vtype_low == "tour"
+    is_doc = vtype_low in ("documentary", "tour")
     if is_doc:
-        eff_doc_mode, doc_guidance, wants_gps_map = load_doc_mode_directive(
+        eff_doc_mode, doc_guidance, _ = load_doc_mode_directive(
             "itinerary" if itinerary_days and doc_mode == "auto" else doc_mode, theme
         )
+        # GPS point-to-point route maps are exclusively for Tours & Travel (not Documentaries)
+        wants_gps_map = is_tour
         itype_txt = f" with a **{itinerary_type}** travel vibe/focus" if itinerary_type else ""
+        default_days = itinerary_days or 4
         days_note = (
-            f"- ITINERARY LENGTH & STYLE: Plan a complete, realistic **{itinerary_days or 3}-day** itinerary{itype_txt} "
-            f"(Day 1 through Day {itinerary_days or 3}), including `recommended_hotels` (3 real, well-known established hotels in the safest tourist areas: Budget, Mid-Range, Luxury).\n"
+            f"- ITINERARY LENGTH & STYLE: Plan a complete, realistic **{default_days}-day** itinerary{itype_txt} "
+            f"(Day 1 through Day {default_days}), grouping nearby attractions logically by day with realistic travel times.\n"
             if (itinerary_days or itinerary_type or eff_doc_mode == "itinerary")
             else ""
         )
         narr_lang = language.strip() or "English"
-        narr_gender = (
-            "female" if narrator == "female"
-            else ("male" if narrator == "male" else "warm, clear authoritative documentary")
-        )
+        if is_tour:
+            narr_gender = (
+                "warm, enthusiastic female travel-host" if narrator == "female"
+                else ("warm, enthusiastic male travel-host" if narrator == "male" else "warm, enthusiastic, friendly travel-guide host")
+            )
+            mode_header = f"TRAVEL TOUR GUIDE MODE ({eff_doc_mode.upper()})"
+            narr_rule = (
+                f"- TRAVEL-HOST VOICEOVER NARRATION (`narration` FIELD — MANDATORY IN EVERY SCENE): Write lively, warm, "
+                f"practical travel-guide narration in {narr_lang} ({'native script' if native_script else 'clear natural phrasing'}, "
+                f"tone suited for a {narr_gender}, ~10-18 words per 6-8s scene) inside each scene's `narration` field. "
+                "Sound like an insider travel host guiding a viewer on vacation — give practical tips (best time to visit, "
+                "must-try local food/dish, how to get to the next stop, what makes this spot unforgettable) rather than "
+                "dry encyclopedic documentary lecture! Keep `prompt` focused 100% on inviting travel visuals, smooth camera "
+                "movement, and crisp on-location environmental Foley (do NOT put narration inside `prompt`).\n"
+            )
+        else:
+            narr_gender = (
+                "female" if narrator == "female"
+                else ("male" if narrator == "male" else "warm, clear authoritative documentary")
+            )
+            mode_header = f"DOCUMENTARY MODE ({eff_doc_mode.upper()})"
+            narr_rule = (
+                f"- STUDIO VOICEOVER NARRATION (`narration` FIELD — MANDATORY IN EVERY SCENE): Write crisp, engaging, "
+                f"natural documentary narration in {narr_lang} ({'native script' if native_script else 'clear natural phrasing'}, "
+                f"tone suited for a {narr_gender} narrator, ~8-15 words per 6-8s scene) inside each scene's `narration` field "
+                "(rendered via studio Edge-TTS neural voiceover for 100% consistent voice across the entire film). "
+                "Keep the scene's `prompt` focused 100% on jaw-dropping visuals, camera movement, and realistic synchronized "
+                "environmental Foley (do NOT write voiceover/narrator dialogue inside `prompt` when using studio TTS!).\n"
+            )
         doc_block = (
-            f"\nDOCUMENTARY MODE ({eff_doc_mode.upper()}):\n"
+            f"\n{mode_header}:\n"
             f"- {doc_guidance}\n"
             f"{days_note}"
             "- ZERO HALLUCINATIONS / REAL-WORLD ENTITIES & FACTS ONLY (MANDATORY): Every monument, city, country, "
             "species, product, historical figure, date, statistic, GPS coordinate, and architectural detail MUST be "
             "100% real and factually accurate. NEVER fabricate facts, fake numbers, or non-existent landmarks.\n"
-            f"- STUDIO VOICEOVER NARRATION (`narration` FIELD — MANDATORY IN EVERY SCENE): Write crisp, engaging, "
-            f"natural documentary narration in {narr_lang} ({'native script' if native_script else 'clear natural phrasing'}, "
-            f"tone suited for a {narr_gender} narrator, ~8-15 words per 6-8s scene) inside each scene's `narration` field "
-            "(rendered via studio Edge-TTS neural voiceover for 100% consistent voice across the entire film). "
-            "Keep the scene's `prompt` focused 100% on jaw-dropping visuals, camera movement, and realistic synchronized "
-            "environmental Foley (do NOT write voiceover/narrator dialogue inside `prompt` when using studio TTS!).\n"
+            f"{narr_rule}"
+            "- MULTI-SHOT CHAPTER / STOP VISUAL VARIETY (MANDATORY — BBC / NATGEO / TRAVEL SHOW EDITING): "
+            "Whenever discussing a landmark, neighborhood, or chapter (e.g. Eiffel Tower in Paris), DO NOT hold one static clip for the entire narration! "
+            "Include a `\"shots\"` array of **2 to 3 distinct visual cuts** (each 5-6s) of that SAME location/subject so the camera cuts naturally every 5-6 seconds while your continuous `narration` flows smoothly across all shots "
+            "(e.g., Shot 1: sweeping wide establishing aerial -> Shot 2: lively street-level / nearby local detail -> Shot 3: atmospheric close-up or golden-hour hero angle). "
+            "Keep top-level `keyframe_prompt` and `prompt` equal to Shot 1.\n"
             "- LOCATION & SHOT VARIETY: Set `\"same_outfit_as_previous\": false` and `\"continue_from_previous_frame\": false` "
             "whenever moving to a new attraction, animal, monument, or topic so each scene renders a fresh crisp 1080p establishing shot! "
-            "Leave `\"characters\": []` empty unless the documentary specifically follows a recurring human host.\n"
+            "Leave `\"characters\": []` empty unless the film specifically follows a recurring human host.\n"
             + (
-                "- GPS ROUTE METADATA (MANDATORY FOR ANIMATED MAP TRANSITIONS): For EVERY scene, include accurate real-world "
-                "`\"location\": {\"name\": \"Exact Landmark/City Name\", \"subtitle\": \"Punchy 3-6 word hook\", \"lat\": <accurate float latitude>, \"lon\": <accurate float longitude>}` "
-                "ordered in a logical geographic tour path!\n"
+                "- GPS ROUTE METADATA (MANDATORY FOR POINT-TO-POINT TOUR MAPS): For EVERY scene, include accurate real-world "
+                "`\"location\": {\"name\": \"Exact Landmark/City Name\", \"subtitle\": \"Punchy 3-6 word travel highlight\", \"day\": <integer Day 1..N>, \"transport\": \"Train / Metro / Bus / Ferry / Flight / Cab / Walk\", \"lat\": <accurate float latitude>, \"lon\": <accurate float longitude>}` "
+                "ordered in a logical geographic point-to-point route, plus a concise 1-sentence `travel_recommendation` tip for the best overall experience!\n"
                 if wants_gps_map
                 else ""
             )
@@ -310,9 +340,12 @@ def build_storyboard_prompt(
         '    "pinned_comment": "Short engagement-boosting pinned comment in the story language"\n'
         '  },\n'
         '  "setting": "Main setting & lighting description",\n'
+        '  "environments": [\n'
+        '    {"id": "env_01", "name": "Short Location Name (e.g. Bedroom or Living Room)", "description": "Overall room architecture, wall color, flooring, and lighting (list EVERY distinct location used in the story, e.g. env_01, env_02)", "views": {"front": "What is ONLY on the 0-deg front wall (e.g. bed headboard & nightstands)", "reverse": "What is ONLY on the opposite 180-deg wall facing front (e.g. large wall-mounted TV & console table)", "left": "What is ONLY on the 90-deg left wall (e.g. window with curtains)", "right": "What is ONLY on the 270-deg right wall (e.g. wardrobe & doorway)"}}\n'
+        '  ],\n'
         + (
-            '  "recommended_hotels": [{"tier": "Luxury", "name": "Real Established Hotel Name", "neighborhood": "Safest Central Area", "why_safe": "Brief factual reason"}],\n'
-            if is_doc and (itinerary_days or doc_mode == "itinerary")
+            '  "travel_recommendation": "One practical insider tip (best transit pass, timing, or local experience advice) for an unforgettable trip",\n'
+            if is_doc and (itinerary_days or doc_mode == "itinerary" or is_tour)
             else ""
         )
         + '  "characters": [\n'
@@ -330,6 +363,8 @@ def build_storyboard_prompt(
         f'      "style": "{style}",\n'
         '      "same_outfit_as_previous": false,\n'
         '      "continue_from_previous_frame": false,\n'
+        '      "environment_id": "env_01",\n'
+        '      "camera_angle": "front (choose: front | reverse | left | right — pick the wall/direction the camera faces inside this environment)",\n'
         '      "outfits": "MANDATORY exact color, fabric, pattern, sleeve length, and accessories for EVERY character (empty string for pure landscape/wildlife documentaries)",\n'
         '      "keyframe_prompt": "Starting still frame for this scene (exact camera angle, pose, setting, lighting, NO text/watermarks)",\n'
         + (
@@ -343,7 +378,12 @@ def build_storyboard_prompt(
             else ""
         )
         + (
-            '      "narration": "Crisp studio voiceover narration line for this scene in the target language (8-15 words)",\n'
+            '      "narration": "Crisp studio voiceover narration for this chapter/stop in the target language (14-26 words so it flows naturally across 2-3 visual cuts)",\n'
+            '      "shots": [\n'
+            '        {"shot_number": 1, "duration": 6, "keyframe_prompt": "Shot 1 wide establishing still of this landmark/subject (NO text/watermarks)", "foley_sfx": "Synced ambient Foley", "prompt": "Shot 1 LTX-2.5 cinematic motion prompt (no voiceover dialogue)"},\n'
+            '        {"shot_number": 2, "duration": 6, "keyframe_prompt": "Shot 2 complementary nearby street-level or local-life angle of the SAME landmark/area (NO text/watermarks)", "foley_sfx": "Synced ambient Foley", "prompt": "Shot 2 LTX-2.5 cinematic motion prompt (no voiceover dialogue)"},\n'
+            '        {"shot_number": 3, "duration": 5, "keyframe_prompt": "Shot 3 dramatic close-up or golden-hour detail angle of the SAME landmark/subject (NO text/watermarks)", "foley_sfx": "Synced ambient Foley", "prompt": "Shot 3 LTX-2.5 cinematic motion prompt (no voiceover dialogue)"}\n'
+            '      ],\n'
             if is_doc
             else ""
         )

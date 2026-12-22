@@ -4,6 +4,8 @@ set -euo pipefail
 export PATH="$HOME/.local/bin:$PATH"
 # Reduce CUDA VRAM fragmentation so 12-15s 1080p renders fit cleanly on 32 GB RTX 5090
 export PYTORCH_CUDA_ALLOC_CONF="expandable_segments:True"
+# Release any cached Z-Image/FLUX model held in VRAM by the local FastAPI server before launching LTX-2.5
+curl -sf -X POST http://127.0.0.1:8080/vram/clear >/dev/null 2>&1 || true
 MODEL_DIR="/workspace/models/ltx-2.5"
 PROMPT="${1:-A cinematic aerial shot of turquoise ocean waves crashing gently against a rugged coastline at golden hour, smooth camera motion, sharp details.}"
 DURATION_SEC="${2:-10}"

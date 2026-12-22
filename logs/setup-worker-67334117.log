@@ -1,0 +1,43 @@
+
+--- relaunch 2026-12-22T14:28:06.868158+00:00 alias=vast-video-prod ---
+[bg:67334117] started watcher for env=prod alias=vast-video-prod
+[bg:67334117] status=running ssh=ssh3.vast.ai:36074
+[bg:67334117] updated SSH config (C:\Users\Krishna Pillutla\.ssh\config) for vast-video-prod -> ssh3.vast.ai:36074
+[bg:67334117] uploading remote_setup_prod.sh to vast-video-prod...
+Welcome to vast.ai. If authentication fails, try again after a few seconds, and double check your ssh key.
+Have fun!
+[bg:67334117] running remote download (attempt 1/3)
+Welcome to vast.ai. If authentication fails, try again after a few seconds, and double check your ssh key.
+Have fun!
+=== [PROD 1/3] Installing uv (fast Python env manager for LTX-2.5) ===
+uv 0.14.0 (x86_64-unknown-linux-gnu)
+=== [PROD 2/3] Cloning & syncing official Lightricks/LTX-2 repo ===
+Already up to date.
+error: Failed to parse: packages/ltx-core/pyproject.toml
+  cause: TOML parse error at line 60, column 1
+            |
+         60 | [[tool.uv.index]]
+            | ^^^^^^^^^^^^^^^^^
+         missing field `url`
+WARNING: uv sync failed; retrying without natten and lockfile enforcement...
+error: Failed to parse: packages/ltx-core/pyproject.toml
+  cause: TOML parse error at line 60, column 1
+            |
+         60 | [[tool.uv.index]]
+            | ^^^^^^^^^^^^^^^^^
+         missing field `url`
+error: Failed to parse: packages/ltx-core/pyproject.toml
+  cause: TOML parse error at line 60, column 1
+            |
+         60 | [[tool.uv.index]]
+            | ^^^^^^^^^^^^^^^^^
+         missing field `url`
+Traceback (most recent call last):
+  File "C:\neel-1\projects\vast-ai-setup\scripts\setup_worker_bg.py", line 186, in <module>
+    raise SystemExit(main())
+                     ^^^^^^
+  File "C:\neel-1\projects\vast-ai-setup\scripts\setup_worker_bg.py", line 170, in main
+    run_remote_download(
+  File "C:\neel-1\projects\vast-ai-setup\scripts\setup_worker_bg.py", line 130, in run_remote_download
+    raise RuntimeError(f"Remote download exited with code {proc.returncode}")
+RuntimeError: Remote download exited with code 2

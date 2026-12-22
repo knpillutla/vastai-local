@@ -234,80 +234,101 @@ def main() -> int:
     if args.audio:
         print(f"Audio Track:  {args.audio} (start={args.audio_start_time}s, duration={args.duration}s)")
     print(f"Prompt:       {prompt}")
-    print("\n[1/3] Submitting job...")
+    dest_dir = Path(args.dest).expanduser()
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    pending_file = dest_dir / ".pending_gpu_job.json"
+    import hashlib as _hl
+    req_sig = _hl.sha256(f"{prompt}|{args.duration}|{width}x{height}|{args.image or ''}".encode("utf-8")).hexdigest()[:16]
 
-    try:
-        if args.audio:
-            audio_path = Path(args.audio).expanduser()
-            if not audio_path.exists():
-                print(f"Error: audio file not found: {audio_path}", file=sys.stderr)
-                return 1
-            files: dict[str, Path] = {"audio": audio_path}
-            if args.image:
+    job: dict | None = None
+    if pending_file.exists():
+        try:
+            saved = json.loads(pending_file.read_text(encoding="utf-8"))
+            if saved.get("sig") == req_sig and saved.get("job_id"):
+                check_st = api_json("GET", f"{base_url}/jobs/{saved['job_id']}", api_key=args.api_key)
+                if check_st.get("status") in {"queued", "running", "completed"}:
+                    job = {"job_id": saved["job_id"], "status": check_st["status"]}
+                    print(f"\n[1/3] Re-attaching to existing Vast.ai GPU job_id={saved['job_id']} (status={check_st['status']}) — skipping duplicate submission!")
+        except Exception:
+            pass
+
+    if job is None:
+        print("\n[1/3] Submitting job...")
+        try:
+            if args.audio:
+                audio_path = Path(args.audio).expanduser()
+                if not audio_path.exists():
+                    print(f"Error: audio file not found: {audio_path}", file=sys.stderr)
+                    return 1
+                files: dict[str, Path] = {"audio": audio_path}
+                if args.image:
+                    img_path = Path(args.image).expanduser()
+                    if not img_path.exists():
+                        print(f"Error: reference image not found: {img_path}", file=sys.stderr)
+                        return 1
+                    files["image"] = img_path
+                fields = {
+                    "prompt": prompt,
+                    "style": args.style,
+                    "duration": str(args.duration),
+                    "audio_start_time": str(args.audio_start_time),
+                    "width": str(width),
+                    "height": str(height),
+                    "seed": str(seed),
+                }
+                if args.negative_prompt:
+                    fields["negative_prompt"] = args.negative_prompt
+                job = api_multipart(
+                    f"{base_url}/jobs/audio",
+                    fields=fields,
+                    files=files,
+                    api_key=args.api_key,
+                )
+            elif args.image:
                 img_path = Path(args.image).expanduser()
                 if not img_path.exists():
                     print(f"Error: reference image not found: {img_path}", file=sys.stderr)
                     return 1
-                files["image"] = img_path
-            fields = {
-                "prompt": prompt,
-                "style": args.style,
-                "duration": str(args.duration),
-                "audio_start_time": str(args.audio_start_time),
-                "width": str(width),
-                "height": str(height),
-                "seed": str(seed),
-            }
-            if args.negative_prompt:
-                fields["negative_prompt"] = args.negative_prompt
-            job = api_multipart(
-                f"{base_url}/jobs/audio",
-                fields=fields,
-                files=files,
-                api_key=args.api_key,
-            )
-        elif args.image:
-            img_path = Path(args.image).expanduser()
-            if not img_path.exists():
-                print(f"Error: reference image not found: {img_path}", file=sys.stderr)
-                return 1
-            files_img: dict[str, Path] = {"image": img_path}
-            fields_img = {
-                "prompt": prompt,
-                "style": args.style,
-                "duration": str(args.duration),
-                "image_strength": str(args.image_strength),
-                "width": str(width),
-                "height": str(height),
-                "seed": str(seed),
-                "disable_audio": "true" if args.no_audio else "false",
-            }
-            if args.end_image:
-                end_p = Path(args.end_image).expanduser()
-                if not end_p.exists():
-                    print(f"Error: end reference image not found: {end_p}", file=sys.stderr)
-                    return 1
-                files_img["end_image"] = end_p
-                fields_img["end_image_strength"] = str(args.end_image_strength)
-            job = api_multipart(
-                f"{base_url}/jobs/image",
-                fields=fields_img,
-                files=files_img,
-                api_key=args.api_key,
-            )
-        else:
-            job = api_json("POST", f"{base_url}/jobs", payload=payload, api_key=args.api_key)
-    except urllib.error.URLError as exc:
-        print(f"Failed to submit job to {base_url}: {exc}", file=sys.stderr)
-        return 1
+                files_img: dict[str, Path] = {"image": img_path}
+                fields_img = {
+                    "prompt": prompt,
+                    "style": args.style,
+                    "duration": str(args.duration),
+                    "image_strength": str(args.image_strength),
+                    "width": str(width),
+                    "height": str(height),
+                    "seed": str(seed),
+                    "disable_audio": "true" if args.no_audio else "false",
+                }
+                if args.end_image:
+                    end_p = Path(args.end_image).expanduser()
+                    if not end_p.exists():
+                        print(f"Error: end reference image not found: {end_p}", file=sys.stderr)
+                        return 1
+                    files_img["end_image"] = end_p
+                    fields_img["end_image_strength"] = str(args.end_image_strength)
+                job = api_multipart(
+                    f"{base_url}/jobs/image",
+                    fields=fields_img,
+                    files=files_img,
+                    api_key=args.api_key,
+                )
+            else:
+                job = api_json("POST", f"{base_url}/jobs", payload=payload, api_key=args.api_key)
+        except urllib.error.URLError as exc:
+            print(f"Failed to submit job to {base_url}: {exc}", file=sys.stderr)
+            return 1
+        print(f"Submitted! job_id={job['job_id']}, status={job['status']}")
+        try:
+            pending_file.write_text(json.dumps({"job_id": job["job_id"], "sig": req_sig, "base_url": base_url}), encoding="utf-8")
+        except Exception:
+            pass
 
     job_id = job["job_id"]
-    print(f"Submitted! job_id={job_id}, status={job['status']}")
 
     print(f"\n[2/3] Polling {base_url}/jobs/{job_id} every {args.poll_interval}s...")
     poll_start = time.perf_counter()
     while True:
-        time.sleep(args.poll_interval)
         status_data = api_json("GET", f"{base_url}/jobs/{job_id}", api_key=args.api_key)
         st = status_data["status"]
         elapsed = time.perf_counter() - poll_start
@@ -317,11 +338,11 @@ def main() -> int:
             print(f"\nJob completed! Generation time: {status_data.get('generation_time_sec')}s")
             break
         if st == "failed":
+            pending_file.unlink(missing_ok=True)
             print(f"\nJob failed: {status_data.get('error')}", file=sys.stderr)
             return 1
+        time.sleep(args.poll_interval)
 
-    dest_dir = Path(args.dest).expanduser()
-    dest_dir.mkdir(parents=True, exist_ok=True)
     local_file = dest_dir / f"{job_id}_{args.style}.mp4"
 
     print(f"\n[3/3] Downloading MP4 to {local_file}...")
@@ -338,6 +359,7 @@ def main() -> int:
 
     dl_elapsed = time.perf_counter() - dl_start
     dl_end_wall = datetime.now()
+    pending_file.unlink(missing_ok=True)
     size_mb = local_file.stat().st_size / (1024 * 1024)
     speed = size_mb / dl_elapsed if dl_elapsed > 0 else 0.0
 

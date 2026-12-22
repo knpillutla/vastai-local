@@ -168,6 +168,226 @@ def _build_styled_prompt(prompt: str, style: str) -> str:
     return f"{prefix}{prompt}" if prefix else prompt
 
 
+_IMAGE_PIPE_CACHE: dict[str, Any] = {}
+_IMAGE_CACHE_LOCK = threading.Lock()
+
+
+def _is_dedicated_image_box() -> bool:
+    """True on dedicated RTX 3090 image box (keeps both Z-Image & FLUX warm in RAM/VRAM permanently)."""
+    env_flag = (os.environ.get("IMAGE_CACHE_PERSISTENT") or "").strip().lower()
+    if env_flag in {"1", "true", "yes"}:
+        return True
+    if env_flag in {"0", "false", "no"}:
+        return False
+    # Auto-detect: if no LTX-2.5 transformer weights exist on this machine, it is a dedicated image box!
+    ltx_ckpt = Path("/workspace/models/ltx-2.5/diffusion_models/ltx-2.5-22b-distilled-transformer-bf16.safetensors")
+    return not ltx_ckpt.exists()
+
+
+def _clear_image_pipe_cache() -> None:
+    """Release any resident image pipelines (called before video jobs on single-box GPUs)."""
+    if not _IMAGE_PIPE_CACHE:
+        return
+    with _IMAGE_CACHE_LOCK:
+        _IMAGE_PIPE_CACHE.clear()
+    try:
+        import gc
+        import torch
+
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except Exception:
+        pass
+
+
+def _resolve_local_image_source(local_dir: str, repo_id: str) -> str:
+    p = Path(local_dir)
+    if (p / "model_index.json").exists() and (p / "vae").exists() and (p / "transformer").exists():
+        return str(p)
+    return repo_id
+
+
+def _get_cached_image_pipe(model_name: str):
+    """Keep the active image model (`zimage` or `flux`) 100% resident directly in 24GB VRAM (`pipe.to('cuda')`)
+    for ~2-5s/image inference with ZERO CPU RAM swap! Automatically evicts the other model only when switching."""
+    with _IMAGE_CACHE_LOCK:
+        if model_name in _IMAGE_PIPE_CACHE:
+            return _IMAGE_PIPE_CACHE[model_name]
+        # Evict any previous model so we NEVER exceed 29GB host RAM or trigger disk swap!
+        if _IMAGE_PIPE_CACHE:
+            _IMAGE_PIPE_CACHE.clear()
+            import gc
+            import torch
+
+            gc.collect()
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+
+        import torch
+
+        os.environ.setdefault("HF_HOME", "/workspace/models")
+        os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+        if model_name == "flux":
+            from diffusers import Flux2KleinPipeline
+
+            src = _resolve_local_image_source("/workspace/models/flux2-klein-4b", "black-forest-labs/FLUX.2-klein-4B")
+            pipe = Flux2KleinPipeline.from_pretrained(src, torch_dtype=torch.bfloat16)
+            pipe.to("cuda")
+            _IMAGE_PIPE_CACHE["flux"] = pipe
+            return pipe
+        if model_name == "zimage":
+            from diffusers import ZImagePipeline
+
+            src = _resolve_local_image_source("/workspace/models/z-image-turbo", "Tongyi-MAI/Z-Image-Turbo")
+            pipe = ZImagePipeline.from_pretrained(src, torch_dtype=torch.bfloat16)
+            pipe.to("cuda")
+            _IMAGE_PIPE_CACHE["zimage"] = pipe
+            return pipe
+        return None
+
+
+def _run_cached_image_inference(
+    model_name: str,
+    prompt: str,
+    ref_paths: list[Path],
+    width: int,
+    height: int,
+    seed: int,
+    out_path: Path,
+) -> bool:
+    """Fast in-memory inference for `flux` and `zimage` (no subprocess boot or disk reload)."""
+    if model_name not in {"flux", "zimage"}:
+        return False
+    if model_name == "zimage" and ref_paths:
+        return False  # zimage img2img uses separate pipeline; use subprocess fallback
+    pipe = _get_cached_image_pipe(model_name)
+    if pipe is None:
+        return False
+    import torch
+    from PIL import Image
+
+    ref_imgs = [Image.open(p).convert("RGB") for p in ref_paths if p.exists()]
+    gen = torch.Generator(device="cuda").manual_seed(seed)
+    with torch.inference_mode():
+        if model_name == "flux":
+            kwargs: dict[str, Any] = {
+                "prompt": prompt,
+                "width": width,
+                "height": height,
+                "num_inference_steps": 4,
+                "guidance_scale": 1.0,
+                "generator": gen,
+            }
+            if len(ref_imgs) == 1:
+                kwargs["image"] = ref_imgs[0]
+            elif len(ref_imgs) > 1:
+                kwargs["image"] = ref_imgs
+            out_img = pipe(**kwargs).images[0]
+        else:
+            out_img = pipe(
+                prompt=prompt,
+                width=width,
+                height=height,
+                num_inference_steps=8,
+                guidance_scale=0.0,
+                generator=gen,
+            ).images[0]
+    out_img.save(out_path)
+    return out_path.exists()
+
+
+def _prewarm_image_box_models() -> None:
+    """On a dedicated RTX 3090 image box, pre-load FLUX directly into 24GB VRAM (single active model, zero RAM swap)."""
+    if not _is_dedicated_image_box():
+        return
+    p = Path("/workspace/models/flux2-klein-4b")
+    if (p / "model_index.json").exists() and (p / "transformer").exists():
+        try:
+            with _gpu_lock:
+                _get_cached_image_pipe("flux")
+            print("[image-cache] Pre-warmed 'flux' directly in 24GB VRAM (ready for ~3s inference, zero RAM swap).", flush=True)
+        except Exception as exc:
+            print(f"[image-cache] Pre-warm skipped for 'flux': {exc}", flush=True)
+
+
+def _start_ltx_daemon_if_available() -> None:
+    """On RTX 5090 Video Box (where LTX-2.5 weights exist), start the persistent in-memory LTX-2.5 daemon
+    on 127.0.0.1:8085 so the 22B motion model stays permanently hot in VRAM across every scene clip!"""
+    if _is_dedicated_image_box():
+        return
+    daemon_py = Path("/workspace/ltx_daemon.py")
+    ltx_dir = Path("/workspace/LTX-2")
+    if not daemon_py.exists() or not ltx_dir.exists():
+        return
+    import urllib.request
+
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:8085/health", timeout=1.0) as r:
+            if r.status == 200:
+                return
+    except Exception:
+        pass
+    try:
+        env = {
+            **os.environ,
+            "PATH": f"/root/.local/bin:{os.environ.get('PATH', '')}",
+            "HF_HOME": "/workspace/models",
+            "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True",
+        }
+        subprocess.Popen(
+            ["uv", "run", "python", str(daemon_py)],
+            cwd=str(ltx_dir),
+            env=env,
+            stdout=open("/workspace/api/ltx_daemon.log", "ab"),
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+        print("[ltx-daemon] Started persistent LTX-2.5 worker daemon on 127.0.0.1:8085", flush=True)
+    except Exception as exc:
+        print(f"[ltx-daemon] Could not start daemon (will use run_ltx25.sh fallback): {exc}", flush=True)
+
+
+def _ltx_daemon_health() -> dict[str, Any]:
+    import urllib.request
+
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:8085/health", timeout=1.0) as r:
+            return json.loads(r.read().decode("utf-8"))
+    except Exception:
+        return {"ok": False, "loaded": False}
+
+
+def _unload_ltx_daemon() -> None:
+    """Release persistent LTX-2.5 VRAM only if a local image job runs on a single-box GPU."""
+    import urllib.request
+
+    try:
+        req = urllib.request.Request("http://127.0.0.1:8085/unload", data=b"{}", headers={"Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(req, timeout=5.0):
+            pass
+    except Exception:
+        pass
+
+
+def _try_render_via_ltx_daemon(payload: dict[str, Any]) -> bool:
+    import urllib.request
+
+    try:
+        req = urllib.request.Request(
+            "http://127.0.0.1:8085/render",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=900) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            return bool(data.get("ok")) and Path(str(payload["output_path"])).exists()
+    except Exception as exc:
+        print(f"[ltx-daemon] Warm render unavailable ({exc}); falling back to run_ltx25.sh", flush=True)
+        return False
+
+
 def _free_ollama_vram() -> None:
     """Instantly release any resident Ollama llama-server / runner VRAM before image or video GPU jobs."""
     for pat in ("/usr/local/lib/ollama/llama-server", "ollama runner"):
@@ -176,6 +396,7 @@ def _free_ollama_vram() -> None:
 
 
 def _execute_job(job_id: str, gpu_id: int = 0) -> None:
+    _clear_image_pipe_cache()
     record = _load_job(job_id)
     if not record:
         return
@@ -229,7 +450,8 @@ def _execute_job(job_id: str, gpu_id: int = 0) -> None:
             subprocess.run(cmd, check=True, env=gpu_env, capture_output=True, text=True)
 
         elif model == "ltx-2.5":
-            # Uses our pre-configured LTX-2.5 distilled runner (1080p 16:9 or 9:16 Shorts, max 12s)
+            # Uses persistent warm LTX-2.5 daemon on 127.0.0.1:8085 first (zero 40GB reload!),
+            # falling back seamlessly to run_ltx25.sh if daemon is unavailable.
             image_path = record.get("image_path")
             img_arg = str(image_path) if (image_path and Path(image_path).exists()) else ""
             disable_audio_arg = "1" if record.get("disable_audio") else "0"
@@ -237,21 +459,37 @@ def _execute_job(job_id: str, gpu_id: int = 0) -> None:
             height = record.get("height") or 1088
             end_img_arg = str(record.get("end_image_path") or "")
             end_img_str = str(record.get("end_image_strength", 0.9))
-            cmd = [
-                "bash",
-                "/workspace/run_ltx25.sh",
-                styled_prompt,
-                str(duration),
-                str(out_path),
-                img_arg,
-                str(record.get("image_strength", 1.0)),
-                disable_audio_arg,
-                str(width),
-                str(height),
-                end_img_arg,
-                end_img_str,
-            ]
-            subprocess.run(cmd, check=True, env=gpu_env, capture_output=True, text=True)
+            rendered_warm = _try_render_via_ltx_daemon(
+                {
+                    "prompt": styled_prompt,
+                    "duration": duration,
+                    "output_path": str(out_path),
+                    "image_path": img_arg,
+                    "image_strength": float(record.get("image_strength", 1.0)),
+                    "disable_audio": bool(record.get("disable_audio")),
+                    "width": width,
+                    "height": height,
+                    "end_image_path": end_img_arg,
+                    "end_image_strength": float(record.get("end_image_strength", 0.9)),
+                    "seed": seed,
+                }
+            )
+            if not rendered_warm:
+                cmd = [
+                    "bash",
+                    "/workspace/run_ltx25.sh",
+                    styled_prompt,
+                    str(duration),
+                    str(out_path),
+                    img_arg,
+                    str(record.get("image_strength", 1.0)),
+                    disable_audio_arg,
+                    str(width),
+                    str(height),
+                    end_img_arg,
+                    end_img_str,
+                ]
+                subprocess.run(cmd, check=True, env=gpu_env, capture_output=True, text=True)
 
         elif model == "ltx-2.5-a2v":
             # Audio-to-video pipeline (speech lip-sync or music beat-sync + optional reference image)
@@ -261,6 +499,25 @@ def _execute_job(job_id: str, gpu_id: int = 0) -> None:
             audio_path = record.get("audio_path")
             if not audio_path or not Path(audio_path).exists():
                 raise RuntimeError("Audio file missing for ltx-2.5-a2v job.")
+            # LTX-2.5 Audio VAE requires 2-channel stereo input AND a2vid clamps output length to audio duration;
+            # pad short dialogue audio with clean silence up to `duration` so a 1.7s line in a 4s scene renders the full 4s!
+            stereo_wav = Path(audio_path).with_suffix(".stereo48k.wav")
+            try:
+                subprocess.run(
+                    [
+                        "ffmpeg", "-y", "-nostdin", "-loglevel", "error",
+                        "-i", str(audio_path),
+                        "-af", f"apad=whole_dur={float(duration):.2f}",
+                        "-ac", "2", "-ar", "48000", str(stereo_wav),
+                    ],
+                    check=True,
+                    capture_output=True,
+                    timeout=30,
+                )
+                if stereo_wav.exists() and stereo_wav.stat().st_size > 0:
+                    audio_path = str(stereo_wav)
+            except Exception:
+                pass
             cmd = [
                 "uv",
                 "run",
@@ -433,15 +690,29 @@ _worker_threads = [
 for _t in _worker_threads:
     _t.start()
 
+threading.Thread(target=_prewarm_image_box_models, daemon=True, name="image-cache-prewarm").start()
+threading.Thread(target=_start_ltx_daemon_if_available, daemon=True, name="ltx-daemon-boot").start()
+
 
 @app.get("/health")
 def health() -> dict:
+    ltx_h = _ltx_daemon_health() if not _is_dedicated_image_box() else {"ok": False, "loaded": False}
     return {
         "status": "ok",
         "gpu_workers": GPU_COUNT,
         "queue_size": _job_queue.qsize(),
         "jobs_dir": str(JOBS_DIR),
+        "persistent_image_cache": _is_dedicated_image_box(),
+        "cached_image_models": sorted(_IMAGE_PIPE_CACHE.keys()),
+        "ltx_daemon_warm": bool(ltx_h.get("loaded")),
     }
+
+
+@app.post("/vram/clear")
+def clear_cached_vram() -> dict:
+    """Release cached in-memory image pipelines (Z-Image/FLUX) so standalone CLI LTX-2.5 runs get all 32GB VRAM."""
+    _clear_image_pipe_cache()
+    return {"ok": True, "cached_image_models": sorted(_IMAGE_PIPE_CACHE.keys())}
 
 
 @app.post("/gpu/cancel", dependencies=[Depends(verify_api_key)])
@@ -762,6 +1033,7 @@ async def generate_or_edit_image(
         "--output",
         str(out_path),
     ]
+    ref_paths: list[Path] = []
     if images:
         for idx, upload in enumerate(images):
             if not upload or not upload.filename:
@@ -769,6 +1041,7 @@ async def generate_or_edit_image(
             ext = Path(upload.filename).suffix or ".png"
             ref_path = tmp_dir / f"ref_{idx:02d}{ext}"
             ref_path.write_bytes(await upload.read())
+            ref_paths.append(ref_path)
             cmd.extend(["--image", str(ref_path)])
 
     env = {
@@ -779,6 +1052,14 @@ async def generate_or_edit_image(
     def _run_sync_gpu_image() -> None:
         with _gpu_lock:
             _free_ollama_vram()
+            # Release warm LTX-2.5 daemon first on single-box 5090 so the active image model gets 100% of 32GB VRAM
+            if not _is_dedicated_image_box():
+                _unload_ltx_daemon()
+            # Fast persistent in-memory VRAM path for `flux` & `zimage` (avoids 30s disk reload between consecutive images;
+            # automatically cleared by `_clear_image_pipe_cache()` as soon as LTX-2.5 video rendering starts!)
+            if model in {"flux", "zimage"}:
+                if _run_cached_image_inference(model, prompt, ref_paths, width, height, seed, out_path):
+                    return
             subprocess.run(cmd, check=True, env=env, capture_output=True, text=True)
 
     try:

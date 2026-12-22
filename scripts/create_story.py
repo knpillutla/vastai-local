@@ -12,12 +12,14 @@ Supports:
 from __future__ import annotations
 
 import argparse
+import atexit
 import base64
 import json
 import os
 import random
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -31,6 +33,121 @@ PROJECT_ROOT = SCRIPT_DIR.parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
 from vast_client import DEFAULT_CONFIG_PATH, load_config  # noqa: E402
+
+
+def _is_pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            kernel32 = ctypes.windll.kernel32
+            handle = kernel32.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION
+            if not handle:
+                return False
+            code = ctypes.c_ulong()
+            ok = kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
+            kernel32.CloseHandle(handle)
+            return bool(ok and code.value == 259)  # STILL_ACTIVE
+        except Exception:
+            return False
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except Exception:
+        return False
+
+
+def _release_gpu_production_lock(lock_path: Path | None) -> None:
+    if not lock_path or not lock_path.exists():
+        return
+    try:
+        info = json.loads(lock_path.read_text(encoding="utf-8"))
+        if int(info.get("pid") or -1) == os.getpid():
+            lock_path.unlink(missing_ok=True)
+            print("Released Vast.ai GPU production lock (next queued production can now start).", flush=True)
+    except Exception:
+        pass
+
+
+def _acquire_gpu_production_lock(
+    lock_root: Path,
+    story_dir: Path,
+    title: str,
+    *,
+    lock_name: str = ".lumina_gpu_production.lock",
+    stage_label: str = "Visual Assets & Video Render",
+) -> Path:
+    """Serialize Vast.ai GPU stages to ONE production per GPU box at a time.
+
+    - Split-GPU mode (RTX 3090 image box + RTX 5090 video box): uses separate locks
+      (`.lumina_image_gpu.lock` and `.lumina_video_gpu.lock`) so Production #2 can build images
+      on the 3090 in parallel while Production #1 renders video on the 5090!
+    - Single-GPU mode: uses one shared `.lumina_gpu_production.lock` to prevent model reload thrashing.
+    """
+    lock_root.mkdir(parents=True, exist_ok=True)
+    lock_path = lock_root / lock_name
+    payload = json.dumps(
+        {
+            "pid": os.getpid(),
+            "story_dir": str(story_dir),
+            "title": str(title or story_dir.name),
+            "acquired_at": time.time(),
+        },
+        ensure_ascii=False,
+    )
+    announced_holder = ""
+    while True:
+        try:
+            fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(payload)
+            atexit.register(_release_gpu_production_lock, lock_path)
+
+            def _sigterm_cleanup(_signum, _frame):
+                _release_gpu_production_lock(lock_path)
+                raise SystemExit(143)
+
+            try:
+                signal.signal(signal.SIGTERM, _sigterm_cleanup)
+            except Exception:
+                pass
+            if announced_holder:
+                print(f"GPU lock acquired — starting {stage_label} for '{title}'.", flush=True)
+            return lock_path
+        except FileExistsError:
+            holder_title = "another production"
+            stale = False
+            try:
+                info = json.loads(lock_path.read_text(encoding="utf-8"))
+                holder_pid = int(info.get("pid") or 0)
+                holder_title = str(info.get("title") or info.get("story_dir") or "another production")
+                acquired_at = float(info.get("acquired_at") or 0.0)
+                if holder_pid == os.getpid():
+                    return lock_path
+                if (holder_pid > 0 and not _is_pid_alive(holder_pid)) or (acquired_at > 0 and (time.time() - acquired_at) > 14400):
+                    stale = True
+            except Exception:
+                stale = True
+            if stale:
+                try:
+                    lock_path.unlink(missing_ok=True)
+                    continue
+                except Exception:
+                    pass
+            if holder_title != announced_holder:
+                print(
+                    f"GPU busy with '{holder_title}' — queued at Visual Assets until it finishes GPU rendering "
+                    "(Gemini, Suno, and TTS ran in parallel; waiting to avoid model reload thrashing)...",
+                    flush=True,
+                )
+                announced_holder = holder_title
+            time.sleep(3.0)
 
 
 def parse_args() -> argparse.Namespace:
@@ -54,6 +171,24 @@ def parse_args() -> argparse.Namespace:
         type=int,
         default=None,
         help="Optional fixed duration per scene (1..12s). Omit to let the LLM pick a natural duration (3..12s) for each scene.",
+    )
+    parser.add_argument(
+        "--deep-auto",
+        action="store_true",
+        default=False,
+        help="Enable 2-Pass Deep Chapter Architect (LLM decides natural comprehensive depth & covers all areas with live Google Search research, up to --max-duration).",
+    )
+    parser.add_argument(
+        "--max-duration",
+        type=int,
+        default=1500,
+        help="Maximum total video duration in seconds when --deep-auto is enabled (default: 1500 = 25 minutes).",
+    )
+    parser.add_argument(
+        "--raw",
+        action="store_true",
+        default=False,
+        help="Skip ALL LLM calls: pass the exact raw --theme prompt verbatim to Z-Image (or --image-backend) and then pass the exact same raw prompt + keyframe directly to LTX-2.5.",
     )
     parser.add_argument(
         "--total-duration",
@@ -140,9 +275,9 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--image-backend",
-        choices=["auto", "flux", "qwen", "omnigen2", "zimage", "gemini", "openai"],
-        default="zimage",
-        help="First-pass image generation backend for character sheets, env plates, and standalone keyframes (default: zimage on Vast.ai GPU; override with flux, qwen, gemini, or openai).",
+        choices=["auto", "fal_zimage", "flux", "qwen", "omnigen2", "zimage", "gemini", "openai"],
+        default="fal_zimage",
+        help="First-pass image generation backend for character sheets, env plates, and standalone keyframes (default: fal_zimage; override with zimage, flux, qwen, gemini, or openai).",
     )
     parser.add_argument(
         "--edit-backend-image",
@@ -173,6 +308,12 @@ def parse_args() -> argparse.Namespace:
         "--keyframes-only",
         action="store_true",
         help="Generate storyboard + character sheets + per-scene keyframes without rendering videos yet.",
+    )
+    parser.add_argument(
+        "--qa-images",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Auto-inspect generated keyframes and chained end-frames with Gemini Vision for duplicate limbs, extra hands/fingers, or distorted faces, and auto-regenerate before video motion (default: ON).",
     )
     parser.add_argument(
         "--chain-frames",
@@ -358,9 +499,9 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--tts-narrator",
-        choices=["edge", "ltx", "none"],
-        default="edge",
-        help="Documentary voiceover engine: 'edge' (default — free Microsoft Azure/Edge Neural TTS for 100%% consistent studio voice over LTX Foley), 'ltx' (native LTX-2.5 narration), or 'none' (pure visuals + Foley/BGM).",
+        choices=["gemini", "azure", "edge", "elevenlabs", "ltx", "none"],
+        default="gemini",
+        help="Studio voiceover engine: 'gemini' (default — natural expressive Gemini 2.5 Flash Native TTS), 'azure' (Azure AI Speech SSML), 'edge' (free Microsoft Edge Neural TTS), 'elevenlabs' (ElevenLabs Multilingual v2), 'ltx' (native LTX-2.5 audio), or 'none'.",
     )
     parser.add_argument(
         "--tts-dialogue",
@@ -399,9 +540,9 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--map-overlay",
-        choices=["pip", "slide", "none"],
-        default="pip",
-        help="How to display GPS route maps on documentaries: 'pip' (default — sleek Picture-in-Picture animated mini-map + localized lower-third GPS/distance/transport overlay directly over live footage), 'slide' (full-screen map transitions between scenes), or 'none'.",
+        choices=["auto", "pip", "slide", "none"],
+        default="auto",
+        help="How to display GPS route maps on documentaries & tours: 'auto' (Option C Smart Hybrid — larger 5.5s PiP for short tours <=2min, animated point-to-point slides for longer tours & multi-day itineraries, plus complete end-of-tour overview map), 'pip', 'slide', or 'none'.",
     )
     parser.add_argument(
         "--upscale",
@@ -746,7 +887,7 @@ def generate_character_sheet_gemini(api_key: str, char_name: str, turnaround_pro
         "plain dark fitted pants) so their exact face, hairstyle, height, and body composition are clearly visible. "
         f"NO story costumes, NO text, NO labels, NO watermarks.\nCharacter details: {turnaround_prompt}"
     )
-    for model_name in ("gemini-3.1-flash-image", "gemini-nano-banana-3", "gemini-3-pro-image"):
+    for model_name in ("gemini-3.1-flash-image", "gemini-2.5-flash-image", "gemini-3-pro-image"):
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
         body = {
             "contents": [{"parts": [{"text": full_prompt}]}],
@@ -781,7 +922,7 @@ def generate_scene_image_gemini(
 ) -> Path | None:
     """Generate a standalone 9:16 or 16:9 scene/landmark/wildlife/product keyframe with Gemini (NO turnaround wrapper)."""
     aspect_ratio = "9:16" if video_format == "short" else "16:9"
-    for model_name in ("gemini-3.1-flash-image", "gemini-nano-banana-3", "gemini-3-pro-image"):
+    for model_name in ("gemini-3.1-flash-image", "gemini-2.5-flash-image", "gemini-3-pro-image"):
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
         body = {
             "contents": [{"parts": [{"text": scene_prompt}]}],
@@ -863,7 +1004,7 @@ def edit_scene_keyframe_gemini(
         "contents": [{"parts": parts}],
         "generationConfig": {"responseModalities": ["IMAGE"]},
     }
-    for model_name in ("gemini-3.1-flash-image", "gemini-nano-banana-3", "gemini-3-pro-image"):
+    for model_name in ("gemini-3.1-flash-image", "gemini-2.5-flash-image", "gemini-3-pro-image"):
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
         req = urllib.request.Request(
             url,
@@ -913,7 +1054,8 @@ def edit_scene_keyframe_openai(
         "exact face, skin tone, hairstyle, height, and body composition — DO NOT copy their plain gray studio wear. "
         f"{prev_note}{outfit_note}"
         f"Generate a SINGLE natural {aspect_desc} cinematic starting frame (NOT a collage) matching the exact mood, "
-        "lighting, body language, posture, and facial expression of this scene:\n"
+        "lighting, body language, posture, and facial expression of this scene (for daytime scenes use crisp, bright, "
+        "neutral 5500K natural white daylight with true colors — NO yellowish, amber, sepia, or golden-hour wash):\n"
         f"{scene_prompt}\n"
         "Single continuous cinematic frame only. In multi-character dialogue scenes, characters must look at each other "
         "(natural 3/4 eye-line) and NOT stare into the camera lens. No text, no labels, no watermarks."
@@ -983,6 +1125,88 @@ def _resolve_vast_api_url(args: argparse.Namespace) -> str | None:
         return None
 
 
+def get_fal_api_key(config_path: str) -> tuple[str, str]:
+    """Return `(fal_api_key, zimage_model)` from config.toml [fal] or FAL_KEY env var."""
+    key = (os.environ.get("FAL_KEY") or os.environ.get("FAL_API_KEY") or "").strip()
+    model = "fal-ai/z-image/turbo"
+    try:
+        cfg = load_config(config_path)
+        fcfg = cfg.get("fal") or {}
+        if not key:
+            key = str(fcfg.get("api_key") or "").strip()
+        if fcfg.get("zimage_model"):
+            model = str(fcfg["zimage_model"]).strip()
+    except Exception:
+        pass
+    return key, model
+
+
+def generate_image_fal_zimage(
+    fal_key: str,
+    prompt: str,
+    dest_path: Path,
+    *,
+    width: int = 1536,
+    height: int = 1024,
+    seed: int | None = None,
+    model: str = "fal-ai/z-image/turbo",
+) -> Path | None:
+    """Generate a fast image via fal.ai Z-Image-Turbo (~1.5s) so local RTX 3090 stays 100% locked on FLUX."""
+    if not fal_key:
+        return None
+    endpoint = f"https://fal.run/{model.lstrip('/')}"
+    payload: dict = {
+        "prompt": prompt,
+        "image_size": {"width": int(width), "height": int(height)},
+        "num_inference_steps": 8,
+        "num_images": 1,
+        "enable_safety_checker": False,
+        "output_format": "png",
+    }
+    if seed is not None:
+        payload["seed"] = int(seed)
+    req = urllib.request.Request(
+        endpoint,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Authorization": f"Key {fal_key}",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=90) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        imgs = data.get("images") or []
+        img_url = imgs[0].get("url") if imgs and isinstance(imgs[0], dict) else None
+        if not img_url:
+            return None
+        dest_path.parent.mkdir(parents=True, exist_ok=True)
+        with urllib.request.urlopen(img_url, timeout=60) as img_resp:
+            dest_path.write_bytes(img_resp.read())
+        return dest_path if dest_path.exists() and dest_path.stat().st_size > 0 else None
+    except Exception as exc:
+        print(f"  Warning: fal.ai Z-Image failed ({exc}); falling back to local GPU...", file=sys.stderr, flush=True)
+        return None
+
+
+def _resolve_vast_image_api_url(args: argparse.Namespace, fallback_url: str | None = None) -> str | None:
+    """Resolve dedicated Image GPU API URL (RTX 3090 `image` env) with seamless fallback to single-box URL."""
+    env_override = (os.environ.get("VAST_IMAGE_API_URL") or "").strip()
+    if env_override:
+        return env_override.rstrip("/")
+    try:
+        sys.path.insert(0, str(PROJECT_ROOT / "api"))
+        from test_api_client import discover_api_url
+
+        img_url = discover_api_url(args.config, "image", 8080)
+        if img_url:
+            return img_url.rstrip("/")
+    except Exception:
+        pass
+    return fallback_url
+
+
 def generate_image_vast_api(
     base_url: str,
     model_name: str,
@@ -1039,6 +1263,601 @@ def generate_image_vast_api(
         return None
 
 
+def fact_check_documentary_storyboard(gemini_key: str, storyboard: dict, story_dir: Path) -> dict:
+    """Verify EVERY documentary & tour scene's historical, geographical, and factual claims against live Google Search
+    using Gemini 2.5 Flash Grounding BEFORE generating any TTS, images, or video.
+
+    Processes in 12-scene batches so even 25-minute deep documentaries are 100% verified without hitting token limits.
+    Any unverified, exaggerated, or fabricated scene is COMPLETELY REPLACED/RECREATED (title, narration, keyframe_prompt,
+    prompt, shots, and location) with 100% verifiable real-world facts and logged in `fact_check_report.json`.
+    """
+    scenes = storyboard.get("scenes")
+    if not gemini_key or not isinstance(scenes, list) or not scenes:
+        return storyboard
+    try:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent?key={gemini_key}"
+        by_num = {int(sc.get("scene_number", 0)): sc for sc in scenes}
+        all_corrections: list[dict] = []
+        batch_summaries: list[str] = []
+        batch_size = 12
+        total_batches = (len(scenes) + batch_size - 1) // batch_size
+        t0 = time.perf_counter()
+        print(
+            f"Running live Google Search fact-check on all {len(scenes)} scenes ({total_batches} batch(es))...",
+            flush=True,
+        )
+        applied = 0
+        for b_idx in range(0, len(scenes), batch_size):
+            batch = scenes[b_idx : b_idx + batch_size]
+            compact_scenes = [
+                {
+                    "scene_number": sc.get("scene_number"),
+                    "title": sc.get("title", ""),
+                    "narration": sc.get("narration", ""),
+                    "keyframe_prompt": sc.get("keyframe_prompt", ""),
+                    "prompt": sc.get("prompt", ""),
+                    "shots": [
+                        {
+                            "shot_number": sh.get("shot_number"),
+                            "keyframe_prompt": sh.get("keyframe_prompt", ""),
+                            "prompt": sh.get("prompt", ""),
+                        }
+                        for sh in (sc.get("shots") or [])
+                        if isinstance(sh, dict)
+                    ],
+                    "location": sc.get("location"),
+                }
+                for sc in batch
+            ]
+            fc_prompt = (
+                "You are a strict National Geographic / BBC documentary & travel fact-checker with live Google Search.\n"
+                f"Title: {storyboard.get('title', '')}\n"
+                f"Setting: {storyboard.get('setting', '')}\n"
+                "Verify EVERY historical claim, date, age, statistic, physical structure, landmark, GPS coordinate, "
+                "geography, road/corridor name, and cultural detail in these scenes using Google Search:\n"
+                f"{json.dumps(compact_scenes, ensure_ascii=False)}\n\n"
+                "MANDATORY RULE: If ANY scene contains unverified, fabricated, exaggerated, or inaccurate facts "
+                "(e.g., invented underground vaults, wrong founding years, wrong GPS coordinates, wrong river/highway names, "
+                "or non-existent landmarks), you MUST COMPLETELY REPLACE/RECREATE that scene's title, narration, "
+                "keyframe_prompt, prompt, shots (if present), and location (if present) with 100% verified real-world facts "
+                "in the exact same language and style. Keep artistic lighting/camera directions intact.\n"
+                "Return ONLY valid JSON (no markdown fences) with this exact schema:\n"
+                "{\n"
+                '  "overall_verified": true,\n'
+                '  "summary": "1-sentence verification summary for this batch",\n'
+                '  "corrections": [\n'
+                "    {\n"
+                '      "scene_number": 2,\n'
+                '      "issue": "Brief explanation of the unverified or inaccurate claim",\n'
+                '      "title": "Recreated 100% factual scene title",\n'
+                '      "narration": "Recreated 100% factual narration in the exact same language & length",\n'
+                '      "keyframe_prompt": "Recreated factual keyframe visual matching real-world place",\n'
+                '      "prompt": "Recreated factual motion prompt matching the corrected narration",\n'
+                '      "shots": [{"shot_number": 1, "keyframe_prompt": "...", "prompt": "..."}],\n'
+                '      "location": {"name": "Verified Landmark Name", "subtitle": "Verified highlight", "lat": 0.0, "lon": 0.0}\n'
+                "    }\n"
+                "  ]\n"
+                "}\n"
+                "If all scenes in this batch are factually accurate, return `\"corrections\": []`."
+            )
+            body = {
+                "contents": [{"parts": [{"text": fc_prompt}]}],
+                "tools": [{"google_search": {}}],
+                "generationConfig": {"temperature": 0.1},
+            }
+            req = urllib.request.Request(
+                url, data=json.dumps(body).encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST"
+            )
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            parts = data.get("candidates", [{}])[0].get("content", {}).get("parts", [])
+            raw = "\n".join(str(p.get("text") or "") for p in parts if isinstance(p, dict)).strip()
+            if "```" in raw:
+                m_jb = re.search(r"```(?:json)?\s*(\{[\s\S]*?\})\s*```", raw)
+                if m_jb:
+                    raw = m_jb.group(1).strip()
+            start_b, end_b = raw.find("{"), raw.rfind("}")
+            if start_b != -1 and end_b > start_b:
+                raw = raw[start_b : end_b + 1]
+            report_b = json.loads(raw)
+            if report_b.get("summary"):
+                batch_summaries.append(str(report_b["summary"]))
+            corrections = report_b.get("corrections") if isinstance(report_b.get("corrections"), list) else []
+            for corr in corrections:
+                if not isinstance(corr, dict):
+                    continue
+                snum = int(corr.get("scene_number") or 0)
+                target_sc = by_num.get(snum)
+                if not target_sc:
+                    continue
+                issue = str(corr.get("issue") or "unverified claim").strip()
+                for field in ("title", "narration", "keyframe_prompt", "prompt"):
+                    new_val = str(corr.get(field) or "").strip()
+                    if new_val:
+                        target_sc[field] = new_val
+                if isinstance(corr.get("location"), dict) and corr["location"].get("lat") is not None:
+                    old_loc = target_sc.get("location") if isinstance(target_sc.get("location"), dict) else {}
+                    merged_loc = dict(old_loc)
+                    merged_loc.update(corr["location"])
+                    target_sc["location"] = merged_loc
+                if isinstance(corr.get("shots"), list) and corr["shots"] and isinstance(target_sc.get("shots"), list):
+                    for idx_sh, c_sh in enumerate(corr["shots"]):
+                        if idx_sh < len(target_sc["shots"]) and isinstance(c_sh, dict):
+                            for sf in ("keyframe_prompt", "prompt"):
+                                if str(c_sh.get(sf) or "").strip():
+                                    target_sc["shots"][idx_sh][sf] = str(c_sh[sf]).strip()
+                elif isinstance(target_sc.get("shots"), list) and target_sc["shots"]:
+                    if str(corr.get("keyframe_prompt") or "").strip():
+                        target_sc["shots"][0]["keyframe_prompt"] = str(corr["keyframe_prompt"]).strip()
+                    if str(corr.get("prompt") or "").strip():
+                        target_sc["shots"][0]["prompt"] = str(corr["prompt"]).strip()
+                all_corrections.append(corr)
+                applied += 1
+                print(f"  [FACT-CHECK REPLACED] Scene {snum}: {issue}", flush=True)
+
+        elapsed = time.perf_counter() - t0
+        if applied == 0:
+            print(f"  [FACT-CHECK PASS] All {len(scenes)} scenes verified against live Google Search ({elapsed:.1f}s).", flush=True)
+        else:
+            print(f"  [FACT-CHECK DONE] Replaced/recreated {applied} non-factual scene(s) via live Google Search ({elapsed:.1f}s).", flush=True)
+        try:
+            full_report = {
+                "overall_verified": True,
+                "total_scenes_checked": len(scenes),
+                "scenes_replaced": applied,
+                "summaries": batch_summaries,
+                "corrections": all_corrections,
+            }
+            (story_dir / "fact_check_report.json").write_text(
+                json.dumps(full_report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+            )
+        except Exception:
+            pass
+    except Exception as exc:
+        print(f"  Note: documentary fact-check skipped ({exc})", file=sys.stderr, flush=True)
+    return storyboard
+
+
+def generate_deep_auto_storyboard_gemini(
+    gemini_key: str,
+    args: argparse.Namespace,
+) -> dict:
+    """Universal 3-Pass Studio Architect for ALL long-form production types (>2 min or --deep-auto, up to 3 hrs):
+
+      Pass 1 (Master Outline & World Bible): Locks title, characters, 360° environments, YouTube packaging,
+             and compact 2-3 scene chapters (with live Google Search grounding for Documentaries & Tours).
+      Pass 2 (Per-Chapter Screenplay & Multi-Shot Breakdown): Expands 1 chapter at a time (2-3 scenes,
+             ~2,200 tokens — well under 8,192 max tokens, ZERO truncation even for 1.5-3 hr episodes!),
+             carrying forward story/outfit continuity from the previous chapter.
+      Pass 3 (Per-Chapter Cinematography & Model-Aware Polish): Dedicated DP pass tailored to the selected
+             image model (Gemini 3 Pro / Z-Image / FLUX) + LTX-2.5 motion model to elevate lens, lighting,
+             rich color depth, camera motion, and synced Foley SFX.
+    """
+    vtype = args.video_type.lower().strip()
+    is_tour = vtype == "tour"
+    is_doc_or_tour = vtype in ("documentary", "tour")
+    is_auto = bool(getattr(args, "deep_auto", False))
+    target_dur = int(args.total_duration or 0)
+    if is_auto:
+        max_dur = max(180, min(1500, int(getattr(args, "max_duration", 1500) or 1500)))
+    else:
+        max_dur = max(180, min(10800, target_dur or 600))
+    max_mins = max(3, round(max_dur / 60))
+    # Cap each chapter to 2-3 scenes (~30-45s) so every Pass 2 & Pass 3 call stays ~2,200 tokens (<30% of 8192 limit!)
+    target_ch_count = max(4, min(40, round((target_dur or min(max_dur, 720)) / 42)))
+
+    lang = (args.language or "English").split(",")[0].strip() or "English"
+    eff_mode, doc_guidance, _ = prompt_loader.load_doc_mode_directive(args.doc_mode, args.theme) if is_doc_or_tour else ("story", "", False)
+    role_desc, type_focus = prompt_loader.load_type_directive(vtype)
+    sheet_style_desc, _ = prompt_loader.get_style_visual_directives(args.style)
+    img_model_label = str(getattr(args, "image_backend", "auto") or "auto").strip().lower()
+    if img_model_label in ("", "auto"):
+        img_model_label = "fal-ai/z-image/turbo" if getattr(args, "studio_mode", "prod") == "test" else "gemini-3.1-flash-image"
+    elif img_model_label in ("fal_zimage", "zimage"):
+        img_model_label = "fal-ai/z-image/turbo"
+    elif img_model_label == "gemini":
+        img_model_label = "gemini-3.1-flash-image"
+    elif img_model_label == "flux":
+        img_model_label = "FLUX.2-klein-4B"
+
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent?key={gemini_key}"
+
+    dur_mission = (
+        f"- YOU decide the ideal natural total runtime based on how much rich verifiable material exists "
+        f"(5 min up to HARD MAX CAP of {max_mins} min / {max_dur}s — NEVER pad with fluff!).\n"
+        f"- Divide into 6 to 14 compact chapters (strictly 2-3 scenes per chapter).\n"
+        if is_auto
+        else f"- Plan an exact ~{max_mins}-minute ({max_dur}s) production divided into ~{target_ch_count} compact chapters "
+             f"(STRICTLY 2-3 scenes per chapter so every chapter stays rich and detailed).\n"
+    )
+    char_env_schema = (
+        '  "environments": [],\n'
+        '  "characters": [],\n'
+        if is_doc_or_tour
+        else (
+            '  "environments": [\n'
+            '    {"id": "env_01", "name": "Location Name", "description": "Architecture, wall color, flooring, lighting", "views": {"front": "...", "reverse": "...", "left": "...", "right": "..."}}\n'
+            '  ],\n'
+            '  "characters": [\n'
+            '    {"name": "Character first name", "description": "Exact regional ethnicity, age, build, facial features, skin tone, hairstyle (NO story costume)", '
+            f'"turnaround_prompt": "Full-body character turnaround reference sheet of this single person on a neutral light-gray background, wearing plain form-fitting light-gray t-shirt and dark fitted trousers across 3 crisp views side-by-side (front, 3/4 side, back), {sheet_style_desc}, NO text or labels"}}\n'
+            '  ],\n'
+        )
+    )
+
+    outline_prompt = (
+        f"You are an {role_desc} planning a theatrical, deeply crafted {vtype} ({eff_mode}) on:\n"
+        f'"{args.theme}"\n\n'
+        f"{('Mode guidance: ' + doc_guidance + chr(10)) if doc_guidance else ''}"
+        f"Type focus: {type_focus}\n"
+        f"Target language: {lang} ({'native script' if args.native_script else 'natural colloquial phrasing'})\n"
+        f"Visual style: {args.style} | Format: {'9:16 Vertical' if args.video_format == 'short' else '16:9 Widescreen'}\n\n"
+        "PASS 1 — MASTER OUTLINE & WORLD BIBLE:\n"
+        + ("- Use live Google Search to gather 100% VERIFIED real-world facts, dates, figures, and real landmarks.\n" if is_doc_or_tour else "- Craft an unforgettable dramatic/emotional arc with distinct characters and 360-degree environments.\n")
+        + dur_mission
+        + "\nReturn ONLY valid JSON (no markdown fences) with this exact schema:\n"
+        "{\n"
+        '  "title": "Compelling title",\n'
+        f'  "chosen_duration_sec": {target_dur or 720},\n'
+        '  "thumbnail_hook": "Punchy 3-6 word spoiler-free curiosity hook in the target language",\n'
+        '  "youtube_packaging": {\n'
+        '    "title": "High-CTR YouTube title (<=70 chars)",\n'
+        '    "alt_titles": ["Alt title 1", "Alt title 2"],\n'
+        '    "description": "Engaging 2-3 sentence YouTube description with comment trigger & 5-7 hashtags",\n'
+        '    "tags": ["tag1", "tag2", "tag3", "tag4", "tag5", "tag6", "tag7", "tag8"],\n'
+        '    "hashtags": ["#Tag1", "#Tag2", "#Tag3", "#Tag4"],\n'
+        '    "pinned_comment": "Short engagement pinned comment in target language"\n'
+        "  },\n"
+        '  "setting": "Main visual setting & cinematic mood",\n'
+        '  "travel_recommendation": "1 practical insider tip (for tours) or key takeaway (for docs/stories)",\n'
+        f"{char_env_schema}"
+        '  "chapters": [\n'
+        "    {\n"
+        '      "chapter_number": 1,\n'
+        '      "title": "Chapter / Sequence title",\n'
+        '      "scene_count": 3,\n'
+        '      "day": 1,\n'
+        '      "story_beats": ["Beat 1 with verified fact or dramatic turn", "Beat 2"],\n'
+        '      "locations_or_landmarks": ["Real landmark or env_01"]\n'
+        "    }\n"
+        "  ]\n"
+        "}"
+    )
+    print(f"=== Pass 1/3: Master Outline & World Bible ({vtype}, up to {max_mins}m{' + live Google Search' if is_doc_or_tour else ''}) ===", flush=True)
+    body1: dict = {
+        "contents": [{"parts": [{"text": outline_prompt}]}],
+        "generationConfig": {"temperature": 0.4, "maxOutputTokens": 8192},
+    }
+    if is_doc_or_tour:
+        body1["tools"] = [{"google_search": {}}]
+    else:
+        body1["generationConfig"]["responseMimeType"] = "application/json"
+        body1["generationConfig"]["thinkingConfig"] = {"thinkingBudget": 0}
+    req1 = urllib.request.Request(
+        url, data=json.dumps(body1).encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST"
+    )
+    with urllib.request.urlopen(req1, timeout=75) as resp1:
+        data1 = json.loads(resp1.read().decode("utf-8"))
+    parts1 = data1.get("candidates", [{}])[0].get("content", {}).get("parts", [])
+    raw1 = "\n".join(str(p.get("text") or "") for p in parts1 if isinstance(p, dict)).strip()
+    if "```" in raw1:
+        m1 = re.search(r"```(?:json)?\s*(\{[\s\S]*?\})\s*```", raw1)
+        if m1:
+            raw1 = m1.group(1).strip()
+    s1, e1 = raw1.find("{"), raw1.rfind("}")
+    if s1 != -1 and e1 > s1:
+        raw1 = raw1[s1 : e1 + 1]
+    outline = json.loads(raw1)
+    chapters = outline.get("chapters") if isinstance(outline.get("chapters"), list) else []
+    if not chapters:
+        raise RuntimeError("Pass 1 outline returned no chapters.")
+    chosen_sec = min(max_dur, int(outline.get("chosen_duration_sec") or target_dur or 600))
+    outline_chars = outline.get("characters") if isinstance(outline.get("characters"), list) else []
+    outline_envs = outline.get("environments") if isinstance(outline.get("environments"), list) else []
+    print(f"  -> Planned {len(chapters)} chapters (~{round(chosen_sec / 60, 1)} min): {outline.get('title')}", flush=True)
+
+    all_scenes: list[dict] = []
+    cum_sec = 0
+    prev_summary = ""
+    for ch_obj in chapters:
+        if cum_sec >= max_dur:
+            break
+        ch_num = ch_obj.get("chapter_number", len(all_scenes) + 1)
+        ch_title = str(ch_obj.get("title") or f"Chapter {ch_num}")
+        loc_schema = (
+            '      "location": {"name": "Exact Real Landmark/City", "subtitle": "3-6 word highlight", "day": 1, "transport": "Train / Metro / Bus / Ferry / Cab / Walk", "lat": 0.0, "lon": 0.0},\n'
+            if is_tour
+            else ""
+        )
+        # --- PASS 2: Per-Chapter Screenplay & Multi-Shot Breakdown (strictly 2-3 scenes -> ~2,200 tokens!) ---
+        continuity_note = f"\nPrevious chapter ended with: {prev_summary}\nMaintain strict outfit, character, and story continuity.\n" if prev_summary else ""
+        cast_env_ctx = (
+            f"Characters: {json.dumps([{'name': c.get('name'), 'description': c.get('description')} for c in outline_chars], ensure_ascii=False)}\n"
+            f"Environments: {json.dumps([{'id': e.get('id'), 'name': e.get('name')} for e in outline_envs], ensure_ascii=False)}\n"
+            if (outline_chars or outline_envs)
+            else ""
+        )
+        exp_prompt = (
+            f"PASS 2 — SCREENPLAY & MULTI-SHOT BREAKDOWN for Chapter {ch_num}/{len(chapters)} of the {vtype} "
+            f'"{outline.get("title", args.theme)}".\n'
+            f"Language: {lang} ({'native script' if args.native_script else 'natural colloquial phrasing'}) | Style: {args.style}\n"
+            f"Format: {'9:16 Vertical' if args.video_format == 'short' else '16:9 Widescreen'}\n"
+            f"{cast_env_ctx}{continuity_note}"
+            f"Chapter brief:\n{json.dumps(ch_obj, ensure_ascii=False)}\n\n"
+            "RULES:\n"
+            "- Write 2 to 3 scenes for this chapter.\n"
+            + (
+                "- For EACH scene, write rich continuous `narration` (18-28 words in target language) AND a `shots` array with "
+                "2 to 3 distinct 5-6s visual cuts of the SAME landmark/topic (Wide Establishing -> Local Detail -> Hero Angle). "
+                "Keep top-level `keyframe_prompt` and `prompt` equal to Shot 1. NO voiceover dialogue inside `prompt`.\n"
+                if is_doc_or_tour
+                else "- For EACH scene, write natural everyday colloquial spoken dialogue (1 speaker per 5-8s shot, never stiff textbook phrasing), "
+                     "explicit `outfits`, `environment_id`, `camera_angle` (front|reverse|left|right), and `continue_from_previous_frame`.\n"
+            )
+            + "Return ONLY valid JSON: {\"scenes\": [ ... ]} where each scene has:\n"
+            "{\n"
+            '  "scene_number": 1,\n'
+            '  "title": "Scene title",\n'
+            '  "duration": 8,\n'
+            f'  "style": "{args.style}",\n'
+            '  "same_outfit_as_previous": false,\n'
+            '  "continue_from_previous_frame": false,\n'
+            '  "environment_id": "env_01",\n'
+            '  "camera_angle": "front",\n'
+            '  "outfits": "",\n'
+            '  "keyframe_prompt": "Detailed starting frame (NO text/watermarks)",\n'
+            f"{loc_schema}"
+            + ('  "narration": "18-28 words continuous narration in target language",\n' if is_doc_or_tour else "")
+            + '  "foley_sfx": "Synced realistic environmental Foley",\n'
+            '  "prompt": "Complete LTX-2.5 video + audio motion prompt"'
+            + (
+                ',\n  "shots": [\n'
+                '    {"shot_number": 1, "duration": 6, "keyframe_prompt": "...", "foley_sfx": "...", "prompt": "..."},\n'
+                '    {"shot_number": 2, "duration": 6, "keyframe_prompt": "...", "foley_sfx": "...", "prompt": "..."},\n'
+                '    {"shot_number": 3, "duration": 5, "keyframe_prompt": "...", "foley_sfx": "...", "prompt": "..."}\n'
+                "  ]\n"
+                if is_doc_or_tour
+                else "\n"
+            )
+            + "}"
+        )
+        print(f"  -> Pass 2/3 (Screenplay): Chapter {ch_num}/{len(chapters)} — {ch_title}...", flush=True)
+        body2 = {
+            "contents": [{"parts": [{"text": exp_prompt}]}],
+            "generationConfig": {
+                "temperature": 0.45,
+                "maxOutputTokens": 8192,
+                "thinkingConfig": {"thinkingBudget": 0},
+                "responseMimeType": "application/json",
+            },
+        }
+        parsed2 = None
+        for _attempt in range(2):
+            try:
+                req2 = urllib.request.Request(
+                    url, data=json.dumps(body2).encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST"
+                )
+                with urllib.request.urlopen(req2, timeout=75) as resp2:
+                    data2 = json.loads(resp2.read().decode("utf-8"))
+                raw2 = data2["candidates"][0]["content"]["parts"][0]["text"]
+                parsed2 = _parse_json_lenient(raw2)
+                break
+            except Exception as exc_ch:
+                print(f"     Chapter {ch_num} screenplay retry {_attempt + 1}: {exc_ch}", flush=True)
+        if not isinstance(parsed2, dict) or not parsed2.get("scenes"):
+            continue
+        ch_scenes = [s for s in parsed2["scenes"] if isinstance(s, dict)]
+
+        # --- PASS 3: Per-Chapter Director of Photography / Model-Aware Cinematography Polish ---
+        if "z-image" in img_model_label.lower():
+            model_img_rules = (
+                "Z-IMAGE-TURBO PROMPT RULES: Front-load the camera perspective and main subject in the FIRST 12 words "
+                "(e.g., 'High-altitude panoramic aerial helicopter photograph of Helsinki skyline and harbor...'). "
+                "Use crisp, concrete visual nouns and vivid colors; NEVER write technical Kelvin numbers like '5500K'; "
+                "NEVER include foreground people on aerial, drone, helicopter, city panorama, or landscape shots "
+                "(explicitly describe pure unobstructed aerial architecture/landscape)."
+            )
+        elif "gemini" in img_model_label.lower():
+            model_img_rules = (
+                "GEMINI 3.1 FLASH IMAGE PROMPT RULES: Name the exact real-world city, landmark, monument, and architectural "
+                "details with photojournalistic National Geographic accuracy, crisp bright natural daylight, deep blue skies, "
+                "and layered foreground-midground-background depth. On aerial/drone/helicopter city overview shots, keep the "
+                "frame 100% pure panoramic skyline/landscape with NO foreground people posing."
+            )
+        else:
+            model_img_rules = (
+                f"{img_model_label} PROMPT RULES: Concrete, unambiguous visual composition with clear subject placement, "
+                "unobstructed hero framing, crisp architectural/environmental textures, and NO foreground people on aerial/landscape shots."
+            )
+        dp_prompt = (
+            f"PASS 3 — DIRECTOR OF PHOTOGRAPHY & MODEL-AWARE CINEMATOGRAPHY POLISH for Chapter {ch_num}/{len(chapters)}.\n"
+            f"Target Image Model: {img_model_label} | Target Motion Model: LTX-2.5 | Visual Style: {args.style}\n"
+            f"Input chapter scenes JSON:\n{json.dumps({'scenes': ch_scenes}, ensure_ascii=False)}\n\n"
+            "UPGRADE EVERY `keyframe_prompt`, `prompt`, `foley_sfx`, and `shots[]` (while keeping `title`, `narration`, "
+            "`outfits`, `location`, `environment_id`, and spoken dialogue 100% intact!):\n"
+            "1. BRIGHT NATURAL DAYLIGHT (NEVER DULL, NEVER YELLOWISH/GOLDEN HUE): "
+            "Use crisp, bright, true-to-life natural white daylight with vibrant real colors (clear blue skies, "
+            "lush natural greens, clean whites, accurate skin tones). STRICTLY DO NOT write 'golden hour', 'golden amber', "
+            "'amber sunrise', 'warm golden light', or orange/yellowish sunset tints on daytime scenes!\n"
+            f"2. MODEL-SPECIFIC IMAGE PROMPTS (`keyframe_prompt`): {model_img_rules} NO text, labels, watermarks, or close foreground birds.\n"
+            "3. LTX-2.5 TEMPORAL MOTION PROMPTS (`prompt`): Focus strictly on continuous motion starting from the keyframe — "
+            "one smooth, purposeful camera movement (sweeping aerial flyover, slow dolly glide, crane reveal — never static frozen tripod) "
+            "+ subtle physical movement (rippling water, drifting clouds, swaying trees, moving traffic/ships) + grounded Foley in `foley_sfx`.\n"
+            "Return ONLY valid JSON with the exact same `{\"scenes\": [...]}` structure."
+        )
+        print(f"  -> Pass 3/3 (Cinematography DP): Polishing Chapter {ch_num}/{len(chapters)} for {img_model_label} + LTX-2.5...", flush=True)
+        body3 = {
+            "contents": [{"parts": [{"text": dp_prompt}]}],
+            "generationConfig": {
+                "temperature": 0.35,
+                "maxOutputTokens": 8192,
+                "thinkingConfig": {"thinkingBudget": 0},
+                "responseMimeType": "application/json",
+            },
+        }
+        try:
+            req3 = urllib.request.Request(
+                url, data=json.dumps(body3).encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST"
+            )
+            with urllib.request.urlopen(req3, timeout=75) as resp3:
+                data3 = json.loads(resp3.read().decode("utf-8"))
+            parsed3 = _parse_json_lenient(data3["candidates"][0]["content"]["parts"][0]["text"])
+            if isinstance(parsed3, dict) and isinstance(parsed3.get("scenes"), list) and len(parsed3["scenes"]) == len(ch_scenes):
+                ch_scenes = [s for s in parsed3["scenes"] if isinstance(s, dict)]
+        except Exception as exc_dp:
+            print(f"     Chapter {ch_num} DP polish skipped (keeping Pass 2 screenplay): {exc_dp}", flush=True)
+
+        for sc in ch_scenes:
+            sh_list = sc.get("shots") if isinstance(sc.get("shots"), list) else []
+            sc_est = sum(int(s.get("duration") or 6) for s in sh_list if isinstance(s, dict)) or int(sc.get("duration") or 8)
+            if cum_sec + sc_est > max_dur and len(all_scenes) >= 6:
+                break
+            sc["scene_number"] = len(all_scenes) + 1
+            all_scenes.append(sc)
+            cum_sec += sc_est
+        if ch_scenes:
+            last_sc = ch_scenes[-1]
+            prev_summary = f"Scene '{last_sc.get('title', '')}' in {last_sc.get('environment_id', '')} | outfits: {last_sc.get('outfits', '')}"
+
+    if not all_scenes:
+        raise RuntimeError("3-Pass Studio Architect produced no scenes.")
+    print(f"  -> Universal 3-Pass Storyboard assembled: {len(all_scenes)} scenes (~{round(cum_sec / 60, 1)} min)", flush=True)
+    return {
+        "title": outline.get("title") or args.theme[:60],
+        "thumbnail_hook": outline.get("thumbnail_hook") or "",
+        "youtube_packaging": outline.get("youtube_packaging") or {},
+        "setting": outline.get("setting") or "",
+        "travel_recommendation": outline.get("travel_recommendation") or "",
+        "environments": outline_envs,
+        "characters": outline_chars,
+        "scenes": all_scenes,
+    }
+
+
+def validate_image_anatomy_gemini(
+    gemini_key: str,
+    image_path: Path,
+    *,
+    char_refs: list[Path] | None = None,
+    env_ref: Path | None = None,
+    scene_summary: str = "",
+) -> tuple[bool, list[str]]:
+    """Fast Gemini Vision QA gate that catches anatomy defects, spatial/physics errors,
+    split-screen/grid bleed, severe character face drift, and wrong-location background leaks
+    BEFORE feeding an image into LTX-2.5 motion generation.
+
+    Returns `(passed, issues_list)`. Fails open (`True, []`) if the API is unreachable.
+    """
+    if not gemini_key or not image_path.exists() or image_path.stat().st_size < 500:
+        return True, []
+    try:
+        def _img_part(p: Path) -> dict:
+            m = "image/jpeg" if p.suffix.lower() in {".jpg", ".jpeg"} else "image/png"
+            return {"inlineData": {"mimeType": m, "data": base64.b64encode(p.read_bytes()).decode("ascii")}}
+
+        parts: list[dict] = []
+        ref_notes: list[str] = ["Image 1 is the GENERATED SCENE KEYFRAME to inspect."]
+        idx_c = 2
+        valid_chars = [p for p in (char_refs or [])[:3] if p and p.exists() and p.stat().st_size > 500]
+        if valid_chars:
+            ref_notes.append(
+                f"Image(s) {idx_c}..{idx_c + len(valid_chars) - 1} are the MASTER CHARACTER TURNAROUND SHEETS for the on-screen character(s)."
+            )
+            idx_c += len(valid_chars)
+        valid_env = env_ref if (env_ref and env_ref.exists() and env_ref.stat().st_size > 500) else None
+        if valid_env:
+            ref_notes.append(f"Image {idx_c} is the TARGET ENVIRONMENT SET PLATE for this scene's location.")
+
+        continuity_rules = ""
+        if valid_chars:
+            continuity_rules += (
+                "3) Character identity drift: compare Image 1 against the master character sheets — flag ONLY obvious face/identity swaps, "
+                "completely different person/age/gender, or wrong number of characters.\n"
+            )
+        if valid_env:
+            continuity_rules += (
+                "4) Background & layout continuity: compare Image 1's location against the target environment plate — flag if Image 1 "
+                "rendered as a split-screen/2x2 collage grid, or if a completely wrong location leaked in (e.g. an outdoor market inside a home kitchen).\n"
+            )
+
+        scene_ctx = f"Expected scene brief: {scene_summary[:350]}\n" if scene_summary else ""
+        qa_prompt = (
+            "You are a strict film-production AI image QA inspector.\n"
+            + " ".join(ref_notes) + "\n"
+            + scene_ctx
+            + "Inspect Image 1 carefully for obvious AI defects:\n"
+            "1) Anatomy defects: extra or duplicate arms, extra hands, phantom third arm/hand, fused/merged limbs, extra legs, duplicate heads, or severely distorted/melted faces.\n"
+            "2) Physics & spatial logic defects: objects floating impossibly in mid-air (floating bags/cups/phones), split-screen/collage borders, or nonsensical room geometry (e.g. a TV mounted behind the headboard of a bed someone is sitting on to watch TV, or an impossibly narrow corridor bedroom).\n"
+            + continuity_rules
+            + "Ignore minor lighting, wardrobe folds, or stylistic differences. Do NOT be overly nitpicky on clean usable frames. "
+            "Return ONLY valid JSON: {\"pass\": true, \"issues\": []} if clean, or "
+            "{\"pass\": false, \"issues\": [\"concise actionable defect description\"]} if any clear defect above is visible."
+        )
+        parts.append({"text": qa_prompt})
+        parts.append(_img_part(image_path))
+        for cp in valid_chars:
+            parts.append(_img_part(cp))
+        if valid_env:
+            parts.append(_img_part(valid_env))
+
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent?key={gemini_key}"
+        body = {
+            "contents": [{"parts": parts}],
+            "generationConfig": {"responseMimeType": "application/json", "temperature": 0.1},
+        }
+        req = urllib.request.Request(
+            url, data=json.dumps(body).encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST"
+        )
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        raw = data["candidates"][0]["content"]["parts"][0]["text"].strip()
+        if raw.startswith("```"):
+            raw = re.sub(r"^```[a-zA-Z]*\s*", "", raw)
+            raw = re.sub(r"\s*```$", "", raw).strip()
+        parsed = json.loads(raw)
+        passed = bool(parsed.get("pass", True))
+        issues = [str(x).strip() for x in (parsed.get("issues") or []) if str(x).strip()]
+        return passed, issues
+    except Exception:
+        return True, []
+
+
+def _crop_env_angle_quadrant(sheet_path: Path, angle: str, cache_dir: Path) -> Path:
+    """Crop the matching single camera angle (front/reverse/left/right) from a 2x2 360-degree environment sheet.
+
+    Passing the clean single-angle crop to FLUX/Qwen/Gemini Edit gives full 360-degree room continuity
+    with ZERO risk of 2x2 split-screen grid bleed in the generated scene keyframe!
+    """
+    ang = (angle or "front").strip().lower().split()[0]
+    if ang not in {"front", "reverse", "left", "right"}:
+        ang = "front"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    out_p = cache_dir / f"{sheet_path.stem}_{ang}.png"
+    if out_p.exists() and out_p.stat().st_size > 0 and out_p.stat().st_mtime >= sheet_path.stat().st_mtime:
+        return out_p
+    try:
+        from PIL import Image
+
+        with Image.open(sheet_path) as im:
+            w, h = im.size
+            if w < 512 or h < 300:
+                return sheet_path
+            hw, hh = w // 2, h // 2
+            # Slight 2% inset cleanly strips any thin divider seam between 2x2 panels
+            mx, my = max(4, int(hw * 0.02)), max(4, int(hh * 0.02))
+            boxes = {
+                "front": (mx, my, hw - mx, hh - my),
+                "reverse": (hw + mx, my, w - mx, hh - my),
+                "left": (mx, hh + my, hw - mx, h - my),
+                "right": (hw + mx, hh + my, w - mx, h - my),
+            }
+            crop = im.crop(boxes[ang]).convert("RGB")
+            crop.save(out_p, format="PNG")
+            return out_p
+    except Exception:
+        return sheet_path
+
+
 def generate_scene_keyframe(
     gemini_key: str,
     openai_key: str,
@@ -1085,11 +1904,21 @@ def generate_scene_keyframe(
         mapping_line = "Keep each character's exact face, gender, build, and proportions locked to their reference image. "
     if use_env:
         env_idx = len(ref_images) + 1
-        setting_line = (
-            f"Reference Image {env_idx} is the EXACT empty location/environment set plate ({setting or 'story set'}): "
-            "place the characters naturally INSIDE this exact room/location, strictly preserving its walls, windows, "
-            "furniture, plants, decor, and lighting (COMPLETELY IGNORE the plain gray studio wall in the character sheets!). "
-        )
+        if image_backend in ("flux", "qwen"):
+            setting_line = (
+                f"Reference Image {env_idx} is the EXACT empty background/camera-angle set plate for this scene's location ({setting or 'story set'}): "
+                "place the characters naturally INSIDE this exact room/location, strictly preserving its walls, windows, "
+                "furniture layout, floor, decor, and lighting as ONE single unified full-frame photograph "
+                "(COMPLETELY IGNORE the plain gray studio wall in the character sheets!). "
+            )
+        else:
+            setting_line = (
+                f"Reference Image {env_idx} is the 360-degree 4-angle (2x2) architectural environment turnaround sheet of this EXACT location ({setting or 'story set'}) "
+                "showing all four views (front 0°, opposite reverse 180°, left 90°, right 270°). "
+                "Choose the exact matching wall/perspective for this shot's camera direction and render ONE single unified full-frame photograph "
+                "(NEVER output a 2x2 grid or split-screen!), strictly preserving the room's walls, windows, furniture layout, floor, decor, and lighting "
+                "(COMPLETELY IGNORE the plain gray studio wall in the character sheets!). "
+            )
     else:
         setting_line = f"Environment (IGNORE the plain gray studio wall in the reference sheets): {setting}. " if setting else ""
     mood_check = f"{setting} {scene_prompt}".lower()
@@ -1097,7 +1926,7 @@ def generate_scene_keyframe(
         (style or "").lower().strip() in {"mythological_realism", "cyberpunk_scifi", "noir", "psytrance_concert"}
         or any(
             k in mood_check
-            for k in ("night", "midnight", "sunset", "sunrise", "golden hour", "candle", "neon", "moonlight", "dimly lit", "evening lamp", "temple", "fire", "torch", "storm", "divine")
+            for k in ("night", "midnight", "candle", "neon", "moonlight", "dimly lit", "evening lamp", "fire", "torch", "divine")
         )
     )
     lighting_cue = (
@@ -1238,6 +2067,32 @@ def build_storyboard(args: argparse.Namespace, song_context: dict | None = None)
     if args.storyboard_file:
         return _parse_json_lenient(Path(args.storyboard_file).read_text(encoding="utf-8"))
 
+    if getattr(args, "raw", False):
+        raw_p = (args.theme or "").strip()
+        if not raw_p:
+            raise RuntimeError("--raw requires --theme \"<your prompt>\"")
+        raw_dur = max(1, min(12, int(args.duration or args.total_duration or 8)))
+        print("Raw mode (--raw): skipping LLM storyboard — sending exact prompt verbatim to image model & LTX-2.5.", flush=True)
+        return {
+            "title": raw_p[:60],
+            "setting": "",
+            "characters": [],
+            "scenes": [
+                {
+                    "scene_number": 1,
+                    "title": raw_p[:40],
+                    "duration": raw_dur,
+                    "style": "none",
+                    "same_outfit_as_previous": False,
+                    "continue_from_previous_frame": False,
+                    "outfits": "",
+                    "keyframe_prompt": raw_p,
+                    "foley_sfx": "",
+                    "prompt": raw_p,
+                }
+            ],
+        }
+
     gemini_key, openai_key = get_llm_keys(args.config)
     llm_backend = "local" if args.llm_model else args.llm_backend
 
@@ -1248,13 +2103,22 @@ def build_storyboard(args: argparse.Namespace, song_context: dict | None = None)
             return sb
         raise RuntimeError("Local Ollama Multi-LLM Router failed or Vast.ai API URL could not be reached.")
 
+    last_llm_err = ""
     if llm_backend in {"auto", "gemini"} and gemini_key:
+        if getattr(args, "deep_auto", False) or ((args.total_duration or 0) > 120 and not args.audio):
+            print(f"Generating long-form '{args.video_type}' storyboard using Universal 3-Pass Studio Architect...")
+            try:
+                return generate_deep_auto_storyboard_gemini(gemini_key, args)
+            except Exception as exc:
+                last_llm_err = str(exc)
+                print(f"Warning: Universal 3-pass failed ({exc}); falling back to standard Gemini...", file=sys.stderr)
         print(f"Generating '{args.video_type}' storyboard using Gemini API...")
         try:
             return generate_storyboard_gemini(
                 gemini_key, args.theme, args.scenes, args.duration, args.style, args.language, args.total_duration, args.video_type, args.video_format, native_script=bool(args.native_script), end_frames=bool(args.end_frames), song_context=song_context, doc_mode=args.doc_mode, narrator=args.narrator, itinerary_days=args.days, itinerary_type=args.itinerary_type
             )
         except Exception as exc:
+            last_llm_err = str(exc)
             print(f"Warning: Gemini API failed ({exc}); trying next backend...", file=sys.stderr)
 
     if llm_backend in {"auto", "openai"} and openai_key:
@@ -1264,6 +2128,7 @@ def build_storyboard(args: argparse.Namespace, song_context: dict | None = None)
                 openai_key, args.theme, args.scenes, args.duration, args.style, args.language, args.total_duration, args.video_type, args.video_format, native_script=bool(args.native_script), end_frames=bool(args.end_frames), song_context=song_context, doc_mode=args.doc_mode, narrator=args.narrator
             )
         except Exception as exc:
+            last_llm_err = str(exc)
             print(f"Warning: OpenAI API failed ({exc}); trying next backend...", file=sys.stderr)
 
     if llm_backend == "auto":
@@ -1273,11 +2138,20 @@ def build_storyboard(args: argparse.Namespace, song_context: dict | None = None)
             if sb:
                 return sb
         except Exception as exc:
-            print(f"Warning: Local Ollama router unavailable ({exc}); falling back to built-in storyboard.", file=sys.stderr)
+            if not last_llm_err:
+                last_llm_err = str(exc)
+            print(f"Warning: Local Ollama router unavailable ({exc}).", file=sys.stderr)
 
-    fallback_dur = args.duration or 8
-    fallback_scenes = args.scenes or (max(2, round(args.total_duration / fallback_dur)) if args.total_duration else 4)
-    return generate_storyboard_fallback(f"{args.theme} {args.language}".strip(), fallback_scenes, fallback_dur, args.style)
+    err_detail = last_llm_err or "No LLM backend succeeded"
+    hint = (
+        " Check Gemini API credits/billing at https://aistudio.google.com/apikey"
+        if any(k in err_detail for k in ("402", "403", "401", "429", "Payment Required", "Quota"))
+        else ""
+    )
+    raise RuntimeError(
+        f"Pre-Production aborted — LLM storyboard generation failed ({err_detail}).{hint} "
+        "Refusing to waste GPU/Suno credits on generic placeholder scenes."
+    )
 
 
 def _match_color_balance(target_path: Path, anchor_path: Path, strength: float = 0.85) -> bool:
@@ -1510,15 +2384,20 @@ def mix_bgm_audio(
     bgm_path: Path,
     output_path: Path,
     *,
-    volume: float = 0.15,
+    volume: float = 0.10,
     ssh_alias: str | None = None,
 ) -> bool:
-    """Mix one continuous instrumental BGM track softly underneath LTX-2.5 spoken dialogue + SFX."""
+    """Mix one continuous instrumental BGM track softly underneath narration/dialogue with automatic
+    sidechain ducking (dips ~6-8 dB smoothly while narrator speaks, lifts gently during pauses)."""
     if not video_path.exists() or not bgm_path.exists():
         return False
+    # Clamp volume gently so BGM stays warm & cinematic without ever fatiguing the ears
+    eff_vol = min(float(volume), 0.10) if volume > 0 else 0.10
     filter_complex = (
-        f"[1:a]volume={volume:.3f}[bgm];"
-        f"[0:a][bgm]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[aout]"
+        f"[0:a]asplit=2[voice][sc];"
+        f"[1:a]aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo,volume={eff_vol:.3f}[bgm_raw];"
+        f"[bgm_raw][sc]sidechaincompress=threshold=0.025:ratio=6:attack=40:release=450:makeup=1[bgm_duck];"
+        f"[voice][bgm_duck]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[aout]"
     )
     ffmpeg = _find_ffmpeg()
     if ffmpeg:
@@ -1682,6 +2561,10 @@ def prepend_thumbnail_frame(
             tmp_out.replace(video_path)
             return True
     except Exception:
+        try:
+            tmp_out.unlink(missing_ok=True)
+        except Exception:
+            pass
         return False
     return False
 
@@ -1817,7 +2700,7 @@ def _bgm_pool_dir(
         return re.sub(r"[^a-zA-Z0-9]+", "_", (val or "").lower()).strip("_") or fallback
 
     vt_slug = _slug(video_type, "skit")
-    if vt_slug == "documentary":
+    if vt_slug in ("documentary", "tour"):
         eff_mode = _resolve_doc_mode(doc_mode, theme)
         sub_bucket = _slug(eff_mode, "nature")
     else:
@@ -1843,7 +2726,7 @@ def _theme_cache_file(
     if webseries:
         return dest_root / "cache" / "themes" / "webseries" / _slug(webseries, "series") / f"{lang_slug}.json"
     vt_slug = _slug(video_type, "skit")
-    sub_bucket = _slug(doc_mode if vt_slug == "documentary" else style, "default")
+    sub_bucket = _slug(doc_mode if vt_slug in ("documentary", "tour") else style, "default")
     return dest_root / "cache" / "themes" / vt_slug / sub_bucket / f"{lang_slug}.json"
 
 
@@ -1959,12 +2842,12 @@ def _auto_pick_unique_theme(
     avoid_block = "\n".join(avoid_lines) if avoid_lines else "(none yet)"
 
     vtype = args.video_type.lower().strip()
-    dmode = args.doc_mode if vtype == "documentary" else ""
+    dmode = args.doc_mode if vtype in ("documentary", "tour") else ""
     lang = args.language.strip() or "English"
     ws_note = f" for recurring web-series '{args.webseries}'" if args.webseries else ""
-    mode_note = f" (documentary sub-mode: {dmode})" if dmode and dmode != "auto" else ""
+    mode_note = f" ({vtype} sub-mode: {dmode})" if dmode and dmode != "auto" else ""
     mode_brief = ""
-    if vtype == "documentary" and dmode and dmode != "auto":
+    if vtype in ("documentary", "tour") and dmode and dmode != "auto":
         _, dm_txt, _ = prompt_loader.load_doc_mode_directive(dmode, "")
         mode_brief = f"\nSub-mode creative focus: {dm_txt[:320]}\n"
     geo_parts = [
@@ -2312,24 +3195,33 @@ def main() -> int:
     raw_languages_str = (args.language or "").strip()
     doc_languages = [x.strip() for x in raw_languages_str.split(",") if x.strip()]
     is_multilang_doc = (
-        args.video_type.lower().strip() == "documentary"
-        and args.tts_narrator == "edge"
+        args.video_type.lower().strip() in ("documentary", "tour")
+        and args.tts_narrator in ("gemini", "azure", "edge", "elevenlabs")
         and len(doc_languages) > 1
         and not args.audio
     )
     if is_multilang_doc:
         args.language = doc_languages[0]
-        print(f"=== Multi-Language Documentary Mode: {', '.join(doc_languages)} (1 GPU render -> {len(doc_languages)} localized final MP4s) ===", flush=True)
+        print(f"=== Multi-Language {args.video_type.title()} Mode: {', '.join(doc_languages)} (1 GPU render -> {len(doc_languages)} localized final MP4s) ===", flush=True)
 
-    # Documentary mode: skip human turnaround sheets & single-room env-plate lock unless explicit cast/webseries is used
-    if args.video_type.lower().strip() == "documentary" and not args.webseries and not args.cast_dir and not args.char:
+    # Raw mode (--raw): skip character sheets, env refs, fact-check, and default directly to Z-Image -> LTX-2.5
+    if getattr(args, "raw", False):
         args.no_char_sheets = True
         args.no_env_ref = True
-    if (args.days or args.itinerary_type) and args.video_type.lower().strip() == "documentary" and args.doc_mode == "auto":
+        args.prepend_thumbnail = False
+        args.tight_cuts = False
+        if "--image-backend" not in sys.argv[1:]:
+            args.image_backend = "zimage"
+
+    # Documentary / Tour mode: skip human turnaround sheets & single-room env-plate lock unless explicit cast/webseries is used
+    if args.video_type.lower().strip() in ("documentary", "tour") and not args.webseries and not args.cast_dir and not args.char:
+        args.no_char_sheets = True
+        args.no_env_ref = True
+    if (args.days or args.itinerary_type) and args.video_type.lower().strip() in ("documentary", "tour") and args.doc_mode == "auto":
         args.doc_mode = "itinerary"
-    if args.video_type.lower().strip() == "documentary" and _resolve_doc_mode(args.doc_mode, args.theme) == "top_10" and args.scenes is None:
+    if args.video_type.lower().strip() in ("documentary", "tour") and _resolve_doc_mode(args.doc_mode, args.theme) == "top_10" and args.scenes is None:
         args.scenes = 10
-        print("  -> Top 10 Documentary Mode: locking exact 10 scenes (#1 through #10).", flush=True)
+        print(f"  -> Top 10 {args.video_type.title()} Mode: locking exact 10 scenes (#1 through #10).", flush=True)
 
     t_sb = time.perf_counter()
     storyboard = build_storyboard(args, song_context=song_context)
@@ -2453,6 +3345,13 @@ def main() -> int:
                         flush=True,
                     )
 
+        # Live Google Search Fact-Check Gate for Documentaries & Tours (verifies & auto-fixes any unverified claims before TTS/images/video!)
+        if args.video_type.lower().strip() in ("documentary", "tour") and not getattr(args, "raw", False):
+            _fc_gemini_key, _ = get_llm_keys(args.config)
+            if _fc_gemini_key:
+                storyboard = fact_check_documentary_storyboard(_fc_gemini_key, storyboard, story_dir)
+                scenes = storyboard["scenes"]
+
         sb_path = story_dir / "storyboard.json"
         sb_path.write_text(json.dumps(storyboard, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         _record_used_theme(
@@ -2473,6 +3372,9 @@ def main() -> int:
             "style": args.style,
             "video_format": video_format,
             "resolution": video_resolution,
+            "total_duration": args.total_duration,
+            "deep_auto": bool(getattr(args, "deep_auto", False)),
+            "max_duration": int(getattr(args, "max_duration", 1500) or 1500),
             "language": raw_languages_str or args.language,
             "native_script": bool(args.native_script),
             "image_backend": args.image_backend,
@@ -2576,6 +3478,136 @@ def main() -> int:
         print(f'  create_story.bat --storyboard-file "{sb_path}"')
         return 0
 
+    # 0) Upfront CPU/Cloud TTS Stage (runs in parallel with any other production's GPU render!)
+    # Pre-generate ALL Studio TTS narrations & character dialogues BEFORE acquiring the Vast.ai GPU lock
+    # so Gemini storyboard, Suno BGM, and TTS voices finish 100% in parallel while another production renders.
+    use_edge_tts_global = (
+        args.video_type.lower().strip() in ("documentary", "tour")
+        and args.tts_narrator in ("gemini", "azure", "edge", "elevenlabs")
+        and not args.audio
+    )
+    prefetched_tts: dict[int, tuple[Path, float, str]] = {}
+    active_shots_by_scene: dict[int, list[dict]] = {}
+    if use_edge_tts_global:
+        import tts_narrator as tts_mod  # noqa: E402
+
+        print(f"\n=== Preparing Studio TTS Voiceovers for {len(scenes)} scenes ({args.language}) ===", flush=True)
+        dur_updated = False
+        for sc_tts in scenes:
+            t_num = int(sc_tts["scene_number"])
+            t_text, _ = tts_mod.extract_and_strip_narration(sc_tts)
+            if not t_text:
+                continue
+            t_path = story_dir / f"scene_{t_num:02d}_narration.mp3"
+            existed = t_path.exists() and t_path.stat().st_size > 0
+            mp3_p, narr_dur, voice_used = tts_mod.generate_narration_mp3(
+                t_text,
+                t_path,
+                language=args.language,
+                narrator=args.narrator,
+                custom_voice=args.tts_voice,
+                rate=args.tts_rate,
+                engine=args.tts_narrator if args.tts_narrator in ("gemini", "azure", "edge", "elevenlabs") else "gemini",
+            )
+            if mp3_p:
+                prefetched_tts[t_num] = (mp3_p, narr_dur, voice_used)
+                tag_s = "Reusing" if existed else "Generated"
+                print(f"  -> {tag_s} Scene {t_num} TTS ({voice_used}, {narr_dur:.1f}s): {mp3_p.name}", flush=True)
+                raw_shots = sc_tts.get("shots") if isinstance(sc_tts.get("shots"), list) else []
+                valid_shots = [s for s in raw_shots if isinstance(s, dict) and (s.get("prompt") or s.get("keyframe_prompt"))]
+                if len(valid_shots) >= 2 and narr_dur > 7.5:
+                    # Audio-driven multi-shot chapter: pick 2-3 varied shots (5-6s each) to cover continuous narration!
+                    needed_n = min(len(valid_shots), max(2, int((narr_dur + 0.8 + 5.9) // 6)))
+                    active_shots_by_scene[t_num] = valid_shots[:needed_n]
+                    print(f"     Multi-shot chapter locked: {needed_n} visual cuts for {narr_dur:.1f}s continuous narration", flush=True)
+                if args.duration is None and narr_dur > 0:
+                    locked_dur = max(4, min(12, int(narr_dur + 1.0)))
+                    if int(sc_tts.get("duration", 6)) != locked_dur:
+                        print(f"     Pacing lock: Scene {t_num} motion duration {sc_tts.get('duration', 6)}s -> {locked_dur}s (to match {narr_dur:.1f}s narration)", flush=True)
+                        sc_tts["duration"] = locked_dur
+                        dur_updated = True
+        if dur_updated and (story_dir / "storyboard.json").exists():
+            try:
+                (story_dir / "storyboard.json").write_text(json.dumps(storyboard, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            except Exception:
+                pass
+
+    vtype_low = args.video_type.lower().strip()
+    is_dialogue_type = vtype_low not in {"documentary", "music_video", "dance", "concert", "jam_session", "devotional", "psytrance"}
+    if args.tts_dialogue is None:
+        use_tts_dialogue_global = bool(is_dialogue_type and (args.webseries or vtype_low == "shortfilm") and not args.audio)
+    else:
+        use_tts_dialogue_global = bool(args.tts_dialogue and is_dialogue_type and not args.audio)
+
+    prefetched_dialogue: dict[int, tuple[Path, float]] = {}
+    if use_tts_dialogue_global:
+        import tts_narrator as tts_mod  # noqa: E402
+
+        existing_voices: dict[str, dict[str, str]] = {}
+        series_bible_path: Path | None = None
+        if args.webseries:
+            series_slug = re.sub(r"[^a-zA-Z0-9]+", "_", args.webseries.strip().lower()).strip("_")
+            cand_bible = story_dir.parent / "series_bible.json"
+            if not cand_bible.exists():
+                cand_bible = Path(args.dest).expanduser() / "webseries" / series_slug / "series_bible.json"
+            if cand_bible.exists():
+                series_bible_path = cand_bible
+                try:
+                    sb_data = json.loads(cand_bible.read_text(encoding="utf-8"))
+                    if isinstance(sb_data.get("character_voices"), dict):
+                        existing_voices.update(sb_data["character_voices"])
+                except Exception:
+                    pass
+        if isinstance(storyboard.get("character_voices"), dict):
+            existing_voices.update(storyboard["character_voices"])
+
+        chars_list = storyboard.get("characters") if isinstance(storyboard.get("characters"), list) else []
+        locked_voices = tts_mod.assign_character_voices(chars_list, language=args.language, existing_map=existing_voices)
+        storyboard["character_voices"] = locked_voices
+        if series_bible_path and series_bible_path.exists():
+            try:
+                sb_data = json.loads(series_bible_path.read_text(encoding="utf-8"))
+                sb_data["character_voices"] = locked_voices
+                series_bible_path.write_text(json.dumps(sb_data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            except Exception:
+                pass
+
+        print(f"\n=== Studio Character Voice Lock ({args.language}) ===", flush=True)
+        for cname, vcfg in locked_voices.items():
+            print(f"  -> {cname}: {vcfg['voice']} (pitch={vcfg.get('pitch', '+0Hz')}, {vcfg.get('gender')})", flush=True)
+
+        dlg_dur_updated = False
+        for sc_dlg in scenes:
+            d_num = int(sc_dlg["scene_number"])
+            turns = tts_mod.extract_dialogue_turns(sc_dlg, chars_list)
+            if not turns:
+                continue
+            d_path = story_dir / f"scene_{d_num:02d}_dialogue.mp3"
+            existed = d_path.exists() and d_path.stat().st_size > 0
+            mp3_d, d_dur = tts_mod.synthesize_scene_dialogue_mp3(
+                turns,
+                locked_voices,
+                d_path,
+                language=args.language,
+                rate=args.tts_rate,
+                engine=args.tts_narrator if args.tts_narrator in ("gemini", "azure", "edge", "elevenlabs") else "gemini",
+            )
+            if mp3_d:
+                prefetched_dialogue[d_num] = (mp3_d, d_dur)
+                tag_d = "Reusing" if existed else "Generated"
+                print(f"  -> {tag_d} Scene {d_num} dialogue ({len(turns)} turns, {d_dur:.1f}s): {mp3_d.name}", flush=True)
+                if args.duration is None and d_dur > 0:
+                    locked_dur = max(4, min(12, int(d_dur + 1.0)))
+                    if int(sc_dlg.get("duration", 6)) != locked_dur:
+                        print(f"     Pacing lock: Scene {d_num} motion duration {sc_dlg.get('duration', 6)}s -> {locked_dur}s (to match {d_dur:.1f}s dialogue)", flush=True)
+                        sc_dlg["duration"] = locked_dur
+                        dlg_dur_updated = True
+        if (dlg_dur_updated or locked_voices) and (story_dir / "storyboard.json").exists():
+            try:
+                (story_dir / "storyboard.json").write_text(json.dumps(storyboard, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            except Exception:
+                pass
+
     # 1) Always pre-load any existing per-scene start & end keyframes already saved in story_dir
     use_end_frames = bool(args.end_frames) or any(bool(sc.get("end_keyframe_prompt")) for sc in scenes)
     scene_keyframes: dict[int, Path] = {}
@@ -2598,14 +3630,59 @@ def main() -> int:
         if (int(sc["scene_number"]) not in scene_keyframes)
         or (use_end_frames and int(sc["scene_number"]) not in scene_end_keyframes)
     ]
+    missing_videos = [
+        int(sc["scene_number"])
+        for sc in scenes
+        if not any(
+            p.stat().st_size > 0 and not p.name.endswith("_pip.mp4")
+            for p in story_dir.glob(f"scene_{int(sc['scene_number']):02d}_*.mp4")
+        )
+    ]
+    # Resolve Video GPU (RTX 5090 `prod`) & dedicated Image GPU (RTX 3090 `image`, falls back to Video GPU in single-box mode)
     gemini_key, openai_key = get_llm_keys(args.config)
-    vast_api_url = _resolve_vast_api_url(args)
+    fal_key, fal_zimage_model = get_fal_api_key(args.config)
+    vast_video_api_url = _resolve_vast_api_url(args)
+    vast_api_url = _resolve_vast_image_api_url(args, fallback_url=vast_video_api_url)
+    is_split_gpu = bool(vast_api_url and vast_video_api_url and vast_api_url != vast_video_api_url)
+    if is_split_gpu:
+        fal_note = " | Z-Image=fal.ai (zero 3090 swap!)" if fal_key else ""
+        print(f"Split-GPU Mode active: Image Box={vast_api_url} (RTX 3090) | Video Box={vast_video_api_url} (RTX 5090){fal_note}", flush=True)
+
+    # Acquire GPU lock before Visual Assets:
+    # - Split-GPU mode: acquires `.lumina_image_gpu.lock` (released as soon as images finish -> Video Box runs independently!)
+    # - Single-GPU mode: acquires `.lumina_gpu_production.lock` (held across Visual Assets + Video Render)
+    _lock_root = Path(os.environ.get("LUMINA_BASE_DIR", str(Path(args.dest).expanduser()))).expanduser()
+    _gpu_lock_path: Path | None = None
+    if is_split_gpu:
+        if missing_nums:
+            _gpu_lock_path = _acquire_gpu_production_lock(
+                _lock_root,
+                story_dir,
+                str(storyboard.get("title") or story_dir.name),
+                lock_name=".lumina_image_gpu.lock",
+                stage_label="Visual Assets (Image GPU)",
+            )
+    elif missing_nums or missing_videos:
+        _gpu_lock_path = _acquire_gpu_production_lock(
+            _lock_root,
+            story_dir,
+            str(storyboard.get("title") or story_dir.name),
+        )
     image_backend = args.image_backend
     ref_images: list[Path] = []
     image_timings: list[dict] = []
     img_stage_start = time.perf_counter()
 
     def _gen_char_sheet(cname: str, prompt_text: str, dest_p: Path, seed_val: int = 42) -> Path | None:
+        # When fal.ai key is configured and using Z-Image, run character turnaround sheets on fal.ai (~1.5s)
+        # so the dedicated RTX 3090 stays 100% locked on FLUX.2-klein-4B with ZERO model switching!
+        if fal_key and image_backend in {"zimage", "auto"}:
+            print(f"  Generating 3-view turnaround sheet for '{cname}' on fal.ai ({fal_zimage_model}) -> {dest_p.name}", flush=True)
+            fal_res = generate_image_fal_zimage(
+                fal_key, prompt_text, dest_p, width=1536, height=1024, seed=seed_val, model=fal_zimage_model
+            )
+            if fal_res and fal_res.exists():
+                return fal_res
         if image_backend in LOCAL_GPU_IMAGE_BACKENDS:
             if not vast_api_url:
                 return None
@@ -2660,6 +3737,13 @@ def main() -> int:
                     generated = _gen_char_sheet(cname, t_prompt, sheet_path, seed_val=random.randint(1, 999999))
                     img_sec = round(time.perf_counter() - t_img, 2)
                     if generated and generated.exists():
+                        try:
+                            _at_p = story_dir / "artifact_timings.json"
+                            _at_d = json.loads(_at_p.read_text(encoding="utf-8")) if _at_p.exists() else {}
+                            _at_d[generated.name] = round(float(img_sec), 1)
+                            _at_p.write_text(json.dumps(_at_d, indent=2) + "\n", encoding="utf-8")
+                        except Exception:
+                            pass
                         print(f"  -> Done in {img_sec:.1f}s ({generated.name})")
                         image_timings.append({"kind": "character", "file": generated.name, "elapsed_sec": img_sec})
                         ref_images.append(generated)
@@ -2677,84 +3761,191 @@ def main() -> int:
                     if generated and generated.exists():
                         ref_images.append(generated)
 
-        # Generate or reuse a clean empty Environment Set Plate (env_*.png) — auto-matches existing webseries assets
-        # when the storyboard stays in a recurring location, OR creates & saves a new asset plate for a brand-new location!
+        # Generate or reuse 360-degree 4-angle Environment Set Sheets (env_01_*.png, env_02_*.png, ...)
+        # Supports MULTIPLE distinct locations per story (e.g. env_01 = Vegetable Market, env_02 = Home Kitchen)
+        # AND auto-matches existing webseries assets when reusing recurring locations!
         env_plate_path: Path | None = None
+        env_plates_by_id: dict[str, tuple[Path, str]] = {}
         if not args.no_auto_image and not args.no_char_sheets and not args.no_env_ref and not args.image:
-            dest_env_plate = story_dir / "env_01_setting.png"
-            if args.env_image:
-                src_env = Path(args.env_image).expanduser()
-                if src_env.exists():
-                    if not dest_env_plate.exists():
-                        shutil.copy2(src_env, dest_env_plate)
-                    env_plate_path = dest_env_plate
-                    print(f"  Reusing locked environment set plate <- {src_env.name}")
-            elif series_assets_dir and series_cast_dir and (series_cast_dir / "series_bible.json").exists():
-                # Auto-match storyboard['setting'] against saved locations in series_bible.json
-                try:
-                    bdata = json.loads((series_cast_dir / "series_bible.json").read_text(encoding="utf-8"))
-                    saved_locs = list(bdata.get("locations") or [])
-                    if not saved_locs and bdata.get("setting") and (series_assets_dir / "env_01_setting.png").exists():
-                        saved_locs = [{"file": "env_01_setting.png", "description": str(bdata.get("setting"))}]
-                    cur_set_words = set(re.findall(r"[a-z]{4,}", str(storyboard.get("setting") or "").lower())) - {"with", "from", "that", "this", "warm", "bright", "natural", "light", "daylight", "morning", "modern", "clean", "soft"}
-                    best_match: tuple[int, Path] | None = None
-                    for loc in saved_locs:
-                        lfile = series_assets_dir / str(loc.get("file") or "")
-                        if not lfile.exists():
-                            continue
-                        lwords = set(re.findall(r"[a-z]{4,}", str(loc.get("description") or "").lower())) - {"with", "from", "that", "this", "warm", "bright", "natural", "light", "daylight", "morning", "modern", "clean", "soft"}
-                        overlap = len(cur_set_words & lwords)
-                        if overlap >= 2 and (best_match is None or overlap > best_match[0]):
-                            best_match = (overlap, lfile)
-                    if best_match is not None:
+            raw_envs = storyboard.get("environments")
+            env_specs: list[dict] = []
+            if isinstance(raw_envs, list) and raw_envs:
+                for e_idx, e_item in enumerate(raw_envs[:4], start=1):
+                    if not isinstance(e_item, dict):
+                        continue
+                    eid = str(e_item.get("id") or f"env_{e_idx:02d}").strip().lower()
+                    ename = str(e_item.get("name") or f"location_{e_idx}").strip()
+                    edesc = str(e_item.get("description") or "").strip()
+                    eviews = e_item.get("views") if isinstance(e_item.get("views"), dict) else {}
+                    if edesc:
+                        env_specs.append({"id": eid, "name": ename, "description": edesc, "views": eviews})
+            if not env_specs and storyboard.get("setting"):
+                env_specs.append({"id": "env_01", "name": "setting", "description": str(storyboard.get("setting") or "").strip(), "views": {}})
+
+            _, env_frame_style = _style_visual_directives(args.style)
+            ew, eh = 1920, 1088
+            env_aspect = "16:9 widescreen 2x2 four-panel architectural 360-degree room turnaround sheet"
+            env_backend = (
+                image_backend
+                if "--image-backend" in sys.argv[1:]
+                else ("flux" if vast_api_url else image_backend)
+            )
+
+            for e_idx, espec in enumerate(env_specs, start=1):
+                eid = espec["id"]
+                eslug = re.sub(r"[^a-zA-Z0-9]+", "_", espec["name"].lower()).strip("_")[:24] or "setting"
+                legacy_env1 = story_dir / "env_01_setting.png"
+                dest_env_plate = legacy_env1 if (e_idx == 1 and (legacy_env1.exists() or len(env_specs) == 1)) else (story_dir / f"env_{e_idx:02d}_{eslug}.png")
+                cur_env_path: Path | None = None
+
+                if e_idx == 1 and args.env_image:
+                    src_env = Path(args.env_image).expanduser()
+                    if src_env.exists():
                         if not dest_env_plate.exists():
-                            shutil.copy2(best_match[1], dest_env_plate)
-                        env_plate_path = dest_env_plate
-                        print(f"  Matched existing webseries location asset <- {best_match[1].name}")
-                except Exception:
-                    pass
-            elif args.reuse_env and args.cast_dir:
-                cast_env = Path(args.cast_dir).expanduser() / "env_01_setting.png"
-                if cast_env.exists():
-                    if not dest_env_plate.exists():
-                        shutil.copy2(cast_env, dest_env_plate)
-                    env_plate_path = dest_env_plate
-                    print(f"  Reusing recurring series environment plate from --cast-dir <- {cast_env.name}")
-            if env_plate_path is None:
-                if dest_env_plate.exists() and dest_env_plate.stat().st_size > 0:
-                    print(f"  Reusing existing environment plate -> {dest_env_plate.name}")
-                    env_plate_path = dest_env_plate
-                elif storyboard.get("setting"):
-                    env_setting_str = str(storyboard.get("setting") or "").strip()
-                    _, env_frame_style = _style_visual_directives(args.style)
-                    ew, eh = (1088, 1920) if video_format == "short" else (1920, 1088)
-                    env_aspect = "tall 9:16 vertical architectural frame" if video_format == "short" else "16:9 widescreen architectural frame"
-                    # Distilled image models (Z-Image-Turbo / FLUX) attend to nouns even after "NO/ZERO" —
-                    # NEVER write "portrait", "people", "humans", or "characters" in an empty-room prompt!
-                    env_prompt = (
-                        f"Wide-angle architectural interior photography of an unoccupied, vacant space ({env_aspect}), "
-                        f"real-estate listing photo showing only furniture, walls, windows, floor, plants, and decor, "
-                        f"{env_frame_style}, strictly matching: {env_setting_str}. "
-                        f"Clean unobstructed center space, crisp architectural lines, natural lighting."
-                    )
-                    env_backend = (
-                        image_backend
-                        if "--image-backend" in sys.argv[1:]
-                        else ("flux" if vast_api_url else image_backend)
-                    )
-                    print(f"\n=== Generating empty environment set plate ({env_backend}) -> {dest_env_plate.name} ===")
-                    t_env = time.perf_counter()
-                    if env_backend in LOCAL_GPU_IMAGE_BACKENDS and vast_api_url:
-                        env_gen = generate_image_vast_api(
-                            vast_api_url, env_backend, env_prompt, dest_env_plate, width=ew, height=eh, seed=random.randint(1, 999999), api_key=args.api_key
-                        )
+                            shutil.copy2(src_env, dest_env_plate)
+                        cur_env_path = dest_env_plate
+                        print(f"  Reusing locked environment set plate <- {src_env.name}")
+                elif series_assets_dir and series_cast_dir and (series_cast_dir / "series_bible.json").exists():
+                    try:
+                        bdata = json.loads((series_cast_dir / "series_bible.json").read_text(encoding="utf-8"))
+                        saved_locs = list(bdata.get("locations") or [])
+                        if not saved_locs and bdata.get("setting") and (series_assets_dir / "env_01_setting.png").exists():
+                            saved_locs = [{"file": "env_01_setting.png", "description": str(bdata.get("setting"))}]
+                        stop_w = {"with", "from", "that", "this", "warm", "bright", "natural", "light", "daylight", "morning", "modern", "clean", "soft"}
+                        cur_set_words = set(re.findall(r"[a-z]{4,}", espec["description"].lower())) - stop_w
+                        best_match: tuple[int, Path] | None = None
+                        for loc in saved_locs:
+                            lfile = series_assets_dir / str(loc.get("file") or "")
+                            if not lfile.exists():
+                                continue
+                            lwords = set(re.findall(r"[a-z]{4,}", str(loc.get("description") or "").lower())) - stop_w
+                            overlap = len(cur_set_words & lwords)
+                            if overlap >= 2 and (best_match is None or overlap > best_match[0]):
+                                best_match = (overlap, lfile)
+                        if best_match is not None:
+                            if not dest_env_plate.exists():
+                                shutil.copy2(best_match[1], dest_env_plate)
+                            cur_env_path = dest_env_plate
+                            print(f"  Matched existing webseries location asset ({eid}) <- {best_match[1].name}")
+                    except Exception:
+                        pass
+                elif e_idx == 1 and args.reuse_env and args.cast_dir:
+                    cast_env = Path(args.cast_dir).expanduser() / "env_01_setting.png"
+                    if cast_env.exists():
+                        if not dest_env_plate.exists():
+                            shutil.copy2(cast_env, dest_env_plate)
+                        cur_env_path = dest_env_plate
+                        print(f"  Reusing recurring series environment plate from --cast-dir <- {cast_env.name}")
+
+                if cur_env_path is None:
+                    if dest_env_plate.exists() and dest_env_plate.stat().st_size > 0:
+                        print(f"  Reusing existing 360-degree environment sheet ({eid}) -> {dest_env_plate.name}")
+                        cur_env_path = dest_env_plate
                     else:
-                        env_gen = _gen_char_sheet("Environment", env_prompt, dest_env_plate, seed_val=random.randint(1, 999999))
-                    env_sec = round(time.perf_counter() - t_env, 2)
-                    if env_gen and env_gen.exists():
-                        print(f"  -> Done in {env_sec:.1f}s ({env_gen.name})")
-                        image_timings.append({"kind": "env_plate", "file": env_gen.name, "elapsed_sec": env_sec})
-                        env_plate_path = env_gen
+                        env_setting_str = espec["description"]
+                        eviews = espec.get("views") if isinstance(espec.get("views"), dict) else {}
+                        v_front = str(eviews.get("front") or f"main front view of {espec['name']}").strip()
+                        v_rev = str(eviews.get("reverse") or f"opposite 180-degree reverse wall facing the front of {espec['name']}").strip()
+                        v_left = str(eviews.get("left") or f"left side wall (90 degrees) of {espec['name']}").strip()
+                        v_right = str(eviews.get("right") or f"right side wall (270 degrees) of {espec['name']}").strip()
+                        t_env = time.perf_counter()
+
+                        if env_backend in LOCAL_GPU_IMAGE_BACKENDS and vast_api_url and eviews:
+                            # Local GPU (Z-Image / FLUX): generate ONLY the wall angles actually used by scenes in this
+                            # environment (at 1024x576, matching the 960x544 quadrant size) so we NEVER waste GPU time
+                            # on unused walls while keeping 100% distinct, physically accurate walls!
+                            used_angles: list[str] = []
+                            for _sc_e in scenes:
+                                _sc_eid = str(_sc_e.get("environment_id") or "").strip().lower()
+                                if _sc_eid == eid or (e_idx == 1 and not _sc_eid):
+                                    _ang = str(_sc_e.get("camera_angle") or "front").strip().lower().split()[0]
+                                    if _ang not in {"front", "reverse", "left", "right"}:
+                                        _ang = "front"
+                                    if _ang not in used_angles:
+                                        used_angles.append(_ang)
+                            if not used_angles:
+                                used_angles = ["front"]
+                            angle_desc_map = {"front": v_front, "reverse": v_rev, "left": v_left, "right": v_right}
+                            print(
+                                f"\n=== Generating {len(used_angles)} needed 360-degree wall view(s) [{eid}: {espec['name']} -> {', '.join(used_angles)}] ({env_backend}) -> {dest_env_plate.name} ===",
+                                flush=True,
+                            )
+                            views_dir = story_dir / ".env_views"
+                            views_dir.mkdir(parents=True, exist_ok=True)
+                            base_seed = random.randint(1000, 999999)
+                            panel_paths: dict[str, Path] = {}
+                            for a_idx, ang_key in enumerate(used_angles):
+                                ang_desc = angle_desc_map[ang_key]
+                                v_dest = views_dir / f"{dest_env_plate.stem}_{ang_key}.png"
+                                wall_prompt = (
+                                    f"Wide-angle 16:9 architectural real-estate listing photograph of ONE single empty unoccupied wall/direction ({ang_key} view) "
+                                    f"of a {espec['name']}, furniture and architecture only, clean unobstructed foreground. Shared room palette, flooring, ceiling, and lighting: {env_setting_str}. "
+                                    f"THIS {ang_key.upper()} WALL SHOWS ONLY: {ang_desc}. "
+                                    f"Spacious natural room proportions, physically logical furniture placement, {env_frame_style}, crisp architectural lines, NO text or labels."
+                                )
+                                vg = None
+                                if fal_key and env_backend in {"zimage", "auto"}:
+                                    vg = generate_image_fal_zimage(
+                                        fal_key, wall_prompt, v_dest, width=1024, height=576, seed=base_seed + a_idx, model=fal_zimage_model
+                                    )
+                                if vg is None:
+                                    vg = generate_image_vast_api(
+                                        vast_api_url, env_backend, wall_prompt, v_dest, width=1024, height=576, seed=base_seed + a_idx, api_key=args.api_key
+                                    )
+                                if vg and vg.exists():
+                                    panel_paths[ang_key] = vg
+                            env_gen = None
+                            if len(panel_paths) == 1:
+                                only_p = next(iter(panel_paths.values()))
+                                shutil.copy2(only_p, dest_env_plate)
+                                env_gen = dest_env_plate
+                            elif len(panel_paths) > 1:
+                                try:
+                                    from PIL import Image
+
+                                    canvas = Image.new("RGB", (ew, eh), (24, 24, 28))
+                                    hw, hh = ew // 2, eh // 2
+                                    coords = {"front": (0, 0), "reverse": (hw, 0), "left": (0, hh), "right": (hw, hh)}
+                                    fallback_p = next(iter(panel_paths.values()))
+                                    for ang_key, (cx, cy) in coords.items():
+                                        src_p = panel_paths.get(ang_key) or fallback_p
+                                        with Image.open(src_p) as pim:
+                                            canvas.paste(pim.convert("RGB").resize((hw, hh), Image.LANCZOS), (cx, cy))
+                                    canvas.save(dest_env_plate, format="PNG")
+                                    env_gen = dest_env_plate
+                                except Exception:
+                                    shutil.copy2(next(iter(panel_paths.values())), dest_env_plate)
+                                    env_gen = dest_env_plate
+                        else:
+                            # Gemini (Prod Mode) or fallback: single 2x2 360-degree sheet with explicit distinct per-panel wall briefs
+                            env_prompt = (
+                                f"Clean 2x2 four-angle 360-degree architectural turnaround reference sheet ({env_aspect}) "
+                                f"of ONE single spacious, naturally proportioned unoccupied location ({espec['name']}). "
+                                f"Shared room style, walls, flooring, and lighting: {env_setting_str}. "
+                                f"Top-left panel (0° Front Wall ONLY): {v_front}. "
+                                f"Top-right panel (180° Opposite Reverse Wall ONLY, facing the front wall): {v_rev}. "
+                                f"Bottom-left panel (90° Left Wall ONLY): {v_left}. "
+                                f"Bottom-right panel (270° Right Wall ONLY): {v_right}. "
+                                f"Each of the 4 panels MUST show a DIFFERENT wall of the exact same continuous space (NEVER repeat the same wall across panels!), "
+                                f"{env_frame_style}, crisp architectural lines, natural lighting, NO text or labels."
+                            )
+                            print(f"\n=== Generating 360-degree 4-angle environment sheet [{eid}: {espec['name']}] ({env_backend}) -> {dest_env_plate.name} ===")
+                            if env_backend in LOCAL_GPU_IMAGE_BACKENDS and vast_api_url:
+                                env_gen = generate_image_vast_api(
+                                    vast_api_url, env_backend, env_prompt, dest_env_plate, width=ew, height=eh, seed=random.randint(1, 999999), api_key=args.api_key
+                                )
+                            else:
+                                env_gen = _gen_char_sheet(f"Environment {espec['name']}", env_prompt, dest_env_plate, seed_val=random.randint(1, 999999))
+                        env_sec = round(time.perf_counter() - t_env, 2)
+                        if env_gen and env_gen.exists():
+                            print(f"  -> Done in {env_sec:.1f}s ({env_gen.name})")
+                            image_timings.append({"kind": "env_plate", "file": env_gen.name, "elapsed_sec": env_sec})
+                            cur_env_path = env_gen
+
+                if cur_env_path and cur_env_path.exists():
+                    env_plates_by_id[eid] = (cur_env_path, espec["description"])
+                    if env_plate_path is None:
+                        env_plate_path = cur_env_path
 
         # Sync newly created cast sheets into <webseries>/cast/ and environment plates into <webseries>/assets/
         if series_cast_dir is not None and series_assets_dir is not None:
@@ -2848,14 +4039,20 @@ def main() -> int:
         # Generate missing per-scene keyframes:
         #   - Direct prompt-only mode (--no-char-sheets): uses --image-backend (e.g. zimage) with no character sheet refs
         #   - Character-consistent edit mode (default): uses --edit-backend-image with actor turnaround sheets
-        has_img_backend = bool(gemini_key or openai_key or vast_api_url)
+        has_img_backend = bool(gemini_key or openai_key or vast_api_url or fal_key)
         if args.no_char_sheets and not args.image and not args.no_auto_image and has_img_backend:
             explicit_img_flag = "--image-backend" in sys.argv[1:]
-            if explicit_img_flag and image_backend != "auto":
+            if getattr(args, "raw", False):
+                direct_backend = image_backend if image_backend != "auto" else "zimage"
+            elif image_backend and image_backend != "auto":
                 direct_backend = image_backend
-            elif args.video_type.lower().strip() == "documentary" and gemini_key:
-                # Gemini has far superior real-world monument, landmark, city & historical accuracy
+            elif args.studio_mode == "test":
+                direct_backend = "fal_zimage" if fal_key else "zimage"
+            elif gemini_key:
+                # Prod mode default: Gemini 3.1 Flash Image (with automatic fal.ai fallback on 402/error)
                 direct_backend = "gemini"
+            elif fal_key:
+                direct_backend = "fal_zimage"
             elif vast_api_url:
                 # FLUX produces rich architectural, interior & scenery visuals locally
                 direct_backend = "flux"
@@ -2865,11 +4062,13 @@ def main() -> int:
             aspect_desc = "tall 9:16 vertical frame" if video_format == "short" else "16:9 widescreen frame"
             setting_str = str(storyboard.get("setting") or "").strip()
             print(f"\n=== Skipping character sheets (--no-char-sheets) — generating per-scene keyframes from prompts ({direct_backend}) ===")
+            _fal_parallel_tasks: list = []
             for sc in scenes:
                 num = int(sc["scene_number"])
                 if num in scene_keyframes:
                     continue
-                if num > 1 and (
+                _is_doc_or_tour = args.video_type.lower().strip() in ("documentary", "tour")
+                if num > 1 and not _is_doc_or_tour and (
                     bool(sc.get("continue_from_previous_frame", False))
                     or (args.chain_frames and bool(sc.get("same_outfit_as_previous", True)))
                 ):
@@ -2879,16 +4078,18 @@ def main() -> int:
                 kf_prompt = sc.get("keyframe_prompt") or sc["prompt"]
                 outfits = str(sc.get("outfits") or "").strip()
 
-                # Include descriptions of on-screen characters so prompt-only generation stays consistent
+                # Include descriptions ONLY for characters explicitly named in this scene's keyframe_prompt
+                # (NEVER dump cast members into aerial/drone/panoramic documentary scenes!)
                 char_descs: list[str] = []
-                if isinstance(raw_chars, list):
-                    kf_low = kf_prompt.lower()
+                kf_low = kf_prompt.lower()
+                _is_aerial_shot = any(k in kf_low for k in ("aerial", "drone", "helicopter", "bird's-eye", "panoramic", "skyline", "flyover"))
+                if isinstance(raw_chars, list) and not _is_aerial_shot:
                     for ch in raw_chars:
                         cn = str(ch.get("name") or "").strip()
                         cd = str(ch.get("description") or "").strip()
                         if cn and cn.lower() in kf_low:
                             char_descs.append(f"{cn} ({cd})" if cd else cn)
-                    if not char_descs:
+                    if not char_descs and not _is_doc_or_tour:
                         for ch in raw_chars:
                             cn = str(ch.get("name") or "").strip()
                             cd = str(ch.get("description") or "").strip()
@@ -2904,23 +4105,47 @@ def main() -> int:
                     else ""
                 )
                 _, direct_frame_style = _style_visual_directives(str(sc.get("style") or args.style))
-                if args.video_type.lower().strip() == "documentary" and str(sc.get("style") or args.style).lower().strip() in ("realistic", "default"):
+                if args.video_type.lower().strip() in ("documentary", "tour") and str(sc.get("style") or args.style).lower().strip() in ("realistic", "default"):
                     direct_frame_style = (
-                        "National Geographic / Netflix IMAX 65mm documentary cinema still, breathtaking rich dynamic "
-                        "range, vibrant natural colors, crisp architectural & environmental detail, clean unobstructed "
-                        "hero composition (no random blurry foreground photobombers), dramatic golden/daylight depth, subtle film grain"
+                        "Award-winning National Geographic / Netflix IMAX 65mm cinema still, ultra-rich dynamic range, "
+                        "crisp bright neutral 5500K natural white daylight (NO yellowish, amber, sepia, or golden-hour wash), "
+                        "deep cinematic contrast, vibrant true-to-life color grading, razor-sharp architectural & environmental "
+                        "texture, layered foreground-to-background depth, clean unobstructed hero composition (NEVER flat, dull, "
+                        "grey, or washed-out), subtle film grain"
                     )
-                direct_prompt = (
-                    f"Single {aspect_desc} {direct_frame_style} with "
-                    f"lighting and color temperature strictly matching the scene's mood and setting, "
-                    f"anatomically natural hands and grounded props, NO text or watermarks. "
-                    f"{cast_line}{outfit_line}{setting_line}{eyeline_line}{kf_prompt}"
-                )
+                if getattr(args, "raw", False):
+                    direct_prompt = kf_prompt
+                else:
+                    direct_prompt = (
+                        f"Single {aspect_desc} {direct_frame_style} with "
+                        f"lighting and color temperature strictly matching the scene's mood and setting, "
+                        f"anatomically natural hands and grounded props, NO text or watermarks. "
+                        f"{cast_line}{outfit_line}{setting_line}{eyeline_line}{kf_prompt}"
+                    )
+
+                if direct_backend == "fal_zimage" and fal_key:
+                    # Collect scene + multi-shot keyframes for 8-way parallel fal.ai execution below
+                    if not (kf_dest.exists() and kf_dest.stat().st_size > 0):
+                        _fal_parallel_tasks.append((num, True, direct_prompt, kf_dest))
+                    if num in active_shots_by_scene:
+                        for sh_idx, sh_obj in enumerate(active_shots_by_scene[num][1:], start=2):
+                            sh_kf_dest = story_dir / f"scene_{num:02d}_shot_{sh_idx:02d}_keyframe.png"
+                            if sh_kf_dest.exists() and sh_kf_dest.stat().st_size > 0:
+                                continue
+                            sh_kf_raw = str(sh_obj.get("keyframe_prompt") or sh_obj.get("prompt") or kf_prompt).strip()
+                            sh_direct_prompt = (
+                                f"Single {aspect_desc} {direct_frame_style} with "
+                                f"lighting and color temperature strictly matching the scene's mood and setting, "
+                                f"anatomically natural hands and grounded props, NO text or watermarks. "
+                                f"{setting_line}{sh_kf_raw}"
+                            )
+                            _fal_parallel_tasks.append((num, False, sh_direct_prompt, sh_kf_dest))
+                    continue
 
                 t_img = time.perf_counter()
                 kf: Path | None = None
                 if direct_backend in LOCAL_GPU_IMAGE_BACKENDS and vast_api_url:
-                    print(f"  Generating scene keyframe on Vast.ai GPU ({direct_backend}, {width}x{height}) -> {kf_dest.name}")
+                    print(f"  Generating scene keyframe on Vast.ai GPU ({direct_backend}, {width}x{height}) -> {kf_dest.name}", flush=True)
                     kf = generate_image_vast_api(
                         vast_api_url,
                         direct_backend,
@@ -2934,18 +4159,133 @@ def main() -> int:
                     )
                 elif direct_backend == "gemini" and gemini_key:
                     kf = generate_scene_image_gemini(gemini_key, direct_prompt, kf_dest, video_format=video_format)
+                    if kf is None and fal_key:
+                        print(f"  -> Gemini image unavailable; falling back to fal.ai ({fal_zimage_model}) for {kf_dest.name}", flush=True)
+                        _fw = min(width, 1536) if width >= height else min(width, 1024)
+                        _fh = min(height, 1024) if width >= height else min(height, 1536)
+                        kf = generate_image_fal_zimage(
+                            fal_key, direct_prompt, kf_dest, width=_fw, height=_fh,
+                            seed=random.randint(1, 999999), model=fal_zimage_model,
+                        )
                 elif direct_backend == "openai" and openai_key:
                     kf = generate_reference_image_openai(openai_key, direct_prompt, kf_dest)
                 img_sec = round(time.perf_counter() - t_img, 2)
                 if kf and kf.exists():
+                    try:
+                        _at_p = story_dir / "artifact_timings.json"
+                        _at_d = json.loads(_at_p.read_text(encoding="utf-8")) if _at_p.exists() else {}
+                        _at_d[kf.name] = round(float(img_sec), 1)
+                        _at_p.write_text(json.dumps(_at_d, indent=2) + "\n", encoding="utf-8")
+                    except Exception:
+                        pass
+                if kf and kf.exists():
                     print(f"  -> Done in {img_sec:.1f}s ({kf.name})")
                     image_timings.append({"kind": "keyframe", "file": kf.name, "elapsed_sec": img_sec})
                     scene_keyframes[num] = kf
+                # Generate additional keyframes for multi-shot documentary/tour chapters (Shot 2, Shot 3...)
+                if num in active_shots_by_scene:
+                    for sh_idx, sh_obj in enumerate(active_shots_by_scene[num][1:], start=2):
+                        sh_kf_dest = story_dir / f"scene_{num:02d}_shot_{sh_idx:02d}_keyframe.png"
+                        if sh_kf_dest.exists() and sh_kf_dest.stat().st_size > 0:
+                            continue
+                        sh_kf_raw = str(sh_obj.get("keyframe_prompt") or sh_obj.get("prompt") or kf_prompt).strip()
+                        sh_direct_prompt = (
+                            f"Single {aspect_desc} {direct_frame_style} with "
+                            f"lighting and color temperature strictly matching the scene's mood and setting, "
+                            f"anatomically natural hands and grounded props, NO text or watermarks. "
+                            f"{setting_line}{sh_kf_raw}"
+                        )
+                        t_sh = time.perf_counter()
+                        sh_kf: Path | None = None
+                        if direct_backend in LOCAL_GPU_IMAGE_BACKENDS and vast_api_url:
+                            sh_kf = generate_image_vast_api(
+                                vast_api_url, direct_backend, sh_direct_prompt, sh_kf_dest,
+                                ref_images=None, width=width, height=height,
+                                seed=random.randint(1, 999999), api_key=args.api_key,
+                            )
+                        elif direct_backend == "gemini" and gemini_key:
+                            sh_kf = generate_scene_image_gemini(gemini_key, sh_direct_prompt, sh_kf_dest, video_format=video_format)
+                            if sh_kf is None and fal_key:
+                                _fw = min(width, 1536) if width >= height else min(width, 1024)
+                                _fh = min(height, 1024) if width >= height else min(height, 1536)
+                                sh_kf = generate_image_fal_zimage(
+                                    fal_key, sh_direct_prompt, sh_kf_dest, width=_fw, height=_fh,
+                                    seed=random.randint(1, 999999), model=fal_zimage_model,
+                                )
+                        elif direct_backend == "openai" and openai_key:
+                            sh_kf = generate_reference_image_openai(openai_key, sh_direct_prompt, sh_kf_dest)
+                        sh_sec = round(time.perf_counter() - t_sh, 2)
+                        if sh_kf and sh_kf.exists():
+                            print(f"  -> Multi-shot keyframe done in {sh_sec:.1f}s ({sh_kf.name})", flush=True)
+                            try:
+                                _at_p = story_dir / "artifact_timings.json"
+                                _at_d = json.loads(_at_p.read_text(encoding="utf-8")) if _at_p.exists() else {}
+                                _at_d[sh_kf.name] = round(float(sh_sec), 1)
+                                _at_p.write_text(json.dumps(_at_d, indent=2) + "\n", encoding="utf-8")
+                            except Exception:
+                                pass
+
+            # Execute queued fal.ai Z-Image keyframes with 8-way concurrency
+            if _fal_parallel_tasks:
+                import concurrent.futures as _cf
+                import threading as _th
+                _fal_w = min(width, 1536) if width >= height else min(width, 1024)
+                _fal_h = min(height, 1024) if width >= height else min(height, 1536)
+                _at_lock = _th.Lock()
+                print(
+                    f"  Launching {len(_fal_parallel_tasks)} keyframes in parallel on fal.ai "
+                    f"({fal_zimage_model}, {_fal_w}x{_fal_h}, concurrency=8)...",
+                    flush=True,
+                )
+
+                def _run_one_fal(item):
+                    sc_n, is_primary, prm, dest_p = item
+                    t0_f = time.perf_counter()
+                    res_p = generate_image_fal_zimage(
+                        fal_key,
+                        prm,
+                        dest_p,
+                        width=_fal_w,
+                        height=_fal_h,
+                        seed=random.randint(1, 999999),
+                        model=fal_zimage_model,
+                    )
+                    if res_p is None and vast_api_url:
+                        res_p = generate_image_vast_api(
+                            vast_api_url,
+                            "zimage",
+                            prm,
+                            dest_p,
+                            ref_images=None,
+                            width=width,
+                            height=height,
+                            seed=random.randint(1, 999999),
+                            api_key=args.api_key,
+                        )
+                    el_s = round(time.perf_counter() - t0_f, 2)
+                    if res_p and res_p.exists():
+                        with _at_lock:
+                            try:
+                                _at_p = story_dir / "artifact_timings.json"
+                                _at_d = json.loads(_at_p.read_text(encoding="utf-8")) if _at_p.exists() else {}
+                                _at_d[res_p.name] = round(float(el_s), 1)
+                                _at_p.write_text(json.dumps(_at_d, indent=2) + "\n", encoding="utf-8")
+                            except Exception:
+                                pass
+                            image_timings.append({"kind": "keyframe", "file": res_p.name, "elapsed_sec": el_s})
+                            if is_primary:
+                                scene_keyframes[sc_n] = res_p
+                        print(f"  -> fal.ai done in {el_s:.1f}s ({res_p.name})", flush=True)
+                    return res_p
+
+                with _cf.ThreadPoolExecutor(max_workers=8) as _pool:
+                    list(_pool.map(_run_one_fal, _fal_parallel_tasks))
         elif ref_images and not args.no_auto_image and has_img_backend:
             edit_backend = args.edit_backend_image
             mode_label = "start+end boundary keyframes (K0->K1->K2...)" if use_end_frames else "per-scene keyframes"
             print(f"\n=== Generating character-consistent {mode_label} (edit backend: {edit_backend}) ===")
             last_keyframe: Path | None = None
+            char_keyframe_history: list[tuple[set[str], Path]] = []
             upfront_color_anchor: Path | None = None
             max_hops = int(args.max_chain_hops) if args.max_chain_hops is not None else (0 if video_format == "short" else 2)
             chain_hops = 0
@@ -2960,10 +4300,16 @@ def main() -> int:
                     last_keyframe = scene_keyframes[num]
                     print(f"  Scene {num}: start frame linked seamlessly to Scene {num - 1} end frame -> {scene_keyframes[num].name}")
 
+                prev_env_id = str(scenes[num - 2].get("environment_id") or "env_01").strip().lower() if num > 1 else ""
+                cur_env_id = str(sc.get("environment_id") or "env_01").strip().lower()
+                same_env = (num == 1) or (cur_env_id == prev_env_id)
                 should_chain = (
                     not use_end_frames
                     and num > 1
-                    and (bool(sc.get("continue_from_previous_frame", False)) or (args.chain_frames and carry_outfit))
+                    and args.chain_frames
+                    and carry_outfit
+                    and same_env
+                    and bool(sc.get("continue_from_previous_frame", False))
                     and (max_hops <= 0 or chain_hops < max_hops)
                 )
                 if num in scene_keyframes:
@@ -2981,7 +4327,6 @@ def main() -> int:
                     chain_hops = 0
                     kf_dest = story_dir / f"scene_{num:02d}_keyframe.png"
                     kf_prompt = sc.get("keyframe_prompt") or sc["prompt"]
-                    prev_ref = last_keyframe if carry_outfit else None
 
                     # Filter reference sheets to ONLY characters visible on-screen, and sort them in left-to-right / prompt order
                     scene_refs = list(ref_images)
@@ -2995,7 +4340,18 @@ def main() -> int:
                                 continue
                             offscreen = any(
                                 pat in kf_low
-                                for pat in (f"{cn} not visible", f"{cn} is not visible", f"{cn} off-screen", f"{cn} is off-screen", f"without {cn}")
+                                for pat in (
+                                    f"{cn} not visible",
+                                    f"{cn} is not visible",
+                                    f"{cn} off-screen",
+                                    f"{cn} is off-screen",
+                                    f"{cn} off-frame",
+                                    f"{cn} just off-frame",
+                                    f"{cn} off frame",
+                                    f"{cn} off-camera",
+                                    f"{cn} off camera",
+                                    f"without {cn}",
+                                )
                             )
                             pos = kf_low.find(cn)
                             if not offscreen and pos != -1:
@@ -3010,27 +4366,137 @@ def main() -> int:
                             scene_refs = [m[1] for m in matched]
                             scene_labels = [m[2] for m in matched]
 
+                    # Only pass a previous keyframe that shares at least one on-screen character (prevents reverse-shot
+                    # face contamination where Scene 2's solo character bleeds into Scene 3's different characters!)
+                    prev_ref: Path | None = None
+                    if carry_outfit:
+                        cur_char_set = {lbl.lower() for lbl in scene_labels}
+                        for prev_chars, prev_kf_p in reversed(char_keyframe_history):
+                            if not cur_char_set or not prev_chars or (cur_char_set & prev_chars):
+                                prev_ref = prev_kf_p
+                                break
+                        if prev_ref is None and not char_keyframe_history:
+                            prev_ref = last_keyframe
+
                     t_img = time.perf_counter()
-                    kf = generate_scene_keyframe(
-                        gemini_key,
-                        openai_key,
-                        scene_refs,
-                        kf_prompt,
-                        kf_dest,
-                        outfits=outfits,
-                        prev_keyframe=prev_ref,
-                        video_format=video_format,
-                        image_backend=edit_backend,
-                        vast_api_url=vast_api_url,
-                        vast_api_key=args.api_key,
-                        seed=random.randint(1, 999999),
-                        setting=str(storyboard.get("setting") or "").strip(),
-                        ref_labels=scene_labels,
-                        style=str(sc.get("style") or args.style),
-                        env_image=env_plate_path if (num == 1 or carry_outfit) else None,
-                    )
+                    kf = None
+                    qa_note = ""
+                    max_qa_attempts = 3 if (args.qa_images and gemini_key) else 1
+                    for qa_try in range(1, max_qa_attempts + 1):
+                        cur_prompt = f"{kf_prompt} {qa_note}".strip() if qa_note else kf_prompt
+                        # Smart Auto-Escalation: if a local GPU model (flux/qwen/zimage) fails Continuity/Anatomy QA twice
+                        # on a tricky shot, escalate just this 1 frame to Gemini (passing the full 360° env collage) for rock-solid lock!
+                        escalate_to_gemini = (
+                            qa_try == max_qa_attempts
+                            and qa_try > 1
+                            and edit_backend in ("flux", "qwen", "zimage")
+                            and bool(gemini_key)
+                        )
+                        cur_edit_backend = "gemini" if escalate_to_gemini else edit_backend
+                        if escalate_to_gemini:
+                            print(
+                                f"  [QA ESCALATE] {kf_dest.name} drifted on '{edit_backend}' after {qa_try - 1} tries "
+                                "— auto-escalating this single frame to Gemini for strict face & background lock...",
+                                flush=True,
+                            )
+
+                        # Resolve this scene's exact environment (multi-location aware!) + exact 360-degree camera angle quadrant
+                        sc_env_id = str(sc.get("environment_id") or "").strip().lower()
+                        sc_angle = str(sc.get("camera_angle") or "front").strip().lower().split()[0]
+                        scene_env_sheet: Path | None = None
+                        scene_env_desc = ""
+                        if sc_env_id and sc_env_id in env_plates_by_id:
+                            scene_env_sheet, scene_env_desc = env_plates_by_id[sc_env_id]
+                        elif (num == 1 or carry_outfit) and env_plate_path:
+                            scene_env_sheet = env_plate_path
+                            scene_env_desc = str(storyboard.get("setting") or "").strip()
+
+                        # FLUX / Qwen Edit: split the 2x2 360-degree collage in local Python and pass ONLY the exact matching
+                        # single-angle quadrant (front/reverse/left/right) so local models never copy a 2x2 grid.
+                        # Gemini (Prod Mode or Escalated): pass the full 2x2 360-degree collage directly!
+                        scene_env_view: Path | None = None
+                        if scene_env_sheet and scene_env_sheet.exists():
+                            if cur_edit_backend in ("flux", "qwen"):
+                                scene_env_view = _crop_env_angle_quadrant(scene_env_sheet, sc_angle, story_dir / ".env_views")
+                            else:
+                                scene_env_view = scene_env_sheet
+                        # Filter `outfits` to ONLY characters actually on-screen in `scene_labels` so off-screen
+                        # characters' outfit descriptions NEVER trick FLUX/Gemini into hallucinating an extra
+                        # unreferenced person into a solo close-up (which caused fake faces & standing/sitting jumps!).
+                        filtered_outfits = outfits
+                        if outfits and isinstance(raw_chars, list) and len(raw_chars) > 1 and scene_labels:
+                            on_screen_names = {
+                                lbl.split("(")[0].strip().lower() for lbl in scene_labels if lbl.strip()
+                            }
+                            off_screen_names = [
+                                str(ch.get("name") or "").strip().lower()
+                                for ch in raw_chars
+                                if str(ch.get("name") or "").strip().lower() not in on_screen_names
+                            ]
+                            if off_screen_names:
+                                kept_sents = [
+                                    s.strip()
+                                    for s in re.split(r"(?<=[.!?])\s+", outfits)
+                                    if s.strip() and not any(re.search(rf"\b{re.escape(off_n)}\b", s.lower()) for off_n in off_screen_names)
+                                ]
+                                filtered_outfits = " ".join(kept_sents).strip()
+                            if len(scene_refs) == 1:
+                                solo_name = scene_labels[0].split("(")[0].strip()
+                                cur_prompt = f"SOLO SINGLE-PERSON SHOT featuring ONLY {solo_name} in frame. {cur_prompt}"
+
+                        kf = generate_scene_keyframe(
+                            gemini_key,
+                            openai_key,
+                            scene_refs,
+                            cur_prompt,
+                            kf_dest,
+                            outfits=filtered_outfits,
+                            prev_keyframe=prev_ref,
+                            video_format=video_format,
+                            image_backend=cur_edit_backend,
+                            vast_api_url=vast_api_url,
+                            vast_api_key=args.api_key,
+                            seed=random.randint(1, 999999),
+                            setting=scene_env_desc,
+                            ref_labels=scene_labels,
+                            style=str(sc.get("style") or args.style),
+                            env_image=scene_env_view,
+                        )
+                        if not (kf and kf.exists()):
+                            break
+                        if args.qa_images and gemini_key and qa_try < max_qa_attempts:
+                            qa_ok, qa_issues = validate_image_anatomy_gemini(
+                                gemini_key,
+                                kf,
+                                char_refs=scene_refs,
+                                env_ref=scene_env_view,
+                                scene_summary=f"{sc.get('title', '')}: {kf_prompt}",
+                            )
+                            if qa_ok:
+                                print(f"  [QA PASS] {kf.name} anatomy & continuity verified clean.", flush=True)
+                                break
+                            issue_str = "; ".join(qa_issues) or "anatomy/continuity defect"
+                            print(
+                                f"  [QA REJECT] {kf.name} failed QA ({issue_str}) "
+                                f"— auto-regenerating ({qa_try + 1}/{max_qa_attempts})...",
+                                flush=True,
+                            )
+                            qa_note = (
+                                f"CRITICAL QA FIX (fix these exact issues: {issue_str}): strictly match the reference character faces, "
+                                "keep ONE unified single-frame photograph matching the target environment (NO 2x2 grid, NO wrong location), "
+                                "and enforce strictly accurate human anatomy with EXACTLY two arms and two hands per person."
+                            )
+                        else:
+                            break
                     img_sec = round(time.perf_counter() - t_img, 2)
                     if kf and kf.exists():
+                        try:
+                            _at_p = story_dir / "artifact_timings.json"
+                            _at_d = json.loads(_at_p.read_text(encoding="utf-8")) if _at_p.exists() else {}
+                            _at_d[kf.name] = round(float(img_sec), 1)
+                            _at_p.write_text(json.dumps(_at_d, indent=2) + "\n", encoding="utf-8")
+                        except Exception:
+                            pass
                         if num == 1 or not carry_outfit:
                             upfront_color_anchor = kf
                         elif upfront_color_anchor:
@@ -3039,6 +4505,7 @@ def main() -> int:
                         image_timings.append({"kind": "keyframe", "file": kf.name, "elapsed_sec": img_sec})
                         scene_keyframes[num] = kf
                         last_keyframe = kf
+                        char_keyframe_history.append(({lbl.lower() for lbl in scene_labels}, kf))
                     else:
                         scene_keyframes[num] = ref_images[0]
 
@@ -3163,128 +4630,20 @@ def main() -> int:
     if not actor_sheets and ref_images:
         actor_sheets = list(ref_images)
 
-    # Pre-generate ALL Studio Edge-TTS narrations upfront in one CPU batch BEFORE GPU video rendering starts
-    # so the entire TTS Narration stage completes 100% green and locks exact scene durations before spending GPU time.
-    use_edge_tts_global = (
-        args.video_type.lower().strip() == "documentary"
-        and args.tts_narrator == "edge"
-        and not args.audio
-    )
-    prefetched_tts: dict[int, tuple[Path, float, str]] = {}
-    if use_edge_tts_global:
-        import tts_narrator as tts_mod  # noqa: E402
-
-        print(f"\n=== Preparing Studio Edge-TTS Voiceovers for {len(scenes)} scenes ({args.language}) ===", flush=True)
-        dur_updated = False
-        for sc_tts in scenes:
-            t_num = int(sc_tts["scene_number"])
-            t_text, _ = tts_mod.extract_and_strip_narration(sc_tts)
-            if not t_text:
-                continue
-            t_path = story_dir / f"scene_{t_num:02d}_narration.mp3"
-            existed = t_path.exists() and t_path.stat().st_size > 0
-            mp3_p, narr_dur, voice_used = tts_mod.generate_narration_mp3(
-                t_text,
-                t_path,
-                language=args.language,
-                narrator=args.narrator,
-                custom_voice=args.tts_voice,
-                rate=args.tts_rate,
+    # (Upfront TTS narrations & character dialogues already completed in parallel before acquiring the GPU lock.)
+    # In Split-GPU mode: release the Image GPU lock now so another production can immediately build images on the 3090,
+    # and acquire the dedicated Video GPU lock on the RTX 5090!
+    if is_split_gpu:
+        _release_gpu_production_lock(_gpu_lock_path)
+        _gpu_lock_path = None
+        if missing_videos:
+            _gpu_lock_path = _acquire_gpu_production_lock(
+                _lock_root,
+                story_dir,
+                str(storyboard.get("title") or story_dir.name),
+                lock_name=".lumina_video_gpu.lock",
+                stage_label="Video Render (RTX 5090)",
             )
-            if mp3_p:
-                prefetched_tts[t_num] = (mp3_p, narr_dur, voice_used)
-                tag_s = "Reusing" if existed else "Generated"
-                print(f"  -> {tag_s} Scene {t_num} Edge-TTS ({voice_used}, {narr_dur:.1f}s): {mp3_p.name}", flush=True)
-                # Lock scene motion duration directly to actual voiceover pacing (+1s breathing room, clamped 4..12s)
-                if args.duration is None and narr_dur > 0:
-                    locked_dur = max(4, min(12, int(narr_dur + 1.0)))
-                    if int(sc_tts.get("duration", 6)) != locked_dur:
-                        print(f"     Pacing lock: Scene {t_num} motion duration {sc_tts.get('duration', 6)}s -> {locked_dur}s (to match {narr_dur:.1f}s narration)", flush=True)
-                        sc_tts["duration"] = locked_dur
-                        dur_updated = True
-        if dur_updated and (story_dir / "storyboard.json").exists():
-            try:
-                (story_dir / "storyboard.json").write_text(json.dumps(storyboard, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-            except Exception:
-                pass
-
-    # Studio Character Voice Lock (--tts-dialogue): assign permanent per-character voices (persisted in
-    # storyboard.json + series_bible.json) and synthesize scene_XX_dialogue.mp3 upfront before GPU render
-    # so the SAME character ALWAYS has the EXACT same voice across every scene & web-series episode!
-    vtype_low = args.video_type.lower().strip()
-    is_dialogue_type = vtype_low not in {"documentary", "music_video", "dance", "concert", "jam_session", "devotional", "psytrance"}
-    if args.tts_dialogue is None:
-        use_tts_dialogue_global = bool(is_dialogue_type and (args.webseries or vtype_low == "shortfilm") and not args.audio)
-    else:
-        use_tts_dialogue_global = bool(args.tts_dialogue and is_dialogue_type and not args.audio)
-
-    prefetched_dialogue: dict[int, tuple[Path, float]] = {}
-    if use_tts_dialogue_global:
-        import tts_narrator as tts_mod  # noqa: E402
-
-        existing_voices: dict[str, dict[str, str]] = {}
-        series_bible_path: Path | None = None
-        if args.webseries:
-            series_slug = re.sub(r"[^a-zA-Z0-9]+", "_", args.webseries.strip().lower()).strip("_")
-            cand_bible = story_dir.parent / "series_bible.json"
-            if not cand_bible.exists():
-                cand_bible = Path(args.dest).expanduser() / "webseries" / series_slug / "series_bible.json"
-            if cand_bible.exists():
-                series_bible_path = cand_bible
-                try:
-                    sb_data = json.loads(cand_bible.read_text(encoding="utf-8"))
-                    if isinstance(sb_data.get("character_voices"), dict):
-                        existing_voices.update(sb_data["character_voices"])
-                except Exception:
-                    pass
-        if isinstance(storyboard.get("character_voices"), dict):
-            existing_voices.update(storyboard["character_voices"])
-
-        chars_list = storyboard.get("characters") if isinstance(storyboard.get("characters"), list) else []
-        locked_voices = tts_mod.assign_character_voices(chars_list, language=args.language, existing_map=existing_voices)
-        storyboard["character_voices"] = locked_voices
-        if series_bible_path and series_bible_path.exists():
-            try:
-                sb_data = json.loads(series_bible_path.read_text(encoding="utf-8"))
-                sb_data["character_voices"] = locked_voices
-                series_bible_path.write_text(json.dumps(sb_data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-            except Exception:
-                pass
-
-        print(f"\n=== Studio Character Voice Lock ({args.language}) ===", flush=True)
-        for cname, vcfg in locked_voices.items():
-            print(f"  -> {cname}: {vcfg['voice']} (pitch={vcfg.get('pitch', '+0Hz')}, {vcfg.get('gender')})", flush=True)
-
-        dlg_dur_updated = False
-        for sc_dlg in scenes:
-            d_num = int(sc_dlg["scene_number"])
-            turns = tts_mod.extract_dialogue_turns(sc_dlg, chars_list)
-            if not turns:
-                continue
-            d_path = story_dir / f"scene_{d_num:02d}_dialogue.mp3"
-            existed = d_path.exists() and d_path.stat().st_size > 0
-            mp3_d, d_dur = tts_mod.synthesize_scene_dialogue_mp3(
-                turns,
-                locked_voices,
-                d_path,
-                language=args.language,
-                rate=args.tts_rate,
-            )
-            if mp3_d:
-                prefetched_dialogue[d_num] = (mp3_d, d_dur)
-                tag_d = "Reusing" if existed else "Generated"
-                print(f"  -> {tag_d} Scene {d_num} dialogue ({len(turns)} turns, {d_dur:.1f}s): {mp3_d.name}", flush=True)
-                if args.duration is None and d_dur > 0:
-                    locked_dur = max(4, min(12, int(d_dur + 1.0)))
-                    if int(sc_dlg.get("duration", 6)) != locked_dur:
-                        print(f"     Pacing lock: Scene {d_num} motion duration {sc_dlg.get('duration', 6)}s -> {locked_dur}s (to match {d_dur:.1f}s dialogue)", flush=True)
-                        sc_dlg["duration"] = locked_dur
-                        dlg_dur_updated = True
-        if (dlg_dur_updated or locked_voices) and (story_dir / "storyboard.json").exists():
-            try:
-                (story_dir / "storyboard.json").write_text(json.dumps(storyboard, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-            except Exception:
-                pass
 
     for sc in scenes:
         num = int(sc["scene_number"])
@@ -3318,7 +4677,7 @@ def main() -> int:
                     if min_narr_dur > raw_dur:
                         print(f"  Narration pacing: bumping Scene {num} duration {raw_dur}s -> {min(12, min_narr_dur)}s to fit studio voiceover.")
                         raw_dur = min(12, min_narr_dur)
-        elif args.video_type.lower().strip() == "documentary" and args.tts_narrator == "ltx" and args.narrator in ("male", "female") and not args.audio:
+        elif args.video_type.lower().strip() in ("documentary", "tour") and args.tts_narrator == "ltx" and args.narrator in ("male", "female") and not args.audio:
             narr_lang = args.language.strip() or "English"
             if f"{args.narrator} documentary" not in prompt.lower() and f"{args.narrator} voiceover" not in prompt.lower():
                 prompt = prompt.rstrip() + f" Consistent {narr_lang} {args.narrator} documentary voiceover narrator."
@@ -3352,7 +4711,15 @@ def main() -> int:
         if scene_img and (num == 1 or not bool(sc.get("same_outfit_as_previous", True))):
             scene_color_anchor = scene_img
         exact_continue = bool(sc.get("continue_from_previous_frame", False))
-        chain_continue = bool(args.chain_frames and bool(sc.get("same_outfit_as_previous", True)))
+        _r_prev_env = str(scenes[num - 2].get("environment_id") or "env_01").strip().lower() if num > 1 else ""
+        _r_cur_env = str(sc.get("environment_id") or "env_01").strip().lower()
+        chain_continue = bool(
+            args.chain_frames
+            and num > 1
+            and bool(sc.get("same_outfit_as_previous", True))
+            and (_r_cur_env == _r_prev_env)
+            and exact_continue
+        )
         if not use_end_frames and num > 1 and (exact_continue or chain_continue) and last_rendered_mp4 is not None and (scene_img is None or exact_continue):
             raw_lf = story_dir / f"scene_{num - 1:02d}_end_raw.png"
             print(f"\nPreparing Scene {num}/{len(scenes)} ({title}): extracting ending frame from {last_rendered_mp4.name} -> {raw_lf.name}")
@@ -3364,6 +4731,34 @@ def main() -> int:
                 print(f"  Warning: last-frame extraction failed; falling back to {scene_color_anchor.name} (never rendering text-only!).")
                 scene_img = scene_color_anchor
             if extracted:
+                if args.qa_images and gemini_key and actor_sheets and not args.no_auto_image:
+                    ext_ok, ext_issues = validate_image_anatomy_gemini(gemini_key, extracted)
+                    if not ext_ok:
+                        print(
+                            f"  [QA REJECT] {extracted.name} has anatomy defect ({'; '.join(ext_issues) or 'duplicate limb'}) "
+                            f"— rebuilding clean Scene {num} keyframe instead of propagating defect into motion!",
+                            flush=True,
+                        )
+                        rebuilt_dest = story_dir / f"scene_{num:02d}_keyframe.png"
+                        rebuilt_kf = generate_scene_keyframe(
+                            gemini_key,
+                            openai_key,
+                            actor_sheets,
+                            f"{str(sc.get('keyframe_prompt') or sc['prompt']).strip()} CRITICAL ANATOMY FIX: strictly exactly two arms and two hands per person, ZERO extra hands or duplicate limbs.",
+                            rebuilt_dest,
+                            outfits=str(sc.get("outfits") or "").strip(),
+                            prev_keyframe=scene_color_anchor,
+                            video_format=video_format,
+                            image_backend=args.edit_backend_image,
+                            vast_api_url=vast_api_url,
+                            vast_api_key=args.api_key,
+                            seed=random.randint(1, 999999),
+                            setting=str(storyboard.get("setting") or "").strip(),
+                            style=str(sc.get("style") or args.style),
+                        )
+                        if rebuilt_kf and rebuilt_kf.exists():
+                            extracted = rebuilt_kf
+                            print(f"  -> Rebuilt clean anatomy-verified keyframe: {rebuilt_kf.name}", flush=True)
                 scene_img = extracted
                 chained_kf = story_dir / (
                     f"scene_{num:02d}_lastframe_restored.png" if exact_continue else f"scene_{num:02d}_keyframe.png"
@@ -3480,6 +4875,82 @@ def main() -> int:
         scene_audio_start = audio_offset
         audio_offset += dur
 
+        # Option 1: Multi-Shot Chapter / Stop Rendering (2-3 varied 5-6s cuts stitched under 1 continuous narration!)
+        chapter_shots = active_shots_by_scene.get(num) if (use_edge_tts and not args.audio) else None
+        if chapter_shots and len(chapter_shots) >= 2:
+            narr_len = prefetched_tts[num][1] if num in prefetched_tts else float(dur)
+            per_shot_dur = max(4, min(8, int(round((narr_len + 0.7) / len(chapter_shots)))))
+            shot_mp4s: list[Path] = []
+            t_chap = time.perf_counter()
+            print(f"\n==================================================================")
+            print(f"Rendering Multi-Shot Scene {num}/{len(scenes)}: {title} ({len(chapter_shots)} cuts x {per_shot_dur}s for {narr_len:.1f}s narration)")
+            print(f"==================================================================", flush=True)
+            for sh_i, sh_obj in enumerate(chapter_shots, start=1):
+                sh_mp4 = story_dir / f"scene_{num:02d}_shot_{sh_i:02d}.mp4"
+                if sh_mp4.exists() and sh_mp4.stat().st_size > 0:
+                    print(f"  Skipping existing Shot {sh_i}/{len(chapter_shots)}: {sh_mp4.name}", flush=True)
+                    shot_mp4s.append(sh_mp4)
+                    continue
+                sh_img = scene_img if sh_i == 1 else (story_dir / f"scene_{num:02d}_shot_{sh_i:02d}_keyframe.png")
+                if sh_img and not sh_img.exists():
+                    sh_img = scene_img
+                sh_prompt = str(sh_obj.get("prompt") or prompt).strip()
+                sh_foley = str(sh_obj.get("foley_sfx") or foley_sfx).strip()
+                if sh_foley and sh_foley.lower()[:25] not in sh_prompt.lower():
+                    sh_prompt = sh_prompt.rstrip() + f" Crisp realistic synchronized foley sound effects: {sh_foley}."
+                sh_before = set(story_dir.glob("*.mp4"))
+                t_sh0 = time.perf_counter()
+                sh_cmd = [
+                    sys.executable, str(client_script),
+                    "--env", args.env, "--config", args.config, "--model", args.model,
+                    "--style", "none" if sh_img is not None else style,
+                    "--format", video_format, "--resolution", video_resolution,
+                    "--duration", str(per_shot_dur), "--prompt", sh_prompt, "--dest", str(story_dir),
+                ]
+                if args.url:
+                    sh_cmd.extend(["--url", args.url])
+                if args.api_key:
+                    sh_cmd.extend(["--api-key", args.api_key])
+                if sh_img is not None:
+                    sh_cmd.extend(["--image", str(sh_img), "--image-strength", str(args.image_strength)])
+                subprocess.run(sh_cmd, check=True)
+                sh_elapsed = round(time.perf_counter() - t_sh0, 2)
+                sh_after = sorted(set(story_dir.glob("*.mp4")) - sh_before, key=lambda p: p.stat().st_mtime)
+                if sh_after:
+                    sh_after[-1].rename(sh_mp4)
+                    shot_mp4s.append(sh_mp4)
+                    print(f"  -> Shot {sh_i}/{len(chapter_shots)} done in {sh_elapsed:.1f}s ({sh_mp4.name}, {per_shot_dur}s)", flush=True)
+                    try:
+                        _at_p = story_dir / "artifact_timings.json"
+                        _at_d = json.loads(_at_p.read_text(encoding="utf-8")) if _at_p.exists() else {}
+                        _at_d[sh_mp4.name] = round(float(sh_elapsed), 1)
+                        _at_p.write_text(json.dumps(_at_d, indent=2) + "\n", encoding="utf-8")
+                    except Exception:
+                        pass
+            ordered_name = story_dir / f"scene_{num:02d}_{re.sub(r'[^a-zA-Z0-9]+', '_', title.lower()).strip('_')}.mp4"
+            if len(shot_mp4s) >= 2 and stitch_videos(shot_mp4s, ordered_name, ssh_alias=f"vast-video-{args.env}"):
+                pass
+            elif shot_mp4s:
+                shutil.copy2(shot_mp4s[0], ordered_name)
+            elapsed = round(time.perf_counter() - t_chap, 2)
+            if ordered_name.exists() and ordered_name.stat().st_size > 0:
+                if scene_narration_mp3 is not None and scene_narration_mp3.exists() and not is_multilang_doc:
+                    import tts_narrator as tts_mod  # noqa: E402
+
+                    if tts_mod.mix_narration_onto_video(ordered_name, scene_narration_mp3, foley_volume=0.45):
+                        print(f"  -> Mixed continuous narration across {len(shot_mp4s)} cuts -> {ordered_name.name}", flush=True)
+                scene_mp4s.append(ordered_name)
+                last_rendered_mp4 = ordered_name
+                timings.append({"scene": num, "title": title, "file": ordered_name.name, "duration_sec": per_shot_dur * len(shot_mp4s), "total_sec": elapsed})
+                try:
+                    _at_p = story_dir / "artifact_timings.json"
+                    _at_d = json.loads(_at_p.read_text(encoding="utf-8")) if _at_p.exists() else {}
+                    _at_d[ordered_name.name] = round(float(elapsed), 1)
+                    _at_p.write_text(json.dumps(_at_d, indent=2) + "\n", encoding="utf-8")
+                except Exception:
+                    pass
+                continue
+
         print(f"\n==================================================================")
         print(f"Rendering Scene {num}/{len(scenes)}: {title} ({dur}s, {video_format} {video_resolution}, style={style})")
         if scene_img:
@@ -3561,21 +5032,44 @@ def main() -> int:
 
         timings.append({"scene": num, "title": title, "file": file_name, "duration_sec": dur, "total_sec": elapsed})
         print(f"  -> MP4 done in {elapsed:.1f}s ({file_name}, {dur}s clip)")
+        try:
+            _at_p = story_dir / "artifact_timings.json"
+            _at_d = json.loads(_at_p.read_text(encoding="utf-8")) if _at_p.exists() else {}
+            _at_d[file_name] = round(float(elapsed), 1)
+            _at_p.write_text(json.dumps(_at_d, indent=2) + "\n", encoding="utf-8")
+        except Exception:
+            pass
 
-    # Animated 1080p GPS Maps for documentaries:
-    #   - `--map-overlay pip` (default): Picture-in-Picture animated mini-map (top-right) + localized lower-third
-    #     GPS/distance(km+mi)/transport card (bottom-left) overlaid directly on live footage (zero silent cutaways!)
-    #   - `--map-overlay slide`: full-screen animated map clips interleaved between scenes
+    # All GPU image + video rendering is finished -> release the GPU lock immediately so any queued
+    # production can start its Visual Assets while we finish local CPU Assembly & Mix!
+    _release_gpu_production_lock(_gpu_lock_path)
+    _gpu_lock_path = None
+
+    # Animated 1080p GPS Maps for documentaries & tours (Option C Smart Hybrid):
+    #   - `--map-overlay auto`: larger 5.5s PiP for short tours (<=120s), animated point-to-point slides for
+    #     longer tours (>120s) and multi-day itineraries, plus a Complete End-of-Tour Overview Map at the finale!
+    #   - `--map-overlay pip`: larger 5.5s Picture-in-Picture mini-map + lower-third + end-of-tour overview map
+    #   - `--map-overlay slide`: full-screen animated map slides between scenes + end-of-tour overview map
     stitch_list = list(scene_mp4s)
-    eff_doc_mode, _, default_wants_map = prompt_loader.load_doc_mode_directive(args.doc_mode, args.theme)
+    vtype_low = args.video_type.lower().strip()
+    eff_doc_mode, _, _ = prompt_loader.load_doc_mode_directive(args.doc_mode, args.theme)
+    # GPS route maps & End-of-Tour overview maps are enabled by default ONLY for Tours & Travel (not Documentaries)
+    default_wants_map = vtype_low == "tour"
     use_map_transitions = (
         args.map_transitions
         if args.map_transitions is not None
-        else (args.video_type.lower().strip() == "documentary" and default_wants_map)
+        else default_wants_map
     )
+    est_total_dur = int(args.total_duration or sum(int(s.get("duration") or 6) for s in scenes))
+    eff_map_overlay = args.map_overlay
+    if eff_map_overlay == "auto":
+        if vtype_low == "tour" and (est_total_dur > 120 or eff_doc_mode == "itinerary" or bool(args.days)):
+            eff_map_overlay = "slide"
+        else:
+            eff_map_overlay = "pip"
     gps_stops: list[dict] = []
     stop_to_scene_idx: list[int] = []
-    if use_map_transitions and args.map_overlay != "none" and len(scene_mp4s) == len(scenes):
+    if use_map_transitions and eff_map_overlay != "none" and len(scene_mp4s) == len(scenes):
         for idx_sc, sc_item in enumerate(scenes):
             loc = sc_item.get("location")
             if isinstance(loc, dict) and loc.get("lat") is not None and loc.get("lon") is not None:
@@ -3585,6 +5079,7 @@ def main() -> int:
                             "name": str(loc.get("name") or sc_item.get("title") or f"Stop {len(gps_stops) + 1}"),
                             "subtitle": str(loc.get("subtitle") or ""),
                             "transport": str(loc.get("transport") or ""),
+                            "day": int(loc.get("day") or 1),
                             "lat": float(loc["lat"]),
                             "lon": float(loc["lon"]),
                         }
@@ -3592,7 +5087,7 @@ def main() -> int:
                     stop_to_scene_idx.append(idx_sc)
                 except (TypeError, ValueError):
                     pass
-        if len(gps_stops) >= 2 and args.map_overlay == "slide":
+        if len(gps_stops) >= 2 and eff_map_overlay == "slide":
             import render_map_transition as rmt  # noqa: E402
 
             print(f"\n=== Preparing {len(gps_stops)} full-screen animated GPS map slides ({args.map_style} theme) ===", flush=True)
@@ -3614,7 +5109,7 @@ def main() -> int:
                             map_mp4,
                             video_format=video_format,
                             resolution=video_resolution,
-                            duration_sec=2.6,
+                            duration_sec=3.0,
                             map_style=args.map_style,
                             tour_title=str(storyboard.get("title") or ""),
                         )
@@ -3624,10 +5119,10 @@ def main() -> int:
                             interleaved.append(map_mp4)
                 interleaved.append(mp4_p)
             stitch_list = interleaved
-        elif len(gps_stops) >= 2 and args.map_overlay == "pip" and not is_multilang_doc:
+        elif len(gps_stops) >= 2 and eff_map_overlay == "pip" and not is_multilang_doc:
             import render_map_transition as rmt  # noqa: E402
 
-            print(f"\n=== Applying PiP animated mini-map + GPS/distance/transport overlays ({args.map_style} theme) ===", flush=True)
+            print(f"\n=== Applying 5.5s Large PiP animated mini-map + GPS/distance/transport overlays ({args.map_style} theme) ===", flush=True)
             stop_map_by_scene = {sc_idx: s_idx for s_idx, sc_idx in enumerate(stop_to_scene_idx)}
             overlaid_list: list[Path] = []
             new_maps_rendered = 0
@@ -3649,6 +5144,32 @@ def main() -> int:
                 else:
                     overlaid_list.append(mp4_p)
             stitch_list = overlaid_list
+
+        # End-of-Tour Complete Overview Map (all points, Day-colored routes, km/mi distances, transport icons & recommendation)
+        if len(gps_stops) >= 2:
+            import render_map_transition as rmt  # noqa: E402
+
+            summary_map_mp4 = story_dir / "map_tour_summary.mp4"
+            if summary_map_mp4.exists() and summary_map_mp4.stat().st_size > 0:
+                print(f"  -> Skipping existing Complete Tour Map: {summary_map_mp4.name}", flush=True)
+                stitch_list.append(summary_map_mp4)
+            else:
+                t_sm = time.perf_counter()
+                ok_sum = rmt.render_full_tour_summary_map(
+                    gps_stops,
+                    summary_map_mp4,
+                    video_format=video_format,
+                    resolution=video_resolution,
+                    duration_sec=5.0,
+                    map_style=args.map_style,
+                    tour_title=str(storyboard.get("title") or ""),
+                    recommendation=str(storyboard.get("travel_recommendation") or ""),
+                    hotel_stop=None,
+                )
+                if ok_sum:
+                    new_maps_rendered = locals().get("new_maps_rendered", 0) + 1
+                    print(f"  -> Complete Tour Overview Map {summary_map_mp4.name} rendered in {time.perf_counter() - t_sm:.1f}s", flush=True)
+                    stitch_list.append(summary_map_mp4)
 
     any_new_renders = any(float(t.get("total_sec") or 0.0) > 0.0 for t in timings) or (locals().get("new_maps_rendered", 0) > 0)
     total_elapsed = round(time.perf_counter() - overall_start, 2)
@@ -3680,7 +5201,7 @@ def main() -> int:
                         flush=True,
                     )
             thumb_cover = story_dir / "thumbnail.png"
-            if args.prepend_thumbnail and thumb_cover.exists() and thumb_cover.stat().st_size > 0:
+            if args.prepend_thumbnail and video_format == "short" and thumb_cover.exists() and thumb_cover.stat().st_size > 0:
                 print(f"Prepending {thumb_cover.name} cover frame at 0:00 (encoding 1080p)...", flush=True)
                 t_th = time.perf_counter()
                 if prepend_thumbnail_frame(final_mp4, thumb_cover, duration_sec=0.12):
@@ -3812,10 +5333,32 @@ def main() -> int:
                     language=lang_name,
                     narrator=args.narrator,
                     rate=args.tts_rate,
+                    engine=args.tts_narrator if args.tts_narrator in ("gemini", "azure", "edge", "elevenlabs") else "gemini",
                 )
-                if mp3_p and tts_mod.mix_narration_onto_video(raw_mp4, mp3_p, output_path=narr_scene_mp4, foley_volume=0.45):
+                # If this documentary was originally rendered single-language, `raw_mp4` already has the primary
+                # language narration baked in — use foley_volume=0.0 so the old narration is cleanly REPLACED
+                # (zero double-voice bleed!), while continuous Suno BGM still mixes cleanly underneath!
+                already_baked_single = (story_dir / f"scene_{idx_s + 1:02d}_narration.mp3").exists()
+                dub_foley_vol = 0.0 if (already_baked_single and lang_idx > 0) else 0.45
+                sc_cur = scenes[idx_s] if idx_s < len(scenes) else {}
+                sc_shots = sc_cur.get("shots") if isinstance(sc_cur.get("shots"), list) else []
+                broll_hint = str(
+                    (sc_shots[-1].get("keyframe_prompt") if sc_shots and isinstance(sc_shots[-1], dict) else "")
+                    or sc_cur.get("keyframe_prompt")
+                    or sc_cur.get("title")
+                    or ""
+                ).strip()
+                if mp3_p and tts_mod.mix_narration_onto_video(
+                    raw_mp4,
+                    mp3_p,
+                    output_path=narr_scene_mp4,
+                    foley_volume=dub_foley_vol,
+                    broll_prompt=broll_hint,
+                    gemini_key=gemini_key_ml or "",
+                    broll_cache_png=story_dir / f"scene_{idx_s + 1:02d}_broll.png",
+                ):
                     # In PiP mode, apply PiP mini-map + localized attraction lower-third GPS/distance/transport card!
-                    if len(gps_stops) >= 2 and args.map_overlay == "pip" and idx_s in {sc_i: s_i for s_i, sc_i in enumerate(stop_to_scene_idx)}:
+                    if len(gps_stops) >= 2 and eff_map_overlay == "pip" and idx_s in {sc_i: s_i for s_i, sc_i in enumerate(stop_to_scene_idx)}:
                         import render_map_transition as rmt  # noqa: E402
 
                         stop_idx_ml = {sc_i: s_i for s_i, sc_i in enumerate(stop_to_scene_idx)}[idx_s]
@@ -3845,7 +5388,7 @@ def main() -> int:
                 lang_ok = True
             else:
                 lang_ok = stitch_videos(lang_stitch_list, lang_final, ssh_alias=ssh_alias)
-                if lang_ok and args.prepend_thumbnail and thumb_ml.exists() and thumb_ml.stat().st_size > 0:
+                if lang_ok and args.prepend_thumbnail and video_format == "short" and thumb_ml.exists() and thumb_ml.stat().st_size > 0:
                     prepend_thumbnail_frame(lang_final, thumb_ml, duration_sec=0.12)
                 if lang_ok:
                     print(f"  -> Built {lang_final.name} ({lang_name})", flush=True)

@@ -69,21 +69,34 @@ def parse_args() -> argparse.Namespace:
 
 def print_offers(offers: list[dict]) -> None:
     print(f"\nFound {len(offers)} matching offer(s) (sorted by lowest $/hr):")
-    header = f"{'Offer ID':>10}  {'GPU':<18}  {'#':>2}  {'VRAM(GB)':>8}  {'$/hr':>7}  {'Rel%':>6}  {'Down(Mb)':>8}  {'Up(Mb)':>7}  {'Location'}"
+    header = (
+        f"{'Row':>3}  {'Offer ID':>10}  {'GPU':<14}  {'VRAM':>5}  {'$/hr':>7}  "
+        f"{'Rel%':>6}  {'Down(Mb)':>8}  {'~MB/s':>6}  {'~80GB':>6}  {'DL$/TB':>7}  {'80GB$':>6}  {'Location'}"
+    )
     print(header)
     print("-" * len(header))
-    for offer in offers[:10]:
+    for row_i, offer in enumerate(offers[:10], start=1):
         vram_gb = (offer.get("gpu_ram") or 0) / 1024.0
         rel_pct = (offer.get("reliability2") or 0) * 100.0
+        down_mbps = float(offer.get("inet_down") or 0.0)
+        # Convert Mbps -> MB/s (div by 8) with ~65% real-world CDN/R2 factor
+        est_mbs = (down_mbps / 8.0) * 0.65
+        est_min = (80000.0 / est_mbs / 60.0) if est_mbs > 1.0 else 99.0
+        est_dl_str = f"~{est_min:.0f}m" if est_min < 60 else f"~{est_min / 60.0:.1f}h"
+        dl_cost_tb = float(offer.get("inet_down_cost") or 0.0) * 1000.0
+        dl_cost_80gb = dl_cost_tb * 0.08
         print(
+            f"{row_i:>3}  "
             f"{offer.get('id', ''):>10}  "
-            f"{str(offer.get('gpu_name', 'unknown'))[:18]:<18}  "
-            f"{offer.get('num_gpus', 0):>2}  "
-            f"{vram_gb:>8.1f}  "
+            f"{str(offer.get('gpu_name', 'unknown'))[:14]:<14}  "
+            f"{vram_gb:>5.1f}  "
             f"{offer.get('dph_total', 0.0):>7.3f}  "
             f"{rel_pct:>5.1f}%  "
-            f"{offer.get('inet_down', 0.0):>8.0f}  "
-            f"{offer.get('inet_up', 0.0):>7.0f}  "
+            f"{down_mbps:>8.0f}  "
+            f"{est_mbs:>6.0f}  "
+            f"{est_dl_str:>6}  "
+            f"${dl_cost_tb:>6.2f}  "
+            f"${dl_cost_80gb:>5.2f}  "
             f"{offer.get('geolocation', 'N/A')}"
         )
 

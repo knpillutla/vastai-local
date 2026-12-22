@@ -47,6 +47,7 @@ def _worker_thread(job_id: str, args: list[str]) -> None:
             encoding="utf-8",
             errors="replace",
             bufsize=1,
+            start_new_session=True,
         )
         with _LOCK:
             _PROCS[job_id] = proc
@@ -124,9 +125,14 @@ def stop_job(job_id: str) -> dict[str, Any]:
         j["logs"].append("[story-worker] Stop requested by Lumina UI.")
     if proc and proc.poll() is None:
         try:
-            proc.terminate()
+            import signal
+
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
         except Exception:
-            pass
+            try:
+                proc.kill()
+            except Exception:
+                pass
     return {"ok": True}
 
 
@@ -134,6 +140,34 @@ def stop_job(job_id: str) -> dict[str, Any]:
 def list_jobs() -> dict[str, Any]:
     with _LOCK:
         return {"jobs": [dict(v) for v in _JOBS.values()]}
+
+
+@app.on_event("startup")
+def _auto_resume_pending_gpu_jobs() -> None:
+    """On worker container restart, automatically discover any in-flight `.pending_gpu_job.json`
+    in the shared workspace and launch idempotent `--resume` so polling & assembly continue hands-free!"""
+    base_dir = Path(os.environ.get("LUMINA_BASE_DIR", str(Path.home() / "Downloads" / "vast-stories"))).expanduser()
+    if not base_dir.exists():
+        return
+    for marker in base_dir.glob("**/.pending_gpu_job.json"):
+        prod_dir = marker.parent
+        if not (prod_dir / "storyboard.json").exists():
+            continue
+        job_id = f"autoresume_{int(time.time() * 1000)}_{prod_dir.name[:16]}"
+        with _LOCK:
+            if any(j.get("story_dir") == str(prod_dir) and j.get("status") == "running" for j in _JOBS.values()):
+                continue
+            _JOBS[job_id] = {
+                "job_id": job_id,
+                "status": "running",
+                "started_ts": time.time(),
+                "story_dir": str(prod_dir),
+                "logs": [f"[story-worker] Auto-resuming pending GPU job in {prod_dir.name} after container restart..."],
+                "returncode": None,
+                "error": None,
+                "pid": None,
+            }
+        threading.Thread(target=_worker_thread, args=(job_id, ["--resume", str(prod_dir)]), daemon=True).start()
 
 
 if __name__ == "__main__":

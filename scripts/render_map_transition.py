@@ -38,6 +38,139 @@ COLOR_UPCOMING = (148, 163, 184, 185)       # Muted slate (future stops)
 COLOR_WHITE = (255, 255, 255, 255)
 COLOR_DARK_BG = (15, 23, 42, 235)
 COLOR_ACCENT_GOLD = (250, 204, 21, 255)
+COLOR_HOTEL = (99, 102, 241, 255)           # Indigo-violet for Hotel base pin
+COLOR_HOTEL_GLOW = (99, 102, 241, 115)
+
+# Multi-day itinerary route color palette (Day 1, Day 2, Day 3, Day 4, Day 5, Day 6...)
+DAY_COLORS: list[tuple[tuple[int, int, int, int], tuple[int, int, int, int]]] = [
+    ((245, 158, 11, 255), (245, 158, 11, 110)),   # Day 1: Amber Gold
+    ((6, 182, 212, 255), (6, 182, 212, 110)),     # Day 2: Cyan
+    ((34, 197, 94, 255), (34, 197, 94, 110)),     # Day 3: Emerald
+    ((244, 63, 94, 255), (244, 63, 94, 110)),     # Day 4: Coral Rose
+    ((168, 85, 247, 255), (168, 85, 247, 110)),   # Day 5: Violet
+    ((59, 130, 246, 255), (59, 130, 246, 110)),   # Day 6: Royal Blue
+    ((236, 72, 153, 255), (236, 72, 153, 110)),   # Day 7: Pink
+]
+
+
+def _day_color(day: int) -> tuple[tuple[int, int, int, int], tuple[int, int, int, int]]:
+    idx = max(0, int(day or 1) - 1) % len(DAY_COLORS)
+    return DAY_COLORS[idx]
+
+
+def _detect_transport_modes(transport_text: str, km: float = 0.0) -> list[str]:
+    """Return normalized list of transport mode keys: flight, train, metro, ferry, bus, car, walk."""
+    txt = (transport_text or "").lower()
+    modes: list[str] = []
+    if any(k in txt for k in ("flight", "plane", "air", "fly")):
+        modes.append("flight")
+    if any(k in txt for k in ("train", "rail", "shinkansen", "express")):
+        modes.append("train")
+    if any(k in txt for k in ("metro", "subway", "underground", "tram")):
+        modes.append("metro")
+    if any(k in txt for k in ("ferry", "boat", "cruise", "ship", "water")):
+        modes.append("ferry")
+    if any(k in txt for k in ("bus", "coach", "shuttle")):
+        modes.append("bus")
+    if any(k in txt for k in ("cab", "taxi", "car", "drive", "auto", "uber", "tuk")):
+        modes.append("car")
+    if any(k in txt for k in ("walk", "foot", "stroll")):
+        modes.append("walk")
+    if not modes:
+        if km < 0.9:
+            modes = ["walk"]
+        elif km < 4.5:
+            modes = ["car", "walk"]
+        elif km < 25.0:
+            modes = ["metro", "car"]
+        elif km < 120.0:
+            modes = ["train", "bus"]
+        elif km < 450.0:
+            modes = ["train", "car"]
+        else:
+            modes = ["flight", "train"]
+    return modes[:2]
+
+
+def _draw_transport_icon(draw: ImageDraw.ImageDraw, mode: str, cx: float, cy: float, size: int = 12, color=COLOR_ACCENT_GOLD) -> None:
+    """Draw a clean, crisp geometric vector transport symbol (zero emoji/font dependency)."""
+    s = size / 2.0
+    if mode == "flight":
+        # Airplane silhouette
+        draw.line([(cx - s, cy + s * 0.2), (cx + s, cy - s * 0.2)], fill=color, width=3)
+        draw.polygon([(cx - s * 0.1, cy - s * 0.9), (cx + s * 0.35, cy), (cx - s * 0.2, cy + s * 0.85), (cx - s * 0.3, cy)], fill=color)
+    elif mode in ("train", "metro"):
+        # Train / Metro front car
+        draw.rounded_rectangle([cx - s * 0.7, cy - s * 0.85, cx + s * 0.7, cy + s * 0.65], radius=3, outline=color, width=2)
+        draw.rectangle([cx - s * 0.45, cy - s * 0.55, cx + s * 0.45, cy - s * 0.05], fill=color)
+        draw.ellipse([cx - s * 0.48, cy + s * 0.25, cx - s * 0.18, cy + s * 0.52], fill=color)
+        draw.ellipse([cx + s * 0.18, cy + s * 0.25, cx + s * 0.48, cy + s * 0.52], fill=color)
+        draw.line([(cx - s * 0.55, cy + s * 0.9), (cx + s * 0.55, cy + s * 0.9)], fill=color, width=2)
+    elif mode == "bus":
+        # Bus silhouette
+        draw.rounded_rectangle([cx - s * 0.85, cy - s * 0.65, cx + s * 0.85, cy + s * 0.55], radius=3, outline=color, width=2)
+        draw.rectangle([cx - s * 0.65, cy - s * 0.4, cx + s * 0.65, cy], fill=color)
+        draw.ellipse([cx - s * 0.6, cy + s * 0.45, cx - s * 0.25, cy + s * 0.85], fill=color)
+        draw.ellipse([cx + s * 0.25, cy + s * 0.45, cx + s * 0.6, cy + s * 0.85], fill=color)
+    elif mode == "ferry":
+        # Ferry / Boat hull + cabin
+        draw.polygon([(cx - s * 0.9, cy + s * 0.1), (cx + s * 0.9, cy + s * 0.1), (cx + s * 0.6, cy + s * 0.65), (cx - s * 0.6, cy + s * 0.65)], fill=color)
+        draw.rectangle([cx - s * 0.45, cy - s * 0.55, cx + s * 0.45, cy + s * 0.05], outline=color, width=2)
+        draw.line([(cx - s * 0.9, cy + s * 0.9), (cx + s * 0.9, cy + s * 0.9)], fill=(56, 189, 248, 255), width=2)
+    elif mode == "walk":
+        # Walking person icon
+        draw.ellipse([cx - s * 0.25, cy - s * 0.9, cx + s * 0.25, cy - s * 0.4], fill=color)
+        draw.line([(cx, cy - s * 0.38), (cx, cy + s * 0.25)], fill=color, width=2)
+        draw.line([(cx - s * 0.45, cy + s * 0.05), (cx + s * 0.45, cy - s * 0.15)], fill=color, width=2)
+        draw.line([(cx, cy + s * 0.25), (cx - s * 0.4, cy + s * 0.88)], fill=color, width=2)
+        draw.line([(cx, cy + s * 0.25), (cx + s * 0.42, cy + s * 0.88)], fill=color, width=2)
+    else:
+        # Car / Cab silhouette
+        draw.polygon([(cx - s * 0.65, cy - s * 0.1), (cx - s * 0.4, cy - s * 0.65), (cx + s * 0.4, cy - s * 0.65), (cx + s * 0.65, cy - s * 0.1)], outline=color, width=2)
+        draw.rounded_rectangle([cx - s * 0.9, cy - s * 0.1, cx + s * 0.9, cy + s * 0.48], radius=3, fill=color)
+        draw.ellipse([cx - s * 0.65, cy + s * 0.4, cx - s * 0.28, cy + s * 0.8], fill=COLOR_WHITE)
+        draw.ellipse([cx + s * 0.28, cy + s * 0.4, cx + s * 0.65, cy + s * 0.8], fill=COLOR_WHITE)
+
+
+def _draw_segment_callout(
+    draw: ImageDraw.ImageDraw,
+    p1: tuple[float, float],
+    p2: tuple[float, float],
+    km: float,
+    transport_text: str,
+    accent_color: tuple[int, int, int, int],
+    font_sm: ImageFont.FreeTypeFont | ImageFont.ImageFont,
+    *,
+    offset_sign: int = 1,
+) -> None:
+    """Draw a compact distance (km + mi) + vector transport symbol pill beside a route segment."""
+    if km <= 0.02:
+        return
+    dx, dy = p2[0] - p1[0], p2[1] - p1[1]
+    seg_len = math.hypot(dx, dy)
+    if seg_len < 36:
+        return
+    # Midpoint + slight perpendicular offset so the pill sits neatly next to the route line
+    mx, my = (p1[0] + p2[0]) / 2.0, (p1[1] + p2[1]) / 2.0
+    nx, ny = (-dy / seg_len) * 20.0 * offset_sign, (dx / seg_len) * 20.0 * offset_sign
+    cx, cy = mx + nx, my + ny
+
+    mi = km * 0.621371
+    modes = _detect_transport_modes(transport_text, km)
+    dist_txt = f"{km:.1f} km / {mi:.1f} mi"
+    tb = draw.textbbox((0, 0), dist_txt, font=font_sm)
+    tw, th = tb[2] - tb[0], tb[3] - tb[1]
+    icon_block_w = len(modes) * 20 + 6
+    pad_x, pad_y = 8, 5
+    bw = icon_block_w + tw + pad_x * 2
+    bh = max(24, th + pad_y * 2)
+    x0, y0 = cx - bw / 2.0, cy - bh / 2.0
+    draw.rounded_rectangle([x0, y0, x0 + bw, y0 + bh], radius=8, fill=(10, 16, 30, 228), outline=accent_color, width=2)
+    ix = x0 + pad_x + 8
+    for m in modes:
+        _draw_transport_icon(draw, m, ix, y0 + bh / 2.0, size=13, color=COLOR_ACCENT_GOLD)
+        ix += 20
+    draw.text((x0 + pad_x + icon_block_w - tb[0], y0 + (bh - th) / 2.0 - tb[1]), dist_txt, font=font_sm, fill=COLOR_WHITE)
 
 
 def _find_ffmpeg() -> str | None:
@@ -224,6 +357,7 @@ def _draw_pin(
     *,
     active_pulse: float = 0.0,
     show_label: bool = True,
+    badge_text: str | None = None,
 ) -> None:
     r = 22 if active_pulse > 0 else 17
     if active_pulse > 0:
@@ -236,7 +370,7 @@ def _draw_pin(
         )
     draw.ellipse([x - r - 3, y - r - 3, x + r + 3, y + r + 3], fill=COLOR_WHITE)
     draw.ellipse([x - r, y - r, x + r, y + r], fill=fill_color)
-    num_txt = str(number)
+    num_txt = badge_text if badge_text is not None else str(number)
     nb = draw.textbbox((0, 0), num_txt, font=font_num)
     nw, nh = nb[2] - nb[0], nb[3] - nb[1]
     draw.text((x - nw / 2 - nb[0], y - nh / 2 - nb[1]), num_txt, font=font_num, fill=COLOR_WHITE)
@@ -348,18 +482,35 @@ def render_map_transition(
             for i in range(max(0, target_index - 1)):
                 _draw_glowing_line(overlay, screen_pts[i], screen_pts[i + 1], COLOR_COVERED, COLOR_COVERED_GLOW, width_px=8)
 
-            # 2) Draw ACTIVE NEXT-PATH segment animating live in vibrant coral-orange
+            # 2) Draw ACTIVE NEXT-PATH segment animating live in vibrant coral-orange (or Day color for itineraries)
+            has_days = len({int(s.get("day") or 1) for s in stops if s.get("day")}) > 1
+            active_col, active_glow = _day_color(int(target_stop.get("day") or 1)) if has_days else (COLOR_NEXT, COLOR_NEXT_GLOW)
             if target_index > 0:
                 p_from = screen_pts[target_index - 1]
                 p_to = screen_pts[target_index]
                 cur_x = p_from[0] + (p_to[0] - p_from[0]) * t_move
                 cur_y = p_from[1] + (p_to[1] - p_from[1]) * t_move
-                _draw_glowing_line(overlay, p_from, (cur_x, cur_y), COLOR_NEXT, COLOR_NEXT_GLOW, width_px=9)
+                _draw_glowing_line(overlay, p_from, (cur_x, cur_y), active_col, active_glow, width_px=9)
                 # Glowing head dot traveling along the path
                 d_dot = ImageDraw.Draw(overlay)
                 d_dot.ellipse([cur_x - 10, cur_y - 10, cur_x + 10, cur_y + 10], fill=COLOR_ACCENT_GOLD, outline=COLOR_WHITE, width=3)
 
             draw = ImageDraw.Draw(overlay)
+            # Draw distance (km + mi) + transport symbol pill beside the active route once line is >45% drawn
+            if target_index > 0 and t_move > 0.45:
+                seg_km = haversine_km(
+                    stops[target_index - 1]["lat"], stops[target_index - 1]["lon"],
+                    target_stop["lat"], target_stop["lon"],
+                )
+                _draw_segment_callout(
+                    draw,
+                    screen_pts[target_index - 1],
+                    screen_pts[target_index],
+                    seg_km,
+                    str(target_stop.get("transport") or ""),
+                    active_col,
+                    _load_font(16, bold=True),
+                )
 
             # 3) Draw pins: future (muted) -> covered (green) -> active destination (coral-orange + pulse)
             for idx, (sx, sy) in enumerate(screen_pts):
@@ -734,8 +885,9 @@ def apply_documentary_overlays(
     vid_dur = (int(dur_m.group(1)) * 3600 + int(dur_m.group(2)) * 60 + float(dur_m.group(3))) if dur_m else 7.0
 
     is_short = vid_h > vid_w
-    card_w, card_h = (360, 240) if is_short else (440, 280)
-    lt_w, lt_h = (min(vid_w - 64, 960), 132) if is_short else (min(vid_w - 560, 900), 132)
+    # Larger, high-legibility PiP map card (~30% bigger than v1) so route lines, pins, and city labels read clearly
+    card_w, card_h = (460, 310) if is_short else (580, 360)
+    lt_w, lt_h = (min(vid_w - 64, 960), 132) if is_short else (min(vid_w - 640, 900), 132)
 
     stop = stops[target_index]
     display_name = (localized_title or str(stop.get("name") or f"Stop {target_index + 1}")).strip()
@@ -757,10 +909,18 @@ def apply_documentary_overlays(
     pip_mp4 = work_dir / f"_pip_map_{target_index:02d}.mp4"
     lt_png = work_dir / f"_lower_third_{target_index:02d}_{abs(hash(display_name)) % 10000}.png"
 
+    # Hold PiP map & lower-third long enough to comfortably read route, GPS & transit (~5.5s on 6-10s clips)
+    pip_hold = min(max(3.5, vid_dur - 0.8), 5.5)
+    pip_fade_out = max(1.8, pip_hold - 0.45)
+    pip_end = pip_hold + 0.25
+    lt_fade_out = max(2.2, pip_hold - 0.15)
+    lt_end = pip_hold + 0.55
+    lt_dur = pip_hold + 0.65
+
     try:
         ok_pip = render_pip_map_clip(
             stops, target_index, pip_mp4,
-            card_w=card_w, card_h=card_h, duration_sec=min(vid_dur, 6.0), map_style=map_style,
+            card_w=card_w, card_h=card_h, duration_sec=min(vid_dur, max(5.8, pip_end)), map_style=map_style,
         )
         ok_lt = render_lower_third_png(title_line, gps_line, route_line, lt_png, card_w=lt_w, card_h=lt_h)
         if not ok_pip or not ok_lt:
@@ -772,24 +932,23 @@ def apply_documentary_overlays(
         lt_x = (vid_w - lt_w) // 2 if is_short else 36
         lt_y = vid_h - lt_h - (320 if is_short else 42)
 
-        # Broadcast-grade timed overlay (National Geographic / Vox style):
-        # - GPS PiP map fades IN at 0.2s, animates route to destination, then fades OUT cleanly at ~3.2s (eof_action=pass)
-        # - Localized lower-third fades IN at 0.25s, holds ~3s while narrator introduces the stop, then fades OUT at ~3.65s
-        # - Remainder of the scene is 100% clean, unobstructed 1080p cinema!
+        # Broadcast-grade timed overlay:
+        # - GPS PiP map fades IN at 0.2s, animates route to destination, holds clearly for ~5.5s, then fades OUT cleanly
+        # - Localized lower-third fades IN at 0.25s, holds alongside the map, then fades OUT cleanly
         fc = (
-            f"[1:v]format=rgba,colorchannelmixer=aa=0.92,"
-            f"fade=t=in:st=0:d=0.35:alpha=1,fade=t=out:st=2.55:d=0.45:alpha=1,"
+            f"[1:v]format=rgba,colorchannelmixer=aa=0.94,"
+            f"fade=t=in:st=0:d=0.35:alpha=1,fade=t=out:st={pip_fade_out:.2f}:d=0.45:alpha=1,"
             f"setpts=PTS+0.2/TB[pip];"
-            f"[2:v]format=rgba,fade=t=in:st=0.25:d=0.35:alpha=1,fade=t=out:st=3.2:d=0.45:alpha=1[lt];"
-            f"[0:v][pip]overlay={pip_x}:{pip_y}:eof_action=pass:enable='between(t,0.2,3.3)'[v1];"
-            f"[v1][lt]overlay={lt_x}:{lt_y}:eof_action=pass:enable='between(t,0.25,3.7)'[vout]"
+            f"[2:v]format=rgba,fade=t=in:st=0.25:d=0.35:alpha=1,fade=t=out:st={lt_fade_out:.2f}:d=0.45:alpha=1[lt];"
+            f"[0:v][pip]overlay={pip_x}:{pip_y}:eof_action=pass:enable='between(t,0.2,{pip_end:.2f})'[v1];"
+            f"[v1][lt]overlay={lt_x}:{lt_y}:eof_action=pass:enable='between(t,0.25,{lt_end:.2f})'[vout]"
         )
         subprocess.run(
             [
                 ffmpeg, "-y", "-nostdin", "-loglevel", "error",
                 "-i", str(scene_mp4),
                 "-i", str(pip_mp4),
-                "-loop", "1", "-t", "3.8", "-i", str(lt_png),
+                "-loop", "1", "-t", f"{lt_dur:.2f}", "-i", str(lt_png),
                 "-filter_complex", fc,
                 "-map", "[vout]", "-map", "0:a?",
                 "-c:v", "libx264", "-crf", "17", "-preset", "fast", "-pix_fmt", "yuv420p",
@@ -805,6 +964,239 @@ def apply_documentary_overlays(
     finally:
         pip_mp4.unlink(missing_ok=True)
         lt_png.unlink(missing_ok=True)
+
+
+def render_full_tour_summary_map(
+    stops: list[dict],
+    output_mp4: Path,
+    *,
+    video_format: str = "long",
+    resolution: str = "1080p",
+    duration_sec: float = 5.0,
+    fps: int = 24,
+    map_style: str = "dark",
+    tour_title: str = "",
+    recommendation: str = "",
+    hotel_stop: dict | None = None,
+) -> bool:
+    """Render an end-of-tour COMPLETE ROUTE OVERVIEW MAP slide showing:
+      - All tour stops + optional Hotel base ('H' pin) plotted together
+      - Route lines & pins color-coded by Day (for multi-day itineraries) with Day Legend
+      - Distance in km + miles & vector transport symbols (train, metro, bus, ferry, flight, car, walk) beside route lines
+      - Bottom travel recommendation & total-route summary banner
+    """
+    if not stops or len(stops) < 2:
+        return False
+    ffmpeg = _find_ffmpeg()
+    if not ffmpeg:
+        return False
+
+    if resolution == "720p":
+        width, height = (768, 1280) if video_format == "short" else (1280, 768)
+    else:
+        width, height = (1088, 1920) if video_format == "short" else (1920, 1088)
+
+    # Assemble full point list: include Hotel base at the start if provided and not already in stops
+    plot_stops = [dict(s) for s in stops]
+    has_hotel = any(bool(s.get("is_hotel")) for s in plot_stops)
+    if hotel_stop and not has_hotel and hotel_stop.get("lat") is not None and hotel_stop.get("lon") is not None:
+        h_entry = {
+            "name": str(hotel_stop.get("name") or "Recommended Hotel"),
+            "subtitle": str(hotel_stop.get("neighborhood") or "Hotel Base"),
+            "transport": "Cab / Metro",
+            "day": 1,
+            "is_hotel": True,
+            "lat": float(hotel_stop["lat"]),
+            "lon": float(hotel_stop["lon"]),
+        }
+        plot_stops.insert(0, h_entry)
+        has_hotel = True
+
+    unique_days = sorted({int(s.get("day") or 1) for s in plot_stops})
+    is_multiday = len(unique_days) > 1
+
+    zoom = _choose_zoom(plot_stops, width, height)
+    base_canvas, orig_wx, orig_wy = _build_base_map_canvas(plot_stops, zoom, width, height, style=map_style)
+    world_pts = [_latlon_to_world_px(s["lat"], s["lon"], zoom) for s in plot_stops]
+
+    # Center camera on bounding-box center (shifted slightly down to leave breathing room for top title + bottom card)
+    min_wx, max_wx = min(p[0] for p in world_pts), max(p[0] for p in world_pts)
+    min_wy, max_wy = min(p[1] for p in world_pts), max(p[1] for p in world_pts)
+    cam_wx = (min_wx + max_wx) / 2.0
+    cam_wy = (min_wy + max_wy) / 2.0 + (height * 0.04)
+
+    cx0 = int(round(cam_wx - orig_wx - width / 2.0))
+    cy0 = int(round(cam_wy - orig_wy - height / 2.0))
+    bg_frame = Image.new("RGB", (width, height), (16, 24, 38))
+    sx0, sy0 = max(0, cx0), max(0, cy0)
+    sx1, sy1 = min(base_canvas.width, cx0 + width), min(base_canvas.height, cy0 + height)
+    if sx1 > sx0 and sy1 > sy0:
+        bg_frame.paste(base_canvas.crop((sx0, sy0, sx1, sy1)), (sx0 - cx0, sy0 - cy0))
+
+    screen_pts = [(p[0] - orig_wx - cx0, p[1] - orig_wy - cy0) for p in world_pts]
+
+    # Compute total distance & collect unique transport modes across route
+    seg_infos: list[tuple[int, float, str, int]] = []
+    total_km = 0.0
+    all_modes: list[str] = []
+    for i in range(len(plot_stops) - 1):
+        km = haversine_km(plot_stops[i]["lat"], plot_stops[i]["lon"], plot_stops[i + 1]["lat"], plot_stops[i + 1]["lon"])
+        total_km += km
+        tr = str(plot_stops[i + 1].get("transport") or "")
+        seg_day = int(plot_stops[i + 1].get("day") or 1)
+        seg_infos.append((i, km, tr, seg_day))
+        for m in _detect_transport_modes(tr, km):
+            if m not in all_modes:
+                all_modes.append(m)
+    total_mi = total_km * 0.621371
+
+    font_title = _load_font(40 if video_format == "short" else 38, bold=True)
+    font_sub = _load_font(22 if video_format == "short" else 20, bold=True)
+    font_num = _load_font(18, bold=True)
+    font_lbl = _load_font(18 if video_format == "short" else 17, bold=True)
+    font_seg = _load_font(15, bold=True)
+    font_leg = _load_font(17, bold=True)
+    font_rec = _load_font(20 if video_format == "short" else 19, bold=False)
+
+    header_text = f"COMPLETE TOUR MAP  •  {(tour_title or 'FULL ROUTE').upper()[:36]}"
+    summary_line = (
+        f"{len(stops)} Stops  •  {total_km:.1f} km ({total_mi:.1f} mi) Total"
+        + (f"  •  {len(unique_days)} Days" if is_multiday else "")
+        + ("  •  Hotel Included (H)" if has_hotel else "")
+    )
+    rec_text = (recommendation or "").strip()
+    if not rec_text:
+        if "metro" in all_modes or "train" in all_modes:
+            rec_text = "Tip: Use a local Metro/Rail Day Pass & start early morning for the smoothest experience."
+        elif "ferry" in all_modes:
+            rec_text = "Tip: Book morning ferry crossings & wear comfortable shoes for waterfront stops."
+        else:
+            rec_text = "Tip: Follow stops in order to minimize transit time & enjoy golden hour at the finale."
+
+    total_frames = max(24, int(round(duration_sec * fps)))
+    n_segs = max(1, len(seg_infos))
+    cmd = [
+        ffmpeg, "-y", "-nostdin", "-loglevel", "error",
+        "-f", "rawvideo", "-vcodec", "rawvideo",
+        "-s", f"{width}x{height}", "-pix_fmt", "rgb24", "-r", str(fps),
+        "-i", "-",
+        "-f", "lavfi", "-t", f"{duration_sec:.3f}", "-i", "anullsrc=r=48000:cl=stereo",
+        "-c:v", "libx264", "-crf", "17", "-preset", "fast", "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart",
+        str(output_mp4),
+    ]
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    assert proc.stdin is not None
+
+    try:
+        for f_idx in range(total_frames):
+            t_raw = f_idx / max(1, total_frames - 1)
+            # First 40% animates all route segments in sequence; final 60% holds cleanly for easy reading
+            route_prog = min(1.0, t_raw / 0.40) * n_segs
+            overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+
+            # 1) Draw route segments (color-coded by Day for itineraries, emerald-gold for single-day)
+            for seg_i, (idx, km, tr, seg_day) in enumerate(seg_infos):
+                local_p = max(0.0, min(1.0, route_prog - seg_i))
+                if local_p <= 0.0:
+                    continue
+                p1, p2 = screen_pts[idx], screen_pts[idx + 1]
+                ex = p1[0] + (p2[0] - p1[0]) * local_p
+                ey = p1[1] + (p2[1] - p1[1]) * local_p
+                col, glow = _day_color(seg_day) if is_multiday else (COLOR_COVERED, COLOR_COVERED_GLOW)
+                _draw_glowing_line(overlay, p1, (ex, ey), col, glow, width_px=7)
+
+            draw = ImageDraw.Draw(overlay)
+
+            # 2) Draw distance (km + mi) & transport vector symbols right next to each completed segment
+            for seg_i, (idx, km, tr, seg_day) in enumerate(seg_infos):
+                if route_prog >= seg_i + 0.85:
+                    col = _day_color(seg_day)[0] if is_multiday else COLOR_ACCENT_GOLD
+                    _draw_segment_callout(
+                        draw,
+                        screen_pts[idx],
+                        screen_pts[idx + 1],
+                        km,
+                        tr,
+                        col,
+                        font_seg,
+                        offset_sign=(1 if seg_i % 2 == 0 else -1),
+                    )
+
+            # 3) Draw all pins (Hotel = indigo 'H', Itinerary stops = Day color, Single-day = emerald/coral)
+            stop_counter = 0
+            for idx, (sx, sy) in enumerate(screen_pts):
+                st = plot_stops[idx]
+                is_h = bool(st.get("is_hotel"))
+                if is_h:
+                    _draw_pin(
+                        draw, sx, sy, 0, f"HOTEL: {str(st.get('name') or 'Stay')[:20]}",
+                        COLOR_HOTEL, font_num, font_lbl, show_label=True, badge_text="H",
+                    )
+                else:
+                    stop_counter += 1
+                    st_day = int(st.get("day") or 1)
+                    col = _day_color(st_day)[0] if is_multiday else (COLOR_NEXT if stop_counter == len(stops) else COLOR_COVERED)
+                    _draw_pin(
+                        draw, sx, sy, stop_counter, str(st.get("name") or f"Stop {stop_counter}")[:22],
+                        col, font_num, font_lbl, show_label=(len(plot_stops) <= 8 or stop_counter in (1, len(stops))),
+                    )
+
+            # 4) Top Title + Total Route Summary Banner
+            banner_y = int(height * 0.06) if video_format == "short" else int(height * 0.035)
+            hb = draw.textbbox((0, 0), header_text, font=font_title)
+            sb = draw.textbbox((0, 0), summary_line, font=font_sub)
+            hw, hh = hb[2] - hb[0], hb[3] - hb[1]
+            sw, sh = sb[2] - sb[0], sb[3] - sb[1]
+            box_w = min(width - 48, max(hw, sw) + 64)
+            box_h = hh + sh + 36
+            bx0 = (width - box_w) // 2
+            draw.rounded_rectangle([bx0, banner_y, bx0 + box_w, banner_y + box_h], radius=16, fill=COLOR_DARK_BG, outline=COLOR_ACCENT_GOLD, width=3)
+            draw.text((bx0 + (box_w - hw) / 2 - hb[0], banner_y + 12 - hb[1]), header_text, font=font_title, fill=COLOR_WHITE)
+            draw.text((bx0 + (box_w - sw) / 2 - sb[0], banner_y + 20 + hh - sb[1]), summary_line, font=font_sub, fill=COLOR_ACCENT_GOLD)
+
+            # 5) Day Color Legend + Available Transport Icons + Travel Recommendation Card (bottom safe zone)
+            card_w = min(width - 48, 980 if video_format == "short" else 1380)
+            card_h = 152 if is_multiday else 116
+            card_y = int(height * 0.78) if video_format == "short" else (height - card_h - 32)
+            card_x = (width - card_w) // 2
+            draw.rounded_rectangle([card_x, card_y, card_x + card_w, card_y + card_h], radius=16, fill=COLOR_DARK_BG, outline=(100, 116, 139, 220), width=2)
+
+            cur_y = card_y + 14
+            if is_multiday:
+                lx = card_x + 22
+                for d_num in unique_days[:7]:
+                    dc = _day_color(d_num)[0]
+                    draw.ellipse([lx, cur_y + 3, lx + 16, cur_y + 19], fill=dc)
+                    lbl = f"DAY {d_num}"
+                    draw.text((lx + 22, cur_y), lbl, font=font_leg, fill=COLOR_WHITE)
+                    lx += 106
+                if has_hotel:
+                    draw.ellipse([lx, cur_y + 3, lx + 16, cur_y + 19], fill=COLOR_HOTEL)
+                    draw.text((lx + 22, cur_y), "HOTEL", font=font_leg, fill=COLOR_WHITE)
+                cur_y += 34
+
+            # Available Transport strip with vector symbols
+            tx = card_x + 22
+            draw.text((tx, cur_y), "TRANSIT:", font=font_leg, fill=COLOR_ACCENT_GOLD)
+            tx += 102
+            for m in all_modes[:6]:
+                _draw_transport_icon(draw, m, tx + 8, cur_y + 10, size=15, color=COLOR_WHITE)
+                draw.text((tx + 22, cur_y), m.upper(), font=font_leg, fill=(226, 232, 240, 255))
+                tx += 108
+            cur_y += 34
+
+            # Travel recommendation line (truncated neatly if long)
+            rec_disp = rec_text if len(rec_text) <= 95 else (rec_text[:92] + "...")
+            draw.text((card_x + 22, cur_y), rec_disp, font=font_rec, fill=(254, 240, 138, 255))
+
+            out_im = Image.alpha_composite(bg_frame.convert("RGBA"), overlay).convert("RGB")
+            proc.stdin.write(out_im.tobytes())
+    finally:
+        proc.stdin.close()
+        proc.wait(timeout=60)
+
+    return proc.returncode == 0 and output_mp4.exists() and output_mp4.stat().st_size > 0
 
 
 if __name__ == "__main__":

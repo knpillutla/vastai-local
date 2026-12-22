@@ -3,8 +3,10 @@ setlocal enabledelayedexpansion
 
 set "SCRIPT_DIR=%~dp0"
 set "ENV=%~1"
+set "ROLE="
 set "PHASE=%~2"
 set "EXTRA=%~3"
+set "SHIFT_CNT=2"
 
 if "%ENV%"=="" goto :usage
 if /I "%ENV%"=="-h" goto :usage
@@ -17,17 +19,35 @@ if /I not "%ENV%"=="dev" if /I not "%ENV%"=="prod" (
     goto :usage
 )
 
+REM Optional role argument: vast.bat <dev|prod> <image|video> <phase> [args...]
+if /I "%~2"=="image" (
+    set "ROLE=image"
+    set "PHASE=%~3"
+    set "EXTRA=%~4"
+    set "SHIFT_CNT=3"
+) else if /I "%~2"=="video" (
+    set "ROLE=video"
+    set "PHASE=%~3"
+    set "EXTRA=%~4"
+    set "SHIFT_CNT=3"
+)
+
 if "%PHASE%"=="" (
     echo [ERROR] Missing phase argument.
     echo.
     goto :usage
 )
 
+REM Map (ENV, ROLE) -> target config environment name
+set "TARGET_ENV=%ENV%"
+if /I "%ENV%"=="prod" if /I "%ROLE%"=="image" set "TARGET_ENV=image"
 set "SSH_ALIAS=vast-video-%ENV%"
+if /I "%TARGET_ENV%"=="image" set "SSH_ALIAS=vast-image-3090"
 
 if /I "%PHASE%"=="bootstrap" goto :phase_bootstrap
 if /I "%PHASE%"=="build"     goto :phase_build
 if /I "%PHASE%"=="provision" goto :phase_provision
+if /I "%PHASE%"=="deploy"    goto :phase_deploy
 if /I "%PHASE%"=="run"       goto :phase_run
 if /I "%PHASE%"=="download"  goto :phase_download
 if /I "%PHASE%"=="full"      goto :phase_full
@@ -65,22 +85,36 @@ exit /b %errorlevel%
 
 REM ============================================================================
 REM PHASE 3: PROVISION (Fast provision from your pre-baked Docker image)
+REM          prod defaults to --video-only (4 workers); use "prod image" for image box
 REM ============================================================================
 :phase_provision
 echo ============================================================================
-echo [%ENV%] PHASE: PROVISION (From custom Docker image)
+if "%ROLE%"=="" (
+    if /I "%ENV%"=="prod" (
+        echo [%ENV%] PHASE: PROVISION (Video-only default, 4 workers)
+    ) else (
+        echo [%ENV%] PHASE: PROVISION (From custom Docker image)
+    )
+) else (
+    echo [%ENV% %ROLE%] PHASE: PROVISION (From custom Docker image, 4 workers default)
+)
 echo ============================================================================
 set "PROV_ARGS="
 shift
 shift
+if "%SHIFT_CNT%"=="3" shift
 :collect_prov_args
 if "%~1"=="" goto :run_prov_args
 set "PROV_ARGS=!PROV_ARGS! %1"
 shift
 goto :collect_prov_args
 :run_prov_args
-if /I "%ENV%"=="prod" (
-    call "%SCRIPT_DIR%provision_instance.bat" --env prod --download-models!PROV_ARGS!
+if /I "%ENV%"=="prod" if /I "%ROLE%"=="image" (
+    call "%SCRIPT_DIR%provision_instance.bat" --env image --download-models!PROV_ARGS!
+) else if /I "%ENV%"=="prod" if /I "%ROLE%"=="video" (
+    python "%SCRIPT_DIR%scripts\orchestrate_prod.py" --env prod!PROV_ARGS!
+) else if /I "%ENV%"=="prod" (
+    python "%SCRIPT_DIR%scripts\orchestrate_prod.py" --env prod!PROV_ARGS!
 ) else (
     call "%SCRIPT_DIR%provision_instance.bat" --env dev!PROV_ARGS!
 )
@@ -157,17 +191,52 @@ REM ============================================================================
 REM STATUS (List active Vast.ai instances)
 REM ============================================================================
 :phase_status
-call "%SCRIPT_DIR%status.bat" --env %ENV%
+call "%SCRIPT_DIR%status.bat" --env %TARGET_ENV%
 exit /b %errorlevel%
 
 REM ============================================================================
-REM DESTROY (Destroy tracked instance for dev or prod)
+REM DEPLOY (Auto-detect 1..4 workers, upload latest GPU API + daemon, restart)
+REM ============================================================================
+:phase_deploy
+echo ============================================================================
+echo [%ENV%] PHASE: DEPLOY (Auto-detect 1-4 workers + restart FastAPI)
+echo ============================================================================
+set "DEPLOY_ARGS="
+set "WATCH_FLAG=--watch"
+set "EXIT_FLAG=--exit-when-full"
+shift
+shift
+if "%SHIFT_CNT%"=="3" shift
+:collect_deploy_args
+if "%~1"=="" goto :run_deploy_args
+if /I "%~1"=="--once" (
+    set "WATCH_FLAG="
+) else if /I "%~1"=="--no-watch" (
+    set "WATCH_FLAG="
+) else if /I "%~1"=="--keep-watching" (
+    set "EXIT_FLAG="
+) else (
+    set "DEPLOY_ARGS=!DEPLOY_ARGS! %1"
+)
+shift
+goto :collect_deploy_args
+:run_deploy_args
+where python >nul 2>&1
+if %ERRORLEVEL% equ 0 (
+    python "%SCRIPT_DIR%scripts\deploy_api.py" --env %TARGET_ENV% --max-workers 4 %WATCH_FLAG% %EXIT_FLAG%!DEPLOY_ARGS!
+) else (
+    py -3 "%SCRIPT_DIR%scripts\deploy_api.py" --env %TARGET_ENV% --max-workers 4 %WATCH_FLAG% %EXIT_FLAG%!DEPLOY_ARGS!
+)
+exit /b %errorlevel%
+
+REM ============================================================================
+REM DESTROY (Destroy tracked instance for dev or prod [image|video])
 REM ============================================================================
 :phase_destroy
 echo ============================================================================
-echo [%ENV%] PHASE: DESTROY
+echo [%ENV% %ROLE%] PHASE: DESTROY (target=%TARGET_ENV%)
 echo ============================================================================
-call "%SCRIPT_DIR%destroy_instance.bat" --env %ENV% -y
+call "%SCRIPT_DIR%destroy_instance.bat" --env %TARGET_ENV% -y
 exit /b %errorlevel%
 
 REM ============================================================================
@@ -175,25 +244,27 @@ REM USAGE
 REM ============================================================================
 :usage
 echo Usage:
-echo   vast.bat ^<dev^|prod^> ^<phase^> [optional_prompt]
+echo   vast.bat ^<dev^|prod^> [image^|video] ^<phase^> [options...]
 echo.
 echo Phases:
 echo   bootstrap   Create bare-bones instance + setup SSH/packages/models
 echo               (dev: Wan2.1-T2V-1.3B ^| prod: LTX-2.5 + LoRAs)
 echo   build       Sync scripts from running instance + build ^& push Docker image
-echo   provision   Fast provision from your pre-baked Docker image (+ LTX-2.5 on prod)
+echo   provision   Fast provision from custom Docker image (prod defaults to --video-only, 4 workers)
+echo   deploy      Auto-detect 1-4 workers, upload API + daemon, restart (exits when full by default)
 echo   run         Generate test video on instance + timed download to Downloads
 echo   download    Download generated MP4 to Downloads (prints start/end/total time)
 echo   full        End-to-end: bootstrap -^> generate video -^> download MP4
 echo   status      List active Vast.ai instances
-echo   destroy     Destroy the dev or prod instance (unattended)
+echo   destroy     Destroy the tracked instance (unattended)
 echo.
 echo Examples:
-echo   vast.bat dev bootstrap
-echo   vast.bat dev run "A golden retriever on a beach at sunset"
-echo   vast.bat prod bootstrap
-echo   vast.bat prod build
-echo   vast.bat prod provision
-echo   vast.bat prod run
-echo   vast.bat prod destroy
+echo   vast.bat prod provision --yes
+echo   vast.bat prod video provision --yes
+echo   vast.bat prod image provision --yes
+echo   vast.bat prod video provision --workers 1 --yes
+echo   vast.bat prod deploy
+echo   vast.bat prod deploy --keep-watching
+echo   vast.bat prod deploy --once
+echo   vast.bat dev provision --workers 1
 exit /b 1

@@ -147,3 +147,11 @@ base_dir = "~/Downloads/vast-stories"
 mode = "test"
 google_client_id = ""
 
+[tts]
+# Optional API keys for Azure Speech SSML and ElevenLabs (Gemini Natural TTS uses [llm].gemini_api_key; Edge-TTS is free)
+azure_key = ""
+azure_region = "eastus"
+elevenlabs_api_key = ""
+elevenlabs_voice_female = "EXAVITQu4vr4xnSDxMaL"
+elevenlabs_voice_male = "pNInz6obpgDQGcFmaJgB"
+

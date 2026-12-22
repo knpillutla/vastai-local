@@ -1,13 +1,198 @@
 #!/usr/bin/env python3
-"""Render a high-CTR YouTube Shorts / Reels thumbnail with a native-script curiosity hook banner (Windows DirectWrite)."""
+"""Render a high-CTR YouTube / Shorts / Reels thumbnail with a native-script curiosity hook banner.
+
+Runs 100% locally on CPU in <1s (never touches GPU / never unloads video models):
+- Windows: DirectWrite WPF (`Nirmala UI`) for native Indic/global shaping.
+- Linux / Docker / macOS: Pillow + installed Noto Sans Bold/ExtraBold fonts (`/usr/share/fonts/truetype/noto/`).
+"""
 
 from __future__ import annotations
 
 import argparse
 import base64
+import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
+
+
+def _pick_noto_font(text: str) -> str | None:
+    """Detect the dominant non-Latin script in `text` and return the best installed bold Noto font path."""
+    script_ranges = [
+        ("Telugu", 0x0C00, 0x0C7F),
+        ("Devanagari", 0x0900, 0x097F),
+        ("Tamil", 0x0B80, 0x0BFF),
+        ("Kannada", 0x0C80, 0x0CFF),
+        ("Malayalam", 0x0D00, 0x0D7F),
+        ("Bengali", 0x0980, 0x09FF),
+        ("Gujarati", 0x0A80, 0x0AFF),
+        ("Gurmukhi", 0x0A00, 0x0A7F),
+        ("Arabic", 0x0600, 0x06FF),
+        ("Thai", 0x0E00, 0x0E7F),
+    ]
+    detected = ""
+    for name, lo, hi in script_ranges:
+        if any(lo <= ord(ch) <= hi for ch in text):
+            detected = name
+            break
+
+    noto_dirs = [
+        Path("/usr/share/fonts/truetype/noto"),
+        Path("/usr/share/fonts/opentype/noto"),
+        Path("/usr/share/fonts/truetype/dejavu"),
+        Path("C:/Windows/Fonts"),
+    ]
+
+    candidates: list[str] = []
+    if detected:
+        candidates.extend([
+            f"NotoSans{detected}-ExtraBold.ttf",
+            f"NotoSans{detected}-Bold.ttf",
+            f"NotoSans{detected}-SemiBold.ttf",
+            f"NotoSans{detected}UI-Bold.ttf",
+            f"NotoSans{detected}-Regular.ttf",
+            f"NotoSans{detected}UI-Regular.ttf",
+            f"NotoSerif{detected}-Bold.ttf",
+        ])
+    candidates.extend([
+        "NotoSans-ExtraBold.ttf",
+        "NotoSans-Bold.ttf",
+        "NotoSansUI-Bold.ttf",
+        "DejaVuSans-Bold.ttf",
+        "NirmalaB.ttf",
+        "arialbd.ttf",
+    ])
+
+    for d in noto_dirs:
+        if not d.exists():
+            continue
+        for fname in candidates:
+            p = d / fname
+            if p.exists():
+                return str(p)
+        # Glob fallback for semi-condensed/variant Noto fonts (e.g. NotoSansTelugu-SemiCondensedBold.ttf)
+        if detected:
+            for pattern in (f"NotoSans{detected}*Bold*.ttf", f"NotoSans{detected}*.ttf"):
+                matches = sorted(d.glob(pattern))
+                if matches:
+                    return str(matches[0])
+    return None
+
+
+def _wrap_text_pil(draw, text: str, font, max_width: float) -> list[str]:
+    words = text.split()
+    if not words:
+        return [text]
+    lines: list[str] = []
+    cur = words[0]
+    for w in words[1:]:
+        test = f"{cur} {w}"
+        bbox = draw.textbbox((0, 0), test, font=font)
+        if (bbox[2] - bbox[0]) <= max_width:
+            cur = test
+        else:
+            lines.append(cur)
+            cur = w
+    lines.append(cur)
+    return lines
+
+
+def _render_thumbnail_pillow(
+    image_path: Path,
+    hook_text: str,
+    output_path: Path,
+    *,
+    position: str = "bottom",
+) -> Path | None:
+    """Cross-platform CPU Pillow renderer (works inside Linux Docker containers without PowerShell)."""
+    try:
+        from PIL import Image, ImageDraw, ImageFont
+    except Exception as exc:
+        print(f"Warning: Pillow unavailable for thumbnail render ({exc})", file=sys.stderr)
+        return None
+
+    base = Image.open(image_path).convert("RGBA")
+    w, h = base.size
+    overlay = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+
+    font_path = _pick_noto_font(hook_text)
+    max_text_w = w * 0.82
+    font_size = max(34, int(round(w * 0.056)))
+
+    def _load_font(sz: int):
+        if font_path:
+            try:
+                return ImageFont.truetype(font_path, sz)
+            except Exception:
+                pass
+        return ImageFont.load_default()
+
+    font = _load_font(font_size)
+    lines = _wrap_text_pil(draw, hook_text.strip(), font, max_text_w)
+    for _ in range(5):
+        if len(lines) <= 2:
+            break
+        font_size = max(24, int(round(font_size * 0.88)))
+        font = _load_font(font_size)
+        lines = _wrap_text_pil(draw, hook_text.strip(), font, max_text_w)
+
+    line_h = int(round(font_size * 1.32))
+    stroke_w = max(2, int(round(font_size * 0.06)))
+    line_widths = []
+    for ln in lines:
+        bb = draw.textbbox((0, 0), ln, font=font, stroke_width=stroke_w)
+        line_widths.append(bb[2] - bb[0])
+    text_block_w = max(line_widths) if line_widths else int(max_text_w)
+    text_block_h = line_h * len(lines)
+
+    pad_x = int(round(w * 0.055))
+    pad_y = int(round(font_size * 0.42))
+    box_w = min(int(round(w * 0.90)), text_block_w + pad_x * 2)
+    box_h = text_block_h + pad_y * 2
+    box_x = int(round((w - box_w) / 2.0))
+
+    pos_val = "bottom" if position.lower().strip() == "bottom" else "top"
+    if pos_val == "top":
+        box_y = int(round(h * 0.03))
+    else:
+        box_y = int(round(h * 0.73 - (box_h / 2.0)))
+
+    radius = min(28, max(12, int(round(box_h * 0.28))))
+    border_w = max(3, int(round(w * 0.0045)))
+
+    # 1. Soft drop shadow
+    draw.rounded_rectangle(
+        [box_x, box_y + 8, box_x + box_w, box_y + box_h + 8],
+        radius=radius,
+        fill=(0, 0, 0, 140),
+    )
+    # 2. Dark translucent pill + vibrant gold/amber border
+    draw.rounded_rectangle(
+        [box_x, box_y, box_x + box_w, box_y + box_h],
+        radius=radius,
+        fill=(16, 16, 22, 215),
+        outline=(255, 204, 0, 255),
+        width=border_w,
+    )
+    # 3. Centered bold warm-white text with crisp dark stroke
+    cur_y = box_y + pad_y
+    for ln, lw in zip(lines, line_widths):
+        tx = int(round((w - lw) / 2.0))
+        draw.text(
+            (tx, cur_y),
+            ln,
+            font=font,
+            fill=(255, 250, 235, 255),
+            stroke_width=stroke_w,
+            stroke_fill=(0, 0, 0, 255),
+        )
+        cur_y += line_h
+
+    composed = Image.alpha_composite(base, overlay).convert("RGB")
+    composed.save(output_path, format="PNG")
+    return output_path if output_path.exists() and output_path.stat().st_size > 0 else None
 
 
 def render_thumbnail(
@@ -17,12 +202,16 @@ def render_thumbnail(
     *,
     position: str = "bottom",
 ) -> Path | None:
-    """Burn a bold curiosity-question banner onto `image_path` -> `output_path` using native DirectWrite shaping."""
+    """Burn a bold curiosity-question banner onto `image_path` -> `output_path` (100% CPU, <1s)."""
     if not image_path.exists() or not hook_text.strip():
         return None
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
-    # Pass UTF-8 strings via base64 so Telugu/Hindi/Tamil/Japanese characters never mangle across PowerShell CLI
+    # Linux / Docker / macOS -> Pillow + Noto fonts (fast, zero GPU, full Indic support)
+    if os.name != "nt" or not shutil.which("powershell"):
+        return _render_thumbnail_pillow(image_path, hook_text, output_path, position=position)
+
+    # Windows -> native DirectWrite WPF shaping (with Pillow fallback on error)
     img_b64 = base64.b64encode(str(image_path.resolve()).encode("utf-8")).decode("ascii")
     out_b64 = base64.b64encode(str(output_path.resolve()).encode("utf-8")).decode("ascii")
     txt_b64 = base64.b64encode(hook_text.strip().encode("utf-8")).decode("ascii")
@@ -136,9 +325,22 @@ try {{
         check=False,
     )
     if res.returncode != 0:
-        print(f"Warning: thumbnail render failed: {(res.stderr or res.stdout).strip()[:400]}", file=sys.stderr)
-        return None
+        print(f"Warning: WPF thumbnail render failed, falling back to Pillow: {(res.stderr or res.stdout).strip()[:250]}", file=sys.stderr)
+        return _render_thumbnail_pillow(image_path, hook_text, output_path, position=position)
     return output_path if output_path.exists() and output_path.stat().st_size > 0 else None
+
+
+def render_curiosity_thumbnail(
+    image_path: Path,
+    output_path: Path,
+    hook_text: str,
+    *,
+    video_format: str = "16:9",
+    position: str = "bottom",
+) -> Path | None:
+    """Compatibility wrapper used by multi-language localized thumbnail generation."""
+    _ = video_format
+    return render_thumbnail(Path(image_path), hook_text, Path(output_path), position=position)
 
 
 def main() -> int:

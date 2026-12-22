@@ -24,11 +24,15 @@
     #sidebar.collapsed .side-section-title { display: none; }
     #sidebar.collapsed .side-item { justify-content: center; padding-left: 0; padding-right: 0; }
     #sidebar.collapsed #gpu-pill { justify-content: center; padding-left: 0; padding-right: 0; }
-    ::-webkit-scrollbar { width: 7px; height: 7px; }
-    ::-webkit-scrollbar-track { background: #0D0F18; }
-    ::-webkit-scrollbar-thumb { background: #2A3045; border-radius: 99px; }
+    ::-webkit-scrollbar { width: 12px; height: 12px; }
+    ::-webkit-scrollbar-track { background: #111625; border-radius: 99px; }
+    ::-webkit-scrollbar-thumb { background: #475569; border-radius: 99px; border: 2px solid #111625; }
+    ::-webkit-scrollbar-thumb:hover { background: #6366F1; }
 
     /* THEME 1: Studio Daylight (Default Light) */
+    html.light ::-webkit-scrollbar-track { background: #E2E8F0; border-radius: 99px; }
+    html.light ::-webkit-scrollbar-thumb { background: #94A3B8; border-radius: 99px; border: 2px solid #E2E8F0; }
+    html.light ::-webkit-scrollbar-thumb:hover { background: #4F46E5; }
     html.light body { background: #F4F6FB; color: #0F172A; }
     html.light .glass { background: rgba(255, 255, 255, 0.94); border-color: rgba(15, 23, 42, 0.09); box-shadow: 0 4px 20px rgba(15, 23, 42, 0.04); }
     html.light .glass-hover:hover { border-color: rgba(99, 102, 241, 0.45); background: #FFFFFF; }
@@ -45,6 +49,9 @@
     html.light pre { background-color: #0F172A !important; color: #E2E8F0 !important; }
 
     /* THEME 2: Editorial Warm Studio (Vox / Documentary Ivory) */
+    html.warm_paper ::-webkit-scrollbar-track { background: #E7DEC8; border-radius: 99px; }
+    html.warm_paper ::-webkit-scrollbar-thumb { background: #A8A29E; border-radius: 99px; border: 2px solid #E7DEC8; }
+    html.warm_paper ::-webkit-scrollbar-thumb:hover { background: #C2410C; }
     html.warm_paper body { background: #FAF7F2; color: #1C1917; }
     html.warm_paper .glass { background: rgba(255, 253, 249, 0.95); border-color: rgba(120, 113, 108, 0.16); box-shadow: 0 4px 18px rgba(28, 25, 23, 0.04); }
     html.warm_paper .lumina-grad { background: linear-gradient(135deg, #B45309 0%, #D97706 55%, #EA580C 100%); }
@@ -113,11 +120,23 @@
         <button id="side-references" onclick="navigate('references')" title="Reference Library (Cast & Characters)" class="side-btn side-item w-full px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
           <i data-lucide="users" class="w-4 h-4 shrink-0"></i><span class="side-label">Reference Library</span>
         </button>
+        <button id="side-images" onclick="navigate('images')" title="Image Studio (Prompt & All Styles)" class="side-btn side-item w-full px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
+          <i data-lucide="image-plus" class="w-4 h-4 shrink-0"></i><span class="side-label">Image Studio</span>
+        </button>
+        <button id="side-music" onclick="navigate('music')" title="Music Studio (Suno World & Genre Music)" class="side-btn side-item w-full px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
+          <i data-lucide="music" class="w-4 h-4 shrink-0"></i><span class="side-label">Music Studio</span>
+        </button>
+        <button id="side-dubbing" onclick="navigate('dubbing')" title="Multi-Language Dubbing & Channel Distribution" class="side-btn side-item w-full px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
+          <i data-lucide="languages" class="w-4 h-4 shrink-0"></i><span class="side-label">Dubbing &amp; Publish</span>
+        </button>
         <button id="side-channels" onclick="navigate('channels')" title="Channels & Publishing" class="side-btn side-item w-full px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
           <i data-lucide="radio" class="w-4 h-4 shrink-0"></i><span class="side-label">Channels</span>
         </button>
         <button id="side-status" onclick="navigate('status')" title="Infrastructure Status" class="side-btn side-item w-full px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
           <i data-lucide="activity" class="w-4 h-4 shrink-0"></i><span class="side-label">System Status</span>
+        </button>
+        <button id="side-benchmarks" onclick="navigate('benchmarks')" title="Cost & ETA Benchmarks (PostgreSQL)" class="side-btn side-item w-full px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
+          <i data-lucide="bar-chart-3" class="w-4 h-4 shrink-0"></i><span class="side-label">Cost &amp; Benchmarks</span>
         </button>
       </div>
 
@@ -282,11 +301,13 @@
       </div>
 
       <!-- Media Stage with Floating Left / Right Arrows -->
-      <div class="relative flex-1 bg-black/90 flex items-center justify-center p-4 min-h-[420px] overflow-hidden">
+      <div class="relative flex-1 bg-black/90 flex items-center justify-center p-4 min-h-[400px] overflow-hidden">
         <button onclick="lightboxStep(-1)" title="Previous Artifact (Left Arrow)" class="absolute left-4 z-10 w-11 h-11 rounded-full bg-black/70 border border-slate-500/70 text-white hover:bg-indigo-600 flex items-center justify-center text-xl font-bold shadow-lg transition">&lsaquo;</button>
-        <div id="lb-media-host" class="w-full flex items-center justify-center max-h-[70vh]"></div>
+        <div id="lb-media-host" class="w-full flex items-center justify-center max-h-[66vh]"></div>
         <button onclick="lightboxStep(1)" title="Next Artifact (Right Arrow)" class="absolute right-4 z-10 w-11 h-11 rounded-full bg-black/70 border border-slate-500/70 text-white hover:bg-indigo-600 flex items-center justify-center text-xl font-bold shadow-lg transition">&rsaquo;</button>
       </div>
+      <!-- Prompt & Scene Reference Bar -->
+      <div id="lb-prompt-bar" class="hidden px-5 py-2.5 border-t border-slate-800 bg-[#141926] text-xs text-slate-300 leading-relaxed max-h-28 overflow-y-auto"></div>
     </div>
   </div>
 
@@ -336,9 +357,47 @@
     </div>
   </div>
 
+  <!-- Enterprise Two-Pane Production & Advanced Settings Modal -->
+  <div id="prod-settings-modal" class="hidden fixed inset-0 z-[58] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="glass rounded-2xl max-w-4xl w-full shadow-2xl border border-slate-700/70 overflow-hidden flex flex-col max-h-[85vh]">
+      <!-- Modal Header -->
+      <div class="px-5 py-3.5 border-b border-slate-800/80 flex items-center justify-between gap-3">
+        <div class="flex items-center gap-2.5 min-w-0">
+          <div class="w-8 h-8 rounded-xl bg-indigo-500/15 text-indigo-400 flex items-center justify-center shrink-0">
+            <i data-lucide="settings" class="w-4 h-4"></i>
+          </div>
+          <div class="min-w-0">
+            <h3 id="psm-title" class="text-sm font-extrabold text-white truncate">Production Settings</h3>
+            <p id="psm-subtitle" class="text-[11px] text-slate-400 truncate">Configure models, audio, maps, and rendering properties</p>
+          </div>
+        </div>
+        <button onclick="closeSettingsModal()" class="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800/70 transition" title="Close">
+          <i data-lucide="x" class="w-4 h-4"></i>
+        </button>
+      </div>
+      <!-- Two-Pane Body -->
+      <div class="flex-1 flex flex-col sm:flex-row min-h-[380px] overflow-hidden">
+        <!-- Left Category Menu -->
+        <div id="psm-sidebar" class="sm:w-56 shrink-0 border-b sm:border-b-0 sm:border-r border-slate-800/80 p-3 flex sm:flex-col gap-1 overflow-x-auto bg-slate-950/30"></div>
+        <!-- Right Properties & Values Panel -->
+        <div id="psm-body" class="flex-1 p-5 overflow-y-auto space-y-4"></div>
+      </div>
+      <!-- Modal Footer -->
+      <div class="px-5 py-3 border-t border-slate-800/80 flex items-center justify-between gap-2 bg-slate-950/20">
+        <button onclick="resetSettingsModalDraft()" class="px-3 py-1.5 rounded-xl text-xs font-semibold text-slate-400 hover:text-white hover:bg-slate-800/70 transition">Reset Defaults</button>
+        <div class="flex items-center gap-2">
+          <button onclick="closeSettingsModal()" class="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200 transition">Cancel</button>
+          <button id="psm-save-btn" onclick="saveSettingsModal()" class="px-4 py-2 rounded-xl lumina-grad text-xs font-bold text-white shadow-md hover:opacity-95 transition flex items-center gap-1.5">
+            <i data-lucide="save" class="w-3.5 h-3.5"></i> Save Settings
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Toast Notification Container -->
   <div id="app-toast-host" class="fixed bottom-5 right-5 z-[70] flex flex-col gap-2 pointer-events-none"></div>
 
-  <script type="module" src="/static/app.js"></script>
+  <script type="module" src="/static/app.js?v=20261221ba"></script>
 </body>
 </html>
