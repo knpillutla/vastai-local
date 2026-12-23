@@ -1,0 +1,214 @@
+{
+  "version": "1.0",
+  "language_to_culture": {
+    "English": "western",
+    "Spanish": "western",
+    "French": "western",
+    "German": "western",
+    "Telugu": "indian",
+    "Hindi": "indian",
+    "Tamil": "indian",
+    "Kannada": "indian",
+    "Malayalam": "indian",
+    "Japanese": "east_asian",
+    "Korean": "east_asian",
+    "Arabic": "middle_east"
+  },
+  "cultures": {
+    "western": {
+      "label": "🇺🇸 Western / Global",
+      "default_locale": "a cozy modern suburban neighborhood",
+      "locale_placeholder": "Auto: Modern suburban home (or type e.g. Austin, London, NYC, Pacific Northwest...)",
+      "reel_categories": [
+        { "id": "pets", "label": "🐾 Pets & Animals (Cats / Dogs)", "prompt": "hilarious expressive house pets (a dramatic judgmental cat or chaotic golden retriever dog) reacting to their owner in a relatable everyday moment" },
+        { "id": "weather_nature", "label": "🌦️ Weather & Cozy Nature", "prompt": "relatable everyday reaction to dramatic weather, cozy rain, snow day, or a surprise backyard wildlife moment" },
+        { "id": "couple", "label": "💑 Couple / Relationship", "prompt": "relatable young couple in their late 20s bantering in an everyday home moment" },
+        { "id": "office", "label": "💼 Office / WFH & Tech", "prompt": "relatable remote worker / office coworkers dealing with a funny Zoom or workday moment" },
+        { "id": "family", "label": "👨‍👩‍👧 Family / Parenting", "prompt": "relatable parents and kids in a funny everyday household situation" },
+        { "id": "friends", "label": "👯 Friends / Roommates", "prompt": "two witty best friends or roommates bantering over a relatable situation" },
+        { "id": "solo_pov", "label": "🎭 Solo POV Rant", "prompt": "expressive solo creator delivering a punchy relatable everyday POV moment" },
+        { "id": "plot_twist", "label": "🤯 Plot-Twist Mini Story", "prompt": "two people caught in a clever everyday misunderstanding with a sharp unexpected twist" }
+      ],
+      "reel_settings": [
+        { "id": "kitchen", "label": "🏡 Modern Kitchen", "prompt": "a bright lived-in modern home kitchen with coffee maker and island counter" },
+        { "id": "living_room", "label": "🛋️ Living Room Couch", "prompt": "a cozy sunlit living room couch with throw blankets and window light" },
+        { "id": "backyard", "label": "🐕 Backyard / Dog Park", "prompt": "a sunny green suburban backyard or neighborhood dog park" },
+        { "id": "nature_porch", "label": "🌲 Rainy Porch / Nature Trail", "prompt": "a scenic rainy wooden porch or misty pine forest nature trail" },
+        { "id": "coffee_shop", "label": "☕ Coffee Shop", "prompt": "a bustling neighborhood indie coffee shop counter" },
+        { "id": "office", "label": "💻 Home Office / Zoom", "prompt": "a home office desk with laptop, monitor, and coffee mug" },
+        { "id": "car", "label": "🚗 Drive-Thru / Commute", "prompt": "inside a parked car at a suburban drive-thru or morning commute" },
+        { "id": "auto", "label": "✨ Auto-Pick Setting", "prompt": "a fresh, authentic everyday setting matching the moment" }
+      ],
+      "reel_tones": [
+        { "id": "wholesome", "label": "❤️ Wholesome & Cozy", "prompt": "warm, heartwarming, laugh-out-loud relatable everyday humor" },
+        { "id": "satire", "label": "😂 Playful Satire", "prompt": "playful satire, witty roasting, and sharp comebacks" },
+        { "id": "deadpan", "label": "😏 Deadpan Twist", "prompt": "stone-faced deadpan sarcasm with an unexpected punchline twist" },
+        { "id": "dramatic", "label": "😱 Chaotic / Dramatic", "prompt": "hilarious over-the-top dramatic reactions over a tiny everyday issue" }
+      ],
+      "concert": {
+        "instruments_visual": "electric guitar, live drums, bass, and stage keyboards",
+        "instruments_suno": "live electric guitar, punchy drums, stadium bass",
+        "venues": [
+          "Indoor Concert",
+          "Outdoor Concert",
+          "Festival Concert",
+          "Unplugged / Rooftop Live",
+          "Jam Session",
+          "Beach Concert",
+          "Jazz / Acoustic Club"
+        ],
+        "genres": [
+          "Rock-Pop Fusion",
+          "Indie Acoustic",
+          "Pop Anthem",
+          "Country / Americana",
+          "Hip-Hop / Rap",
+          "EDM / Festival",
+          "Jazz / Soul"
+        ]
+      }
+    },
+    "indian": {
+      "label": "🇮🇳 Indian",
+      "default_locale": "a middle-class Indian town neighborhood",
+      "locale_placeholder": "Auto: Indian middle-class town (or type e.g. Hyderabad, Vijayawada, Mumbai, Chennai...)",
+      "reel_categories": [
+        { "id": "couple", "label": "💑 Couple / Husband-Wife", "prompt": "relatable young Indian married couple (husband and wife in mid-20s) bantering" },
+        { "id": "family", "label": "👨‍👩‍👧 Family / Parents & Kids", "prompt": "relatable Indian middle-class parents and grown-up kid in a funny household debate" },
+        { "id": "office", "label": "💼 Office / IT & WFH", "prompt": "relatable young Indian IT coworkers on a busy workday or WFH call" },
+        { "id": "friends", "label": "👯 Friends / Roommates", "prompt": "two witty best friends / roommates bantering over chai or weekend plans" },
+        { "id": "pets", "label": "🐾 Pets & Animals", "prompt": "adorable expressive indie dog or house cat hilariously judging its Indian family at home" },
+        { "id": "weather_nature", "label": "🌧️ Monsoon & Nature", "prompt": "relatable monsoon rain, chai-and-pakoda weather mood, or cozy balcony rain moment" },
+        { "id": "solo_pov", "label": "🎭 Solo POV Rant", "prompt": "expressive solo creator delivering a relatable everyday Indian POV comedy rant" },
+        { "id": "plot_twist", "label": "🤯 Plot-Twist Mini Story", "prompt": "two characters caught in a clever everyday misunderstanding with a sharp comedic twist" }
+      ],
+      "reel_settings": [
+        { "id": "kitchen", "label": "🍳 Middle-Class Kitchen", "prompt": "a lived-in Indian middle-class kitchen during cooking or breakfast" },
+        { "id": "living_room", "label": "🛋️ Living Room / Sofa", "prompt": "a cozy Indian middle-class living room sofa during evening chai" },
+        { "id": "chai_stall", "label": "☕ Chai Stall / Balcony", "prompt": "a lively neighborhood chai stall or breezy apartment balcony" },
+        { "id": "office", "label": "💻 IT / WFH Desk", "prompt": "a home-office desk with laptop, headset, and steel coffee tumbler" },
+        { "id": "car", "label": "🚗 City Traffic / Car", "prompt": "inside a family car stuck in everyday city traffic" },
+        { "id": "shopping", "label": "🛍️ Grocery / Market", "prompt": "a bustling neighborhood grocery store or vegetable market" },
+        { "id": "auto", "label": "✨ Auto-Pick Setting", "prompt": "a fresh, authentic everyday Indian home or neighborhood setting" }
+      ],
+      "reel_tones": [
+        { "id": "satire", "label": "😂 Playful Satire & Roasting", "prompt": "playful satire, witty roasting, and sharp comebacks" },
+        { "id": "deadpan", "label": "😏 Deadpan Sarcastic Twist", "prompt": "stone-faced deadpan sarcasm with an unexpected punchline twist" },
+        { "id": "wholesome", "label": "❤️ Wholesome & Relatable", "prompt": "warm, sweet, laugh-out-loud relatable everyday humor" },
+        { "id": "dramatic", "label": "😱 Over-the-Top Dramatic", "prompt": "hilarious over-the-top dramatic reactions over a tiny everyday issue" }
+      ],
+      "concert": {
+        "instruments_visual": "electric guitar, drums, and Indian dhol/percussion",
+        "instruments_suno": "Indian dhol percussion, electric guitar riffs, live drums",
+        "venues": [
+          "Indoor Concert",
+          "Outdoor Concert",
+          "Festival Concert",
+          "Jam Session",
+          "Classical Concert",
+          "Cultural Concert",
+          "Unplugged / Rooftop Live",
+          "Beach Concert"
+        ],
+        "genres": [
+          "Rock-Pop Fusion",
+          "Film / Mass Beat",
+          "Classical Fusion",
+          "Indie Acoustic",
+          "EDM / Festival",
+          "Hip-Hop / Rap",
+          "Sufi / Soulful"
+        ]
+      }
+    },
+    "east_asian": {
+      "label": "🇯🇵 East Asian",
+      "default_locale": "a cozy modern Tokyo or Seoul neighborhood",
+      "locale_placeholder": "Auto: Modern Tokyo / Seoul neighborhood (or type e.g. Shibuya, Busan, Kyoto...)",
+      "reel_categories": [
+        { "id": "pets", "label": "🐾 Cats & Dogs (Pet POV)", "prompt": "super cute expressive Shiba Inu dog or fluffy house cat reacting hilariously to its owner" },
+        { "id": "weather_nature", "label": "🌸 Seasons & Cozy Rain", "prompt": "aesthetic everyday moment with cherry blossoms, cozy rain outside the window, or winter snow" },
+        { "id": "couple", "label": "💑 Couple Banter", "prompt": "relatable young couple sharing a funny, deadpan everyday slice-of-life moment" },
+        { "id": "office", "label": "💼 Office / Commute Life", "prompt": "relatable young office worker dealing with a funny workday or late-night convenience store run" },
+        { "id": "friends", "label": "👯 Friends / Cafe", "prompt": "two witty friends bantering at a cozy neighborhood cafe" },
+        { "id": "plot_twist", "label": "🤯 Plot-Twist Mini Story", "prompt": "clever slice-of-life misunderstanding with a sharp comedic twist" }
+      ],
+      "reel_settings": [
+        { "id": "kitchen", "label": "🍜 Cozy Apartment Kitchen", "prompt": "a neat, warm modern apartment kitchen counter with steaming bowls" },
+        { "id": "cat_cafe", "label": "🐾 Cat Cafe / Park", "prompt": "a bright cozy cat cafe or neighborhood park walkway" },
+        { "id": "konbini", "label": "🏪 Convenience Store / Street", "prompt": "outside a warmly lit neighborhood convenience store at dusk" },
+        { "id": "living_room", "label": "🛋️ Cozy Living Room", "prompt": "a minimalist sunlit apartment living room with low table" },
+        { "id": "office", "label": "💻 Desk / Cafe", "prompt": "a sleek neighborhood cafe table with iced coffee and laptop" },
+        { "id": "auto", "label": "✨ Auto-Pick Setting", "prompt": "a fresh, authentic everyday East Asian home or neighborhood setting" }
+      ],
+      "reel_tones": [
+        { "id": "wholesome", "label": "❤️ Wholesome Slice-of-Life", "prompt": "warm, charming, cozy slice-of-life humor" },
+        { "id": "deadpan", "label": "😏 Deadpan Comedic Twist", "prompt": "dry deadpan humor with an unexpected punchline" },
+        { "id": "satire", "label": "😂 Playful Banter", "prompt": "witty, snappy playful teasing and comebacks" },
+        { "id": "dramatic", "label": "😱 Anime-Style Overreaction", "prompt": "hilarious exaggerated shocked reactions over a tiny everyday moment" }
+      ],
+      "concert": {
+        "instruments_visual": "electric guitar, synth keyboards, bass, and crisp live drums",
+        "instruments_suno": "bright synth pop, electric guitar, tight live drums",
+        "venues": [
+          "Indoor Concert",
+          "Live House / Club",
+          "Festival Concert",
+          "Unplugged / Rooftop Live",
+          "Outdoor Concert"
+        ],
+        "genres": [
+          "Pop / Arena Anthem",
+          "City Pop / Synth",
+          "Indie Rock",
+          "Acoustic Ballad",
+          "EDM / Festival",
+          "Hip-Hop / R&B"
+        ]
+      }
+    },
+    "middle_east": {
+      "label": "🇦🇪 Middle East",
+      "default_locale": "a stylish modern Middle Eastern home",
+      "locale_placeholder": "Auto: Modern Middle Eastern home (or type e.g. Dubai, Riyadh, Amman, Cairo...)",
+      "reel_categories": [
+        { "id": "family", "label": "👨‍👩‍👧 Family & Hospitality", "prompt": "relatable warm family gathering with funny everyday hospitality or generation-gap banter" },
+        { "id": "couple", "label": "💑 Couple Comedy", "prompt": "relatable young married couple sharing witty everyday home banter" },
+        { "id": "pets", "label": "🐾 Pets & Cats", "prompt": "dramatic house cat hilariously judging its owners at home" },
+        { "id": "friends", "label": "☕ Friends & Majlis / Cafe", "prompt": "friends bantering over Arabic coffee and desserts at a lively cafe" },
+        { "id": "office", "label": "💼 Office & Business", "prompt": "relatable young professionals in a witty modern office moment" },
+        { "id": "weather_nature", "label": "🌅 Desert Sunset & Weather", "prompt": "cozy golden desert breeze or rare rainy day excitement" }
+      ],
+      "reel_settings": [
+        { "id": "living_room", "label": "🛋️ Modern Majlis / Lounge", "prompt": "a bright modern family living room with coffee tray and warm daylight" },
+        { "id": "kitchen", "label": "🍳 Home Kitchen", "prompt": "a sleek lived-in family kitchen during meal prep" },
+        { "id": "cafe", "label": "☕ Specialty Coffee Lounge", "prompt": "a stylish modern neighborhood specialty coffee lounge" },
+        { "id": "car", "label": "🚗 Evening Drive", "prompt": "inside a modern car during an evening city drive" },
+        { "id": "auto", "label": "✨ Auto-Pick Setting", "prompt": "a fresh authentic modern Middle Eastern everyday setting" }
+      ],
+      "reel_tones": [
+        { "id": "satire", "label": "😂 Playful Satire", "prompt": "witty, warm playful teasing and clever comebacks" },
+        { "id": "wholesome", "label": "❤️ Warm & Relatable", "prompt": "heartwarming, relatable family and everyday humor" },
+        { "id": "deadpan", "label": "😏 Deadpan Twist", "prompt": "dry deadpan humor with a sharp punchline" },
+        { "id": "dramatic", "label": "😱 Dramatic Reaction", "prompt": "hilarious over-the-top reactions to a tiny everyday moment" }
+      ],
+      "concert": {
+        "instruments_visual": "oud, darbuka percussion, electric guitar, and warm stage strings",
+        "instruments_suno": "modern Arabic pop fusion, oud melodies, darbuka groove, live strings",
+        "venues": [
+          "Indoor Concert",
+          "Desert / Outdoor Stage",
+          "Festival Concert",
+          "Unplugged / Acoustic Night"
+        ],
+        "genres": [
+          "Arabic Pop Fusion",
+          "Acoustic / Oud Fusion",
+          "EDM / Festival",
+          "Classical Orchestra",
+          "Indie / Soulful"
+        ]
+      }
+    }
+  }
+}

@@ -164,6 +164,9 @@ def build_storyboard_prompt(
     narrator: str = "auto",
     itinerary_days: int | None = None,
     itinerary_type: str = "",
+    static_camera: bool = False,
+    custom_script: str = "",
+    polish_script: bool = False,
 ) -> str:
     """Assemble the complete LLM storyboard instruction prompt from modular files under `prompts/`."""
     role_desc, type_focus = load_type_directive(video_type)
@@ -235,6 +238,35 @@ def build_storyboard_prompt(
             song_block = "\n" + song_tpl_path.read_text(encoding="utf-8").format(
                 song_title=sc_title, song_tags=sc_tags, song_duration=sc_dur, song_lyrics=sc_lyrics
             ).strip() + "\n\n"
+        vt = song_context.get("vocal_timeline") if isinstance(song_context.get("vocal_timeline"), dict) else {}
+        vt_segs = vt.get("segments") if isinstance(vt.get("segments"), list) else []
+        if vt_segs:
+            st_off = float(song_context.get("audio_start_time") or 0.0)
+            end_lim = st_off + float(sc_dur)
+            lines_vt = []
+            for seg in vt_segs:
+                s0 = float(seg.get("start_sec") or 0.0)
+                s1 = float(seg.get("end_sec") or 0.0)
+                if s1 <= st_off or s0 >= end_lim:
+                    continue
+                rel0 = max(0.0, s0 - st_off)
+                rel1 = min(float(sc_dur), s1 - st_off)
+                is_sg = bool(seg.get("is_singing"))
+                sgr = str(seg.get("singer") or ("vocalist" if is_sg else "instrumental"))
+                lyr = str(seg.get("lyrics") or "").strip()
+                lines_vt.append(
+                    f"  - [{rel0:.1f}s -> {rel1:.1f}s] {'SINGING (' + sgr + ')' if is_sg else 'INSTRUMENTAL / CROWD ONLY (NO SINGING)'}"
+                    + (f": \"{lyr[:120]}\"" if lyr else "")
+                )
+            if lines_vt:
+                song_block += (
+                    "EXACT MEASURED AUDIO TIMELINE (MANDATORY — NEVER MAKE SINGERS SING DURING INSTRUMENTAL SECTIONS!):\n"
+                    + "\n".join(lines_vt) + "\n"
+                    "- SYNCHRONIZE BOTH `keyframe_prompt` (starting image) AND `prompt` (video motion) to each measured audio segment so frame 0 matches the audio from the very first millisecond.\n"
+                    "- Whenever a scene falls in an `INSTRUMENTAL / CROWD ONLY` window (opening intro, mid-song guitar/drum break, or closing outro): in BOTH `keyframe_prompt` and `prompt`, the vocalist(s) MUST hold their microphones DOWN at waist/chest level with mouths CLOSED — walking across the stage, waving to the audience, bouncing/dancing to the beat, hyping the crowd, or cutting to the guitarist/drummer — NEVER holding the mic to their lips!\n"
+                    "- Whenever a scene falls in a `SINGING (male)` or `SINGING (female)` window: in BOTH `keyframe_prompt` and `prompt`, ONLY that specific singer holds the mic near their mouth with active lip movement; any non-singing partner keeps their mic DOWN and lips CLOSED.\n"
+                    "- Only during `SINGING (duet)` do both singers sing into their microphones together.\n\n"
+                )
 
     doc_block = ""
     wants_gps_map = False
@@ -327,7 +359,32 @@ def build_storyboard_prompt(
         f"{format_line}"
         f"{dur_rule}"
         f"{base_rules}\n\n"
-        "Return ONLY valid JSON with this exact schema (no markdown fences):\n"
+        + (
+            "\n\nAUTHENTIC STATIC SMARTPHONE REEL MODE (MANDATORY — REAL-LIFE REEL FRAMING):\n"
+            "- ZERO camera movement inside EVERY scene clip: NEVER write dolly, push-in, zoom, pan, tilt, track, crane, glide, or camera sweep in ANY `prompt` or `keyframe_prompt`.\n"
+            "- Every scene's `prompt` MUST explicitly start with: 'Locked-off static smartphone camera on counter/tripod, zero camera movement.'\n"
+            "- STATIC 2-ANGLE REEL EDIT (Option B): Use ONLY clean editorial cuts between scenes with two locked static angles: (1) eye-level medium two-shot showing both characters + the hero prop for setup/banter, and (2) locked slightly closer medium reaction shot on the punchline/deadpan face — keeping the EXACT same room wall, lighting, and 180-degree character positions (never popping back out awkwardly from a zoom).\n"
+            "- SMARTPHONE OPTICS & REAL HOME LIGHTING: 26mm smartphone wide lens with deep focus (natural lived-in background clearly visible, NO shallow DSLR cinema bokeh, NO dramatic golden-hour rim light or teal/orange movie grading). Use everyday indoor tubelight + natural window daylight.\n"
+            "- PHYSICAL BUSINESS CARRIES THE SCENE: Since the camera is static, characters MUST be mid-action from second 1 (gesturing with spatula/ladle, holding the dish, leaning on counter, eyebrow raise, deadpan stare, side-eye) with expressive facial acting and natural lip-sync.\n"
+            if static_camera and video_type == "skit"
+            else ""
+        )
+        + (
+            (
+                "\n\nUSER-PROVIDED CUSTOM SCRIPT / LYRICS (POLISH & MAKE PRODUCTION-READY MODE):\n"
+                "The user provided the draft script/lyrics below. PRESERVE their exact story, characters, facts, punchlines, and language, "
+                "while fixing grammar, tightening comedic/broadcast pacing, and refining line lengths for crisp natural voiceover/dialogue/singing delivery:\n"
+                f"\"\"\"\n{custom_script.strip()[:6000]}\n\"\"\"\n"
+                if polish_script
+                else "\n\nUSER-PROVIDED CUSTOM SCRIPT / LYRICS (STRICT VERBATIM MODE — MANDATORY):\n"
+                "The user provided the exact script/lyrics below. You MUST honor their exact dialogue, narration, or song lyrics WORD-FOR-WORD without rewriting, paraphrasing, or inventing replacement lines. "
+                "Your job is ONLY to divide it naturally into scenes and craft matching visual blocking, camera framing, expressions, lighting, and keyframes around their exact words:\n"
+                f"\"\"\"\n{custom_script.strip()[:6000]}\n\"\"\"\n"
+            )
+            if (custom_script or "").strip()
+            else ""
+        )
+        + "\nReturn ONLY valid JSON with this exact schema (no markdown fences):\n"
         "{\n"
         '  "title": "Short title",\n'
         '  "thumbnail_hook": "Punchy 3-6 word SPOILER-FREE curiosity question in the exact story language that creates suspense WITHOUT revealing the twist, secret, or answer to burn onto thumbnail.png",\n'

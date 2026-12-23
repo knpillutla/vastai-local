@@ -26,7 +26,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, File, HTTPException, Request, Response, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -426,7 +426,16 @@ def _discover_productions(user: dict[str, Any], force_sync: bool = False) -> lis
                 "resolution": str(sb.get("resolution") or rs.get("resolution") or "1080p"),
                 "languages": languages,
                 "scene_count": len(scenes),
-                "rendered_scenes": len([s for s in scene_mp4s if not s.name.endswith("_pip.mp4") and not re.search(r"_(telugu|hindi|english|tamil|kannada|malayalam|spanish|french|japanese)\.mp4$", s.name, re.I)]),
+                "rendered_scenes": min(
+                    len(scenes) or 999,
+                    len({
+                        m.group(1)
+                        for s in scene_mp4s
+                        if not s.name.endswith("_pip.mp4")
+                        and not re.search(r"_(telugu|hindi|english|tamil|kannada|malayalam|spanish|french|japanese)\.mp4$", s.name, re.I)
+                        and (m := re.match(r"^scene_0*(\d+)_", s.name, re.I))
+                    }),
+                ),
                 "map_count": len(map_mp4s),
                 "final_files": [f.name for f in final_mp4s],
                 "thumbnail_url": f"/api/media/{rel_id}/{thumb.name}" if thumb.exists() else None,
@@ -616,13 +625,30 @@ def _build_workflow_snapshot(folder: Path, user_root: Path, job: dict[str, Any] 
         {
             "id": "audio_music",
             "title": "Suno / BGM",
-            "steps": [
-                {
-                    "name": "Suno Song / Instrumental BGM",
-                    "status": _status(song_done or bgm_done, skipped=(not suno_wanted and not song_done and not bgm_done), active_hint="suno"),
-                    "expected_sec": 65 if (suno_wanted or song_done or bgm_done) else 0,
-                },
-            ],
+            "steps": (
+                [
+                    {
+                        "name": "Suno Song / Instrumental BGM",
+                        "status": _status(song_done or bgm_done, skipped=(not suno_wanted and not song_done and not bgm_done), active_hint="suno"),
+                        "expected_sec": 65 if (suno_wanted or song_done or bgm_done) else 0,
+                    },
+                ]
+                + (
+                    [
+                        {
+                            "name": "Vocal & Beat Timestamp Scan (Gemini Audio)",
+                            "status": _status(
+                                bool((sb.get("suno_song") or {}).get("vocal_timeline")) or (song_done and (len(keyframes) > 0 or len(scene_mp4s) > 0 or final_done)),
+                                skipped=not (vtype in ("concert", "music_video", "dance", "jam_session", "devotional") and (suno_wanted or song_done)),
+                                active_hint="vocal scan",
+                            ),
+                            "expected_sec": 4 if (vtype in ("concert", "music_video", "dance", "jam_session", "devotional") and (suno_wanted or song_done)) else 0,
+                        }
+                    ]
+                    if vtype in ("concert", "music_video", "dance", "jam_session", "devotional")
+                    else []
+                )
+            ),
         },
         {
             "id": "tts_narration",
@@ -635,9 +661,14 @@ def _build_workflow_snapshot(folder: Path, user_root: Path, job: dict[str, Any] 
                             "completed"
                             if any(p.name.startswith(f"scene_{i:02d}_narration") or p.name.startswith(f"scene_{i:02d}_dialogue") for p in tts_mp3s)
                             else (
-                                "skipped"
-                                if (len(keyframes) > 0 or len(scene_mp4s) > 0 or active_render_scene_num is not None or final_done)
-                                else ("in_progress" if job_running and ("edge-tts" in last_log.lower() or "character voice lock" in last_log.lower() or "studio tts" in last_log.lower()) else "not_started")
+                                "in_progress"
+                                if job_running and any(k in last_log.lower() for k in ("edge-tts", "character voice lock", "studio tts", "gemini", "narration", "voiceover", "pre-generating", "synthesiz"))
+                                else (
+                                    "skipped"
+                                    if (not job_running and (len(keyframes) > 0 or len(scene_mp4s) > 0 or final_done))
+                                    or (len(scene_mp4s) > 0 or active_render_scene_num is not None or final_done)
+                                    else "not_started"
+                                )
                             )
                         ),
                         "expected_sec": 2,
@@ -824,11 +855,39 @@ def _build_workflow_snapshot(folder: Path, user_root: Path, job: dict[str, Any] 
             if f.stat().st_size > 0:
                 stage_artifacts["tts_narration"].append({"name": f.name, "kind": "audio", "url": f"/api/media/{rel_id}/{f.name}"})
         vis_pngs = [f for f in sorted(folder.glob("*.png")) if f.stat().st_size > 0 and not re.search(r"_var_\d+\.png$", f.name, re.I)]
+        def _png_res_label(p: Path) -> tuple[str, str]:
+            try:
+                with p.open("rb") as fh:
+                    hdr = fh.read(24)
+                if len(hdr) >= 24 and hdr[:8] == b"\x89PNG\r\n\x1a\n":
+                    w = int.from_bytes(hdr[16:20], "big")
+                    h = int.from_bytes(hdr[20:24], "big")
+                    hi = max(w, h)
+                    lbl = "4K" if hi >= 3200 else ("1080p" if hi >= 1344 else ("720p" if hi >= 960 else f"{w}x{h}"))
+                    return lbl, f"{w}x{h}"
+            except Exception:
+                pass
+            return "", ""
+
+        _default_img_model = str(rs.get("image_backend") or ("fal_zimage" if str(rs.get("studio_mode") or "").lower() == "test" else "gemini")).lower()
+        if _default_img_model in ("auto", "gemini_flash", "gemini-3.1-flash-image"):
+            _default_img_model = "gemini"
+        elif _default_img_model == "fal_zimage":
+            _default_img_model = "zimage"
+        _default_edit_model = str(rs.get("edit_backend") or _default_img_model).lower()
+        if _default_edit_model in ("auto", "gemini_flash"):
+            _default_edit_model = "gemini"
+
         _fill_mtime_deltas([f for f in vis_pngs if f.name.startswith("scene_")], max_delta=180.0)
         for f in vis_pngs:
+            _rlbl, _rdim = _png_res_label(f)
+            _imodel = _default_edit_model if (f.name.startswith("scene_") and not is_doc) else _default_img_model
             stage_artifacts["visual_assets"].append({
                 "name": f.name, "kind": "image", "url": f"/api/media/{rel_id}/{f.name}",
                 "elapsed_sec": artifact_timings.get(f.name),
+                "res_label": _rlbl,
+                "res_dim": _rdim,
+                "model_used": _imodel,
             })
         # Show base rendered 1080p scene clips + 1 primary PiP preview per scene (hide duplicate intermediate localized clips)
         _lang_re = re.compile(r"^scene_\d+_(?:english|telugu|hindi|tamil|kannada|malayalam|marathi|bengali|spanish|french|german|japanese|korean|arabic)\.mp4$", re.I)
@@ -905,12 +964,33 @@ def _build_workflow_snapshot(folder: Path, user_root: Path, job: dict[str, Any] 
             if len(t_mt) >= 2 and 1 <= (max(t_mt) - min(t_mt)) <= 1800:
                 stage_actual_sec["tts_narration"] = round(max(t_mt) - min(t_mt), 1)
 
-        # Assembly actual time: final_story mtime - last scene mp4 mtime
-        if stage_artifacts["assembly"] and scene_mp4s:
-            fin_mt = max((folder / a["name"]).stat().st_mtime for a in stage_artifacts["assembly"] if (folder / a["name"]).exists())
-            sc_mt = max(p.stat().st_mtime for p in scene_mp4s if p.exists())
-            if 1 <= (fin_mt - sc_mt) <= 1800:
-                stage_actual_sec["assembly"] = round(fin_mt - sc_mt, 1)
+        # Assembly actual time: SUM all base assembly steps (stitch + BGM mix + upscale), never overwrite with last clip!
+        asm_sum = 0.0
+        for ln in all_job_logs:
+            for pat in (
+                r"Stitched .*? in\s+([\d.]+)s",
+                r"BGM mix done in\s+([\d.]+)s",
+                r"Upscaled .*? in\s+([\d.]+)s",
+                r"Muxed studio-quality audio .*? in\s+([\d.]+)s",
+            ):
+                m_asm = re.search(pat, ln)
+                if m_asm:
+                    asm_sum += float(m_asm.group(1))
+        if asm_sum >= 1.0:
+            stage_actual_sec["assembly"] = round(asm_sum, 1)
+        elif stage_artifacts["assembly"] and scene_mp4s:
+            base_finals = [
+                folder / a["name"]
+                for a in stage_artifacts["assembly"]
+                if a["name"] in ("final_story.mp4", "final_story_with_bgm.mp4") and (folder / a["name"]).exists()
+            ]
+            if not base_finals:
+                base_finals = [folder / a["name"] for a in stage_artifacts["assembly"] if (folder / a["name"]).exists()]
+            if base_finals:
+                fin_mt = max(p.stat().st_mtime for p in base_finals)
+                sc_mt = max(p.stat().st_mtime for p in scene_mp4s if p.exists())
+                if 1 <= (fin_mt - sc_mt) <= 3600:
+                    stage_actual_sec["assembly"] = round(fin_mt - sc_mt, 1)
 
     # Add stage-level status, artifact count & live elapsed seconds for horizontal pipeline cards
     jid_key = str((job or {}).get("job_id") or rel_id or "")
@@ -973,13 +1053,18 @@ def _build_workflow_snapshot(folder: Path, user_root: Path, job: dict[str, Any] 
         len(sc.get("shots")) if isinstance(sc.get("shots"), list) and sc.get("shots") else 1
         for sc in scenes if isinstance(sc, dict)
     ) or n_scenes
+    _n_multi_scenes = sum(1 for sc in scenes if isinstance(sc, dict) and isinstance(sc.get("shots"), list) and len(sc["shots"]) > 1)
+    _shot_mp4s_done = sum(1 for a in stage_artifacts["video_render"] if "_shot_" in a["name"])
+    _stitched_mp4s_done = sum(1 for a in stage_artifacts["video_render"] if "_shot_" not in a["name"] and not a["name"].endswith("_pip.mp4"))
+    _thumb_cnt = sum(1 for a in stage_artifacts["visual_assets"] if a["name"].startswith("thumbnail"))
+    _kf_cnt = len(stage_artifacts["visual_assets"]) - _thumb_cnt
     stage_artifact_targets = {
         "pre_production": 2,
         "audio_music": 1 if suno_wanted else 0,
         "tts_narration": n_scenes * max(1, len([x for x in str(rs.get("language") or "English").split(",") if x.strip()])),
-        "visual_assets": max(expected_shots_total, len(stage_artifacts["visual_assets"])),
+        "visual_assets": max(_kf_cnt + _thumb_cnt, expected_shots_total + (1 if thumb_done else 0)),
         "video_render": max(
-            (expected_shots_total + sum(1 for sc in scenes if isinstance(sc, dict) and isinstance(sc.get("shots"), list) and len(sc["shots"]) > 1)),
+            (expected_shots_total + _n_multi_scenes),
             len(stage_artifacts["video_render"]),
         ),
         "assembly": max(
@@ -988,8 +1073,16 @@ def _build_workflow_snapshot(folder: Path, user_root: Path, job: dict[str, Any] 
         ),
         "publish_channel": max(2, len(stage_artifacts["publish_channel"])),
     }
+    stage_breakdowns = {
+        "visual_assets": f"{_kf_cnt} imgs + {_thumb_cnt} thumb" if _thumb_cnt else f"{_kf_cnt} imgs",
+        "video_render": f"{_shot_mp4s_done}/{expected_shots_total} shots + {_stitched_mp4s_done}/{_n_multi_scenes} stitched" if _n_multi_scenes else f"{len(stage_artifacts['video_render'])}/{n_scenes} scenes",
+    }
     for sg in stages:
-        sg["expected_artifacts"] = max(int(sg.get("artifact_count") or 0), int(stage_artifact_targets.get(sg["id"], 0))) if sg["status"] != "skipped" else 0
+        if sg["status"] == "completed":
+            sg["expected_artifacts"] = int(sg.get("artifact_count") or 0)
+        else:
+            sg["expected_artifacts"] = max(int(sg.get("artifact_count") or 0), int(stage_artifact_targets.get(sg["id"], 0))) if sg["status"] != "skipped" else 0
+        sg["artifact_breakdown"] = stage_breakdowns.get(sg["id"], "")
     try:
         hist_etas = pg_db.get_stage_eta_averages(
             vtype,
@@ -1093,10 +1186,13 @@ def _build_workflow_snapshot(folder: Path, user_root: Path, job: dict[str, Any] 
             "languages": _eff_langs,
             "style": str(_rs_val("style") or "realistic"),
             "image_backend": _eff_img,
-            "edit_backend_image": str(_rs_val("edit_backend_image") or "flux"),
+            "edit_backend_image": str(_rs_val("edit_backend_image") or "gemini"),
             "suno": bool(rs.get("suno") or rs.get("suno_bgm") or rs.get("suno_song") or _jrp.get("suno")),
             "tts_narrator": str(_rs_val("tts_narrator") or ""),
             "tts_dialogue": rs.get("tts_dialogue") if "tts_dialogue" in rs else _jrp.get("tts_dialogue"),
+            "static_camera": bool(rs.get("static_camera") if "static_camera" in rs else _jrp.get("static_camera", False)),
+            "has_custom_script": bool(rs.get("custom_script_file") or _jrp.get("has_custom_script")),
+            "polish_script": bool(rs.get("polish_script") if "polish_script" in rs else _jrp.get("polish_script", False)),
             "location": ", ".join(x for x in [_rs_val("city"), _rs_val("country"), _rs_val("region"), _rs_val("continent")] if x),
             "create_short": bool(rs.get("create_short") if "create_short" in rs else _jrp.get("create_short")),
         },
@@ -1117,7 +1213,18 @@ def _build_workflow_snapshot(folder: Path, user_root: Path, job: dict[str, Any] 
         ],
         "status": (job or {}).get("status") or ("completed" if final_done else "idle"),
         "progress_pct": pct,
-        "elapsed_sec": job_elapsed,
+        "elapsed_sec": (
+            job_elapsed
+            if job_running and job_elapsed > 0
+            else round(
+                max(
+                    sum(float(s.get("elapsed_sec") or 0) for s in stages),
+                    float((pg_prod or {}).get("process_sec") or 0),
+                    job_elapsed,
+                ),
+                1,
+            )
+        ),
         "expected_total_sec": total_expected,
         "active_shot": (
             (lambda: (
@@ -1127,10 +1234,19 @@ def _build_workflow_snapshot(folder: Path, user_root: Path, job: dict[str, Any] 
                     "image_elapsed_sec": _img_el,
                     "image_expected_sec": _img_exp,
                 })(
-                    # Live video shot elapsed: latest "[ 34.2s] status=running" from LTX poller or live per-clip timer
+                    # Live video shot elapsed: scan reversed logs ONLY back to the latest shot/scene boundary so
+                    # a newly started clip NEVER inherits the previous clip's final "[ 240.0s] status=running" time!
                     max(
                         next(
-                            (round(float(m.group(1)), 1) for ln in reversed(all_job_logs[-12:]) if (m := re.search(r"\[\s*([\d.]+)s\]\s*status=(?:running|queued)", ln))),
+                            (
+                                round(float(m.group(1)), 1)
+                                for ln in (
+                                    lambda _lines: (
+                                        _lines[:next((i for i, l in enumerate(_lines) if any(b in l for b in ("MP4 done", "Rendering Scene", "Rendering Multi-Shot", "Submitted!"))), len(_lines))]
+                                    )
+                                )(list(reversed(all_job_logs[-20:])))
+                                if (m := re.search(r"\[\s*([\d.]+)s\]\s*status=(?:running|queued)", ln))
+                            ),
                             0.0,
                         ),
                         round(time.time() - _SHOT_START_TS.setdefault((jid_key, "video", len(scene_mp4s)), time.time()), 1) if job_running and active_render_scene_num is not None else 0.0,
@@ -1155,6 +1271,19 @@ def _build_workflow_snapshot(folder: Path, user_root: Path, job: dict[str, Any] 
         "previews": previews,
         "logs": (job or {}).get("logs", [])[-60:],
         "error": (job or {}).get("error"),
+        "error_message": (
+            str((job or {}).get("error") or "").strip()
+            or next(
+                (
+                    ln.strip()
+                    for ln in reversed(all_job_logs)
+                    if any(k in ln for k in ("RuntimeError:", "HTTP Error", "ValueError:", "URLError:", "CalledProcessError:", "Pre-Production aborted", "Error:"))
+                ),
+                "",
+            )
+            if (job and job.get("status") == "failed")
+            else ""
+        ),
     }
 
 
@@ -1181,6 +1310,9 @@ class CreateProductionReq(BaseModel):
     narrator: str = "auto"
     tts_narrator: str = "gemini"
     tts_dialogue: bool | None = None
+    static_camera: bool = False
+    custom_script: str = ""
+    polish_script: bool = False
     studio_mode: str = "test"
     deep_auto: bool = False
     max_duration: int = 1500
@@ -1188,7 +1320,7 @@ class CreateProductionReq(BaseModel):
     character_mode: str = "create"
     ref_character_ids: list[str] = Field(default_factory=list)
     image_backend: str = ""
-    edit_backend_image: str = "flux"
+    edit_backend_image: str = "gemini"
     map_style: str = "dark"
     map_overlay: str = "auto"
     upscale: str = "none"
@@ -1396,6 +1528,414 @@ def _sync_running_worker_jobs(user: dict[str, Any]) -> None:
         pass
 
 
+class CulturePresetUpsertReq(BaseModel):
+    code: str
+    label: str
+    languages: list[str] = Field(default_factory=list)
+    sort_order: int = 100
+    payload: dict[str, Any] = Field(default_factory=dict)
+
+
+def _presets_json_path() -> Path:
+    return Path(__file__).resolve().parent / "presets" / "culture_presets.json"
+
+
+@app.get("/api/presets")
+def api_presets() -> dict[str, Any]:
+    """Return culture & audience presets from PostgreSQL (auto-seeded from JSON, with JSON fallback)."""
+    return pg_db.list_culture_presets(_presets_json_path())
+
+
+@app.post("/api/presets")
+def api_upsert_preset(req: CulturePresetUpsertReq) -> dict[str, Any]:
+    ok = pg_db.upsert_culture_preset(
+        code=req.code,
+        label=req.label,
+        languages=req.languages,
+        payload=req.payload,
+        sort_order=req.sort_order,
+    )
+    if not ok:
+        raise HTTPException(status_code=500, detail="PostgreSQL unavailable or invalid preset code")
+    return {"ok": True, "presets": pg_db.list_culture_presets(_presets_json_path())}
+
+
+@app.delete("/api/presets/{code}")
+def api_delete_preset(code: str) -> dict[str, Any]:
+    ok = pg_db.delete_culture_preset(code)
+    return {"ok": ok, "presets": pg_db.list_culture_presets(_presets_json_path())}
+
+
+@app.post("/api/presets/reset")
+def api_reset_presets() -> dict[str, Any]:
+    return {"ok": True, "presets": pg_db.reset_culture_presets_from_json(_presets_json_path(), clear_existing=True)}
+
+
+class UserPrefsReq(BaseModel):
+    selected_cultures: list[str] = Field(default_factory=list)
+    selected_languages: list[str] = Field(default_factory=list)
+
+
+class OrganizationUpsertReq(BaseModel):
+    id: str
+    name: str
+    org_type: str = "enterprise"
+    plan: str = "enterprise"
+    domain: str = ""
+    sso_provider: str = "none"
+    sso_config: dict[str, Any] = Field(default_factory=dict)
+    default_role_code: str = "user"
+
+
+class RoleUpsertReq(BaseModel):
+    code: str
+    name: str
+    org_id: str | None = None
+    max_cultures: int = 2
+    max_languages: int = 3
+    allowed_tabs: list[str] = Field(default_factory=list)
+    can_manage_presets: bool = False
+    can_manage_users: bool = False
+    permissions: dict[str, list[str]] = Field(default_factory=dict)
+    sort_order: int = 50
+
+
+class AdminUserUpdateReq(BaseModel):
+    role_code: str
+    org_id: str | None = None
+    selected_cultures: list[str] | None = None
+    selected_languages: list[str] | None = None
+    max_cultures_override: int | None = None
+    max_languages_override: int | None = None
+
+
+def _require_admin_user() -> dict[str, Any]:
+    u = _get_current_user()
+    if not u:
+        raise HTTPException(status_code=401, detail="Not signed in")
+    acc = pg_db.get_user_effective_access(str(u.get("email") or ""))
+    if not acc.get("can_manage_users"):
+        raise HTTPException(status_code=403, detail="Super Admin access required")
+    return acc
+
+
+@app.get("/api/me/access")
+def api_me_access() -> dict[str, Any]:
+    u = _get_current_user()
+    if not u:
+        raise HTTPException(status_code=401, detail="Not signed in")
+    return pg_db.get_user_effective_access(str(u.get("email") or ""))
+
+
+@app.post("/api/me/preferences")
+def api_me_preferences(req: UserPrefsReq) -> dict[str, Any]:
+    u = _get_current_user()
+    if not u:
+        raise HTTPException(status_code=401, detail="Not signed in")
+    acc = pg_db.update_user_preferences(
+        str(u.get("email") or ""),
+        req.selected_cultures,
+        req.selected_languages,
+    )
+    return {"ok": True, "access": acc}
+
+
+@app.get("/api/admin/rbac")
+def api_admin_rbac() -> dict[str, Any]:
+    _require_admin_user()
+    return {
+        "organizations": pg_db.ensure_default_organizations(),
+        "roles": pg_db.ensure_default_roles(),
+        "users": pg_db.list_all_users_rbac(),
+        "all_tabs": pg_db.ALL_STUDIO_TABS,
+    }
+
+
+@app.post("/api/admin/organizations")
+def api_admin_upsert_org(req: OrganizationUpsertReq) -> dict[str, Any]:
+    _require_admin_user()
+    ok = pg_db.upsert_organization(
+        org_id=req.id,
+        name=req.name,
+        org_type=req.org_type,
+        plan=req.plan,
+        domain=req.domain,
+        sso_provider=req.sso_provider,
+        sso_config=req.sso_config,
+        default_role_code=req.default_role_code,
+    )
+    if not ok:
+        raise HTTPException(status_code=400, detail="Invalid organization ID or DB unavailable")
+    return {"ok": True, "organizations": pg_db.ensure_default_organizations()}
+
+
+@app.delete("/api/admin/organizations/{org_id}")
+def api_admin_delete_org(org_id: str) -> dict[str, Any]:
+    _require_admin_user()
+    ok = pg_db.delete_organization(org_id)
+    return {"ok": ok, "organizations": pg_db.ensure_default_organizations()}
+
+
+@app.post("/api/admin/roles")
+def api_admin_upsert_role(req: RoleUpsertReq) -> dict[str, Any]:
+    _require_admin_user()
+    ok = pg_db.upsert_role(
+        code=req.code,
+        name=req.name,
+        max_cultures=req.max_cultures,
+        max_languages=req.max_languages,
+        allowed_tabs=req.allowed_tabs,
+        can_manage_presets=req.can_manage_presets,
+        can_manage_users=req.can_manage_users,
+        permissions=req.permissions,
+        org_id=req.org_id,
+        sort_order=req.sort_order,
+    )
+    if not ok:
+        raise HTTPException(status_code=400, detail="Invalid role code or DB unavailable")
+    return {"ok": True, "roles": pg_db.ensure_default_roles()}
+
+
+@app.delete("/api/admin/roles/{code}")
+def api_admin_delete_role(code: str) -> dict[str, Any]:
+    _require_admin_user()
+    ok = pg_db.delete_role(code)
+    return {"ok": ok, "roles": pg_db.ensure_default_roles()}
+
+
+@app.post("/api/admin/users/{email:path}")
+def api_admin_update_user(email: str, req: AdminUserUpdateReq) -> dict[str, Any]:
+    _require_admin_user()
+    ok = pg_db.admin_update_user_rbac(
+        email=email,
+        role_code=req.role_code,
+        org_id=req.org_id,
+        selected_cultures=req.selected_cultures,
+        selected_languages=req.selected_languages,
+        max_cultures_override=req.max_cultures_override,
+        max_languages_override=req.max_languages_override,
+    )
+    return {"ok": ok, "users": pg_db.list_all_users_rbac()}
+
+
+class AskLuminaReq(BaseModel):
+    message: str
+    history: list[dict[str, str]] = Field(default_factory=list)
+    view: str = "dashboard"
+    production_id: str = ""
+    include_visuals: bool = False
+
+
+def _extract_contact_sheet_b64(folder: Path) -> tuple[str, str]:
+    """Extract a compact 3x3 JPEG contact sheet (base64) from the production's final MP4 or keyframes."""
+    import base64
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg or not folder.exists():
+        return "", ""
+    vid = None
+    for cand in ("final_story_with_bgm.mp4", "final_story.mp4"):
+        p = folder / cand
+        if p.exists() and p.stat().st_size > 10_000:
+            vid = p
+            break
+    if vid is None:
+        mp4s = sorted(folder.glob("scene_*.mp4"))
+        if mp4s:
+            vid = mp4s[0]
+    if vid is not None:
+        try:
+            pr = subprocess.check_output(
+                ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", str(vid)],
+                timeout=8,
+            ).decode().strip()
+            dur = max(1.0, float(pr or 10.0))
+            fps = max(0.05, min(2.0, 9.0 / dur))
+            tmp_jpg = folder / ".ask_lumina_sheet.jpg"
+            subprocess.run(
+                [ffmpeg, "-y", "-nostdin", "-loglevel", "error", "-i", str(vid), "-vf", f"fps={fps:.4f},scale=360:-1,tile=3x3", "-frames:v", "1", "-q:v", "5", str(tmp_jpg)],
+                check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20,
+            )
+            if tmp_jpg.exists() and tmp_jpg.stat().st_size > 1000:
+                b64 = base64.b64encode(tmp_jpg.read_bytes()).decode("ascii")
+                tmp_jpg.unlink(missing_ok=True)
+                return b64, f"3x3 video contact sheet sampled evenly across {vid.name} ({dur:.1f}s)"
+        except Exception:
+            pass
+    # Fallback before video render completes: stitch up to 4 scene keyframes into a 2x2 contact sheet!
+    kfs = sorted(folder.glob("scene_*_keyframe*.png"))[:4]
+    if kfs:
+        try:
+            tmp_jpg = folder / ".ask_lumina_kfs.jpg"
+            cmd = [ffmpeg, "-y", "-nostdin", "-loglevel", "error"]
+            for kf in kfs:
+                cmd += ["-i", str(kf)]
+            if len(kfs) == 1:
+                cmd += ["-vf", "scale=640:-1", "-q:v", "5", str(tmp_jpg)]
+            else:
+                cols = 2
+                rows = 1 if len(kfs) == 2 else 2
+                fc = "".join(f"[{i}:v]scale=480:270:force_original_aspect_ratio=decrease,pad=480:270:(ow-iw)/2:(oh-ih)/2[v{i}];" for i in range(len(kfs)))
+                fc += "".join(f"[v{i}]" for i in range(len(kfs))) + f"xstack=inputs={len(kfs)}:layout=0_0|480_0" + ("|0_270" if len(kfs) >= 3 else "") + ("|480_270" if len(kfs) >= 4 else "") + "[out]"
+                cmd += ["-filter_complex", fc, "-map", "[out]", "-q:v", "5", str(tmp_jpg)]
+            subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+            if tmp_jpg.exists() and tmp_jpg.stat().st_size > 1000:
+                b64 = base64.b64encode(tmp_jpg.read_bytes()).decode("ascii")
+                tmp_jpg.unlink(missing_ok=True)
+                return b64, f"visual grid of {len(kfs)} generated scene keyframes"
+        except Exception:
+            pass
+    return "", ""
+
+
+@app.post("/api/ask-lumina")
+def api_ask_lumina(req: AskLuminaReq) -> dict[str, Any]:
+    """Context-aware multimodal AI Producer, Visual Critic, Fact-Checker & Prompt Engineer powered by Gemini."""
+    user = _get_current_user()
+    if not user:
+        raise HTTPException(status_code=401, detail="Not signed in")
+    msg = (req.message or "").strip()
+    if not msg:
+        raise HTTPException(status_code=400, detail="Message is required")
+
+    cfg = load_config(DEFAULT_CONFIG_PATH)
+    gemini_key = str((cfg.get("llm") or {}).get("gemini_api_key") or os.getenv("GEMINI_API_KEY") or "").strip()
+    if not gemini_key:
+        raise HTTPException(status_code=503, detail="Gemini API key not configured in config.toml")
+
+    # Build rich context from the current screen, library & active production
+    ctx_parts = [f"Active Screen: {req.view}"]
+    user_root = _get_user_root(user)
+    try:
+        em = str(user.get("email") or "").strip().lower()
+        all_prods = pg_db.list_productions(em) if em else []
+        if all_prods:
+            prod_summary = [
+                {
+                    "id": p.get("rel_id"),
+                    "title": p.get("title"),
+                    "type": p.get("video_type"),
+                    "status": p.get("status"),
+                    "scenes": f"{p.get('rendered_scenes', 0)}/{p.get('scene_count', 0)}",
+                    "runtime_sec": p.get("runtime_sec"),
+                    "published": bool(p.get("published")),
+                }
+                for p in all_prods[:20]
+            ]
+            ctx_parts.append(f"User's Productions Library ({len(all_prods)} total): {json.dumps(prod_summary, ensure_ascii=False)}")
+    except Exception:
+        pass
+    img_b64 = ""
+    img_note = ""
+    wants_visual = bool(req.include_visuals) or any(
+        w in msg.lower() for w in ("evaluate", "review", "visual", "look", "frame", "video", "continuity", "lip sync", "quality", "critique", "inspect")
+    )
+
+    if req.production_id:
+        folder = (user_root / req.production_id).resolve()
+        if not str(folder).startswith(str(user_root.resolve())):
+            folder = None
+        if folder and folder.exists():
+            ctx_parts.append(f"Active Production Folder: {folder.name}")
+            rs_p = folder / "run_settings.json"
+            if rs_p.exists():
+                try:
+                    rs = json.loads(rs_p.read_text(encoding="utf-8"))
+                    ctx_parts.append(f"Run Settings: {json.dumps({k: rs.get(k) for k in ('video_type','doc_mode','style','language','languages','video_format','resolution','total_duration','static_camera','suno','suno_bgm','theme') if rs.get(k) is not None}, ensure_ascii=False)}")
+                except Exception:
+                    pass
+            sb_p = folder / "storyboard.json"
+            if sb_p.exists():
+                try:
+                    sb = json.loads(sb_p.read_text(encoding="utf-8"))
+                    scenes_brief = [
+                        {
+                            "scene": sc.get("scene_number"),
+                            "title": sc.get("title"),
+                            "dur": sc.get("duration"),
+                            "narration": sc.get("narration", ""),
+                            "prompt": str(sc.get("prompt") or "")[:360],
+                        }
+                        for sc in (sb.get("scenes") or [])[:20]
+                    ]
+                    ctx_parts.append(f"Storyboard Title: {sb.get('title', '')}\nScenes ({len(sb.get('scenes') or [])}): {json.dumps(scenes_brief, ensure_ascii=False)}")
+                except Exception:
+                    pass
+            # Probe final MP4 specs if present
+            for cand in ("final_story_with_bgm.mp4", "final_story.mp4"):
+                fp = folder / cand
+                if fp.exists() and fp.stat().st_size > 10_000:
+                    try:
+                        pr = subprocess.check_output(
+                            ["ffprobe", "-v", "error", "-show_entries", "format=duration,size:stream=codec_type,width,height,duration", "-of", "json", str(fp)],
+                            timeout=6,
+                        ).decode()
+                        ctx_parts.append(f"Final MP4 ({cand}): {pr[:500]}")
+                    except Exception:
+                        pass
+                    break
+            if wants_visual:
+                img_b64, img_note = _extract_contact_sheet_b64(folder)
+                if img_note:
+                    ctx_parts.append(f"Attached Visual Evidence: {img_note}")
+
+    system_prompt = (
+        "You are **Ask Lumina**, the built-in AI Film Producer, Visual Critic, Fact-Checker, and Prompt Engineer inside **Lumina Studio** "
+        "(an enterprise AI Cinema SaaS powered by Gemini Flash Image, fal.ai Z-Image, LTX-2.5 1080p video + A2Vid lip-sync, Studio TTS, and Suno music).\n"
+        "Your capabilities:\n"
+        "1. **Evaluate Productions:** When a production & contact sheet are attached, give an honest, sharp director's critique (visual continuity, props, framing, factual accuracy, lip-sync/audio specs, and 2-3 concrete improvements).\n"
+        "2. **Fact-Check Documentaries:** Verify real-world geography, history, landmarks, and statistics; flag any hallucinations or inaccuracies clearly.\n"
+        "3. **Write Ready-to-Use Prompts & Scripts:** When a user asks for a prompt, script, lyrics, or YouTube title/hook, wrap the ready-to-paste prompt or script inside a clean fenced block (```prompt ... ``` or ```script ... ```) so the UI renders 1-click Copy / Use in Theme / Use as Script buttons!\n"
+        "   - For **Reels**: prefer static smartphone-on-counter framing, mid-action blocking, explicit hero props, and natural everyday dialogue.\n"
+        "   - For **Concerts**: never mention physical camera rigs like 'crane jib'; keep chorus on front-facing close-ups.\n"
+        "   - For **Documentaries**: BBC/NatGeo pure observational cinematography (zero AI presenters), real verified facts, crisp natural daylight.\n"
+        "4. **Answer App Questions:** Help users choose settings, understand stages, troubleshoot errors, or optimize GPU cost.\n"
+        "Keep answers concise, structured with clear bullet points, and directly actionable.\n\n"
+        "=== CURRENT WORKSPACE CONTEXT ===\n" + "\n".join(ctx_parts)
+    )
+
+    contents: list[dict[str, Any]] = []
+    for h in (req.history or [])[-10:]:
+        role = "model" if h.get("role") == "assistant" else "user"
+        txt = str(h.get("text") or "").strip()
+        if txt:
+            contents.append({"role": role, "parts": [{"text": txt[:2500]}]})
+
+    user_parts: list[dict[str, Any]] = [{"text": msg}]
+    if img_b64:
+        user_parts.append({"inline_data": {"mime_type": "image/jpeg", "data": img_b64}})
+    contents.append({"role": "user", "parts": user_parts})
+
+    body = {
+        "system_instruction": {"parts": [{"text": system_prompt}]},
+        "contents": contents,
+        "generationConfig": {"temperature": 0.6, "maxOutputTokens": 1800},
+    }
+
+    last_err = ""
+    for model_name in ("gemini-2.5-flash", "gemini-flash-latest"):
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={gemini_key}"
+        try:
+            http_req = urllib.request.Request(
+                url,
+                data=json.dumps(body).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(http_req, timeout=45) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            reply = data["candidates"][0]["content"]["parts"][0]["text"]
+            return {
+                "ok": True,
+                "reply": reply,
+                "model": model_name,
+                "inspected_visuals": bool(img_b64),
+                "visual_note": img_note,
+            }
+        except Exception as exc:
+            last_err = str(exc)
+    raise HTTPException(status_code=502, detail=f"Ask Lumina Gemini request failed: {last_err}")
+
+
 @app.get("/api/dashboard")
 def api_dashboard(request: Request, response: Response) -> dict[str, Any]:
     user = _get_current_user()
@@ -1454,6 +1994,48 @@ def api_dashboard(request: Request, response: Response) -> dict[str, Any]:
         if ch.get("connected"):
             plat = str(ch.get("platform") or "").lower()
             ch_by_platform[plat] = ch_by_platform.get(plat, 0) + 1
+
+    # Include recent running/failed jobs that aborted before creating a disk folder so they stay visible in the Productions list!
+    existing_folders = {str(p.get("folder") or "") for p in prods}
+    for jid, j in sorted(_ACTIVE_JOBS.items(), key=lambda kv: float(kv[1].get("started_ts") or 0), reverse=True):
+        if str(j.get("user_email") or "").lower() != user_email:
+            continue
+        jst = str(j.get("status") or "").lower()
+        if jst not in ("running", "failed"):
+            continue
+        jdir = str(j.get("story_dir") or "")
+        if jdir and jdir in existing_folders:
+            if jst == "failed":
+                for p in prods:
+                    if str(p.get("folder") or "") == jdir and p.get("status") != "completed":
+                        p["status"] = "failed"
+                        p["job_id"] = jid
+            continue
+        jlogs = j.get("logs") or []
+        err_msg = str(j.get("error") or "").strip() or next(
+            (ln.strip() for ln in reversed(jlogs) if any(k in ln for k in ("RuntimeError:", "HTTP Error", "Pre-Production aborted", "Error:"))),
+            "",
+        )
+        ui_in = j.get("user_inputs") or {}
+        prods.insert(
+            0,
+            {
+                "id": f"__job__{jid}",
+                "job_id": jid,
+                "title": str(j.get("title") or ui_in.get("theme") or jid)[:70],
+                "video_type": str(j.get("video_type") or ui_in.get("video_type") or "documentary"),
+                "status": "failed" if jst == "failed" else "in_progress",
+                "languages": [str(ui_in.get("language") or "English")],
+                "scene_count": 0,
+                "rendered_scenes": 0,
+                "runtime_sec": int(ui_in.get("total_duration") or 0),
+                "process_sec": round(max(0.0, float(j.get("ended_ts") or time.time()) - float(j.get("started_ts") or time.time())), 1),
+                "published": False,
+                "thumbnail_url": "",
+                "folder": jdir,
+                "error_message": err_msg,
+            },
+        )
 
     in_progress = [
         {"job_id": jid, "title": j.get("title"), "video_type": j.get("video_type"), "elapsed_sec": round(time.time() - j["started_ts"], 1)}
@@ -2293,7 +2875,7 @@ def _sync_reference_library(user: dict[str, Any], user_root: Path, udb: dict[str
     scan_dirs: list[tuple[Path, str]] = []
     if user_root.exists():
         for child in user_root.iterdir():
-            if not child.is_dir() or child.name in ("cache", "reference_library", ".lumina_credentials"):
+            if not child.is_dir() or child.name in ("cache", "reference_library", ".lumina_credentials", "_trash"):
                 continue
             if child.name in ("webseries", "series"):
                 for s_dir in child.iterdir():
@@ -2954,6 +3536,18 @@ def api_create_production(req: CreateProductionReq) -> dict[str, Any]:
         cmd.append("--tts-dialogue")
     elif req.tts_dialogue is False:
         cmd.append("--no-tts-dialogue")
+    if req.static_camera and req.video_type == "skit" and req.video_format == "short":
+        cmd.append("--static-camera")
+    custom_script_file_path = ""
+    if (req.custom_script or "").strip():
+        scripts_dir = user_root / "_scripts"
+        scripts_dir.mkdir(parents=True, exist_ok=True)
+        sf = scripts_dir / f"{job_id}_custom_script.txt"
+        sf.write_text(req.custom_script.strip() + "\n", encoding="utf-8")
+        custom_script_file_path = str(sf)
+        cmd += ["--custom-script-file", custom_script_file_path]
+        if req.polish_script:
+            cmd.append("--polish-script")
     if req.character_mode == "reuse" and req.ref_character_ids:
         udb_ref = _load_user_db(user)
         ref_items = _sync_reference_library(user, user_root, udb_ref)
@@ -3002,10 +3596,13 @@ def api_create_production(req: CreateProductionReq) -> dict[str, Any]:
                 "languages": list(req.languages or []),
                 "style": req.style,
                 "image_backend": eff_img_be or "auto",
-                "edit_backend_image": req.edit_backend_image.strip() or "flux",
+                "edit_backend_image": req.edit_backend_image.strip() or "gemini",
                 "suno": bool(req.suno or req.suno_bgm),
                 "tts_narrator": req.tts_narrator,
                 "tts_dialogue": req.tts_dialogue,
+                "static_camera": bool(req.static_camera and req.video_type == "skit" and req.video_format == "short"),
+                "has_custom_script": bool(custom_script_file_path),
+                "polish_script": bool(req.polish_script and custom_script_file_path),
                 "continent": req.continent.strip(),
                 "region": req.region.strip(),
                 "country": req.country.strip(),
@@ -3076,14 +3673,81 @@ def api_reassemble_final(prod_id: str) -> dict[str, Any]:
     return {"ok": True, "job_id": _launch_resume_job(user, folder, label=f"Reassemble: {folder.name}")}
 
 
+_TRASH_RETENTION_DEFAULT_DAYS = 7
+
+
+def _get_trash_retention_days() -> int:
+    """Read `[studio].trash_retention_days` live from config.toml (e.g. 7 or 30; default 7)."""
+    try:
+        cfg = load_config(DEFAULT_CONFIG_PATH)
+        val = int((cfg.get("studio") or {}).get("trash_retention_days", _TRASH_RETENTION_DEFAULT_DAYS))
+        return max(1, val)
+    except Exception:
+        return _TRASH_RETENTION_DEFAULT_DAYS
+
+
+def _get_trash_root(user_root: Path) -> Path:
+    troot = user_root / "_trash"
+    troot.mkdir(parents=True, exist_ok=True)
+    return troot
+
+
+def _folder_size_and_count(folder: Path) -> tuple[float, int]:
+    total_bytes = 0
+    count = 0
+    try:
+        for p in folder.rglob("*"):
+            if p.is_file() and p.name != ".deleted_meta.json":
+                count += 1
+                try:
+                    total_bytes += p.stat().st_size
+                except Exception:
+                    pass
+    except Exception:
+        pass
+    return round(total_bytes / (1024 * 1024), 1), count
+
+
+def _purge_expired_trash(user_root: Path) -> int:
+    """Permanently remove any trashed production older than _TRASH_RETENTION_DAYS (7 days)."""
+    troot = user_root / "_trash"
+    if not troot.exists():
+        return 0
+    now_ts = time.time()
+    cutoff = _get_trash_retention_days() * 86400
+    purged = 0
+    for item in list(troot.iterdir()):
+        if not item.is_dir():
+            continue
+        meta_path = item / ".deleted_meta.json"
+        del_ts = 0.0
+        if meta_path.exists():
+            try:
+                del_ts = float(json.loads(meta_path.read_text(encoding="utf-8")).get("deleted_at") or 0.0)
+            except Exception:
+                del_ts = 0.0
+        if del_ts <= 0:
+            try:
+                del_ts = item.stat().st_mtime
+            except Exception:
+                del_ts = now_ts
+        if (now_ts - del_ts) >= cutoff:
+            try:
+                shutil.rmtree(item, ignore_errors=True)
+                purged += 1
+            except Exception:
+                pass
+    return purged
+
+
 @app.delete("/api/productions/{prod_id:path}")
 def api_delete_production(prod_id: str) -> dict[str, Any]:
-    """Permanently delete a production folder and all its artifacts for the signed-in user."""
+    """Soft-delete a production by moving it into _trash/ for 7 days before automatic permanent purge."""
     user, user_root = _require_user()
     folder = (user_root / prod_id).resolve()
     if not folder.exists() or not folder.is_dir() or user_root not in folder.parents:
         raise HTTPException(status_code=404, detail="Production not found")
-    if folder.name in {"cache", "reference_library", ".lumina_credentials", "webseries", "series"}:
+    if folder.name in {"cache", "reference_library", ".lumina_credentials", "webseries", "series", "_trash"}:
         raise HTTPException(status_code=400, detail="Cannot delete protected studio folder.")
 
     # Stop any running job targeting this folder (both in local _ACTIVE_JOBS AND directly in lumina-story-worker!)
@@ -3110,7 +3774,53 @@ def api_delete_production(prod_id: str) -> dict[str, Any]:
             except Exception:
                 pass
 
-    shutil.rmtree(folder, ignore_errors=False)
+    # Extract title & video_type metadata before moving to _trash/
+    prod_title = folder.name
+    prod_vtype = "documentary"
+    sb_file = folder / "storyboard.json"
+    if sb_file.exists():
+        try:
+            sb_data = json.loads(sb_file.read_text(encoding="utf-8"))
+            prod_title = str(sb_data.get("title") or prod_title)
+            prod_vtype = str(sb_data.get("video_type") or prod_vtype)
+        except Exception:
+            pass
+    meta_file = folder / "production_meta.json"
+    if meta_file.exists():
+        try:
+            pm = json.loads(meta_file.read_text(encoding="utf-8"))
+            prod_title = str(pm.get("title") or prod_title)
+            prod_vtype = str(pm.get("video_type") or prod_vtype)
+        except Exception:
+            pass
+
+    troot = _get_trash_root(user_root)
+    safe_slug = re.sub(r"[^a-zA-Z0-9._-]+", "_", prod_id).strip("_") or folder.name
+    trash_id = f"{safe_slug}__{int(time.time())}"
+    trash_dest = troot / trash_id
+    shutil.move(str(folder), str(trash_dest))
+
+    now_ts = time.time()
+    ret_days = _get_trash_retention_days()
+    try:
+        (trash_dest / ".deleted_meta.json").write_text(
+            json.dumps(
+                {
+                    "trash_id": trash_id,
+                    "original_rel_id": prod_id,
+                    "title": prod_title,
+                    "video_type": prod_vtype,
+                    "deleted_at": now_ts,
+                    "expires_at": now_ts + (ret_days * 86400),
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+    except Exception:
+        pass
+
+    _purge_expired_trash(user_root)
     udb = _load_user_db(user)
     if isinstance(udb.get("published"), dict):
         udb["published"].pop(prod_id, None)
@@ -3119,7 +3829,112 @@ def api_delete_production(prod_id: str) -> dict[str, Any]:
         pg_db.delete_production(str(user.get("email") or ""), prod_id)
     except Exception:
         pass
-    return {"ok": True, "deleted": prod_id}
+    return {"ok": True, "trashed": prod_id, "trash_id": trash_id, "retention_days": ret_days}
+
+
+@app.get("/api/trash")
+def api_list_trash() -> dict[str, Any]:
+    """List soft-deleted productions in _trash/ after auto-purging any items older than configured retention days."""
+    user, user_root = _require_user()
+    ret_days = _get_trash_retention_days()
+    purged = _purge_expired_trash(user_root)
+    troot = user_root / "_trash"
+    items: list[dict[str, Any]] = []
+    now_ts = time.time()
+    if troot.exists():
+        for folder in sorted(troot.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
+            if not folder.is_dir():
+                continue
+            meta: dict[str, Any] = {}
+            mp = folder / ".deleted_meta.json"
+            if mp.exists():
+                try:
+                    meta = json.loads(mp.read_text(encoding="utf-8"))
+                except Exception:
+                    meta = {}
+            deleted_at = float(meta.get("deleted_at") or folder.stat().st_mtime)
+            expires_at = deleted_at + (ret_days * 86400)
+            days_left = max(0, int((expires_at - now_ts + 86399) // 86400))
+            size_mb, file_count = _folder_size_and_count(folder)
+            items.append(
+                {
+                    "trash_id": folder.name,
+                    "original_rel_id": str(meta.get("original_rel_id") or folder.name),
+                    "title": str(meta.get("title") or folder.name),
+                    "video_type": str(meta.get("video_type") or "documentary"),
+                    "deleted_at": deleted_at,
+                    "expires_at": expires_at,
+                    "days_left": days_left,
+                    "size_mb": size_mb,
+                    "file_count": file_count,
+                }
+            )
+    total_mb = round(sum(it["size_mb"] for it in items), 1)
+    return {
+        "items": items,
+        "count": len(items),
+        "total_mb": total_mb,
+        "retention_days": ret_days,
+        "auto_purged": purged,
+    }
+
+
+@app.post("/api/trash/{trash_id}/restore")
+def api_restore_trash_item(trash_id: str) -> dict[str, Any]:
+    """Restore a soft-deleted production from _trash/ back to active productions and re-sync Postgres."""
+    user, user_root = _require_user()
+    troot = _get_trash_root(user_root)
+    src = (troot / Path(trash_id).name).resolve()
+    if not src.exists() or not src.is_dir() or troot.resolve() not in src.parents:
+        raise HTTPException(status_code=404, detail="Deleted item not found in Trash")
+    mp = src / ".deleted_meta.json"
+    orig_rel = src.name.split("__")[0]
+    if mp.exists():
+        try:
+            meta = json.loads(mp.read_text(encoding="utf-8"))
+            orig_rel = str(meta.get("original_rel_id") or orig_rel)
+        except Exception:
+            pass
+    dest = (user_root / orig_rel).resolve()
+    if user_root.resolve() not in dest.parents:
+        dest = (user_root / Path(orig_rel).name).resolve()
+    if dest.exists():
+        dest = dest.parent / f"{dest.name}_restored_{int(time.time())}"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if mp.exists():
+        mp.unlink(missing_ok=True)
+    shutil.move(str(src), str(dest))
+    try:
+        _discover_productions(user, force_sync=True)
+    except Exception:
+        pass
+    return {"ok": True, "restored_id": dest.relative_to(user_root).as_posix()}
+
+
+@app.delete("/api/trash/{trash_id}")
+def api_purge_trash_item(trash_id: str) -> dict[str, Any]:
+    """Permanently delete a single item from _trash/."""
+    user, user_root = _require_user()
+    troot = _get_trash_root(user_root)
+    target = (troot / Path(trash_id).name).resolve()
+    if not target.exists() or not target.is_dir() or troot.resolve() not in target.parents:
+        raise HTTPException(status_code=404, detail="Deleted item not found in Trash")
+    shutil.rmtree(target, ignore_errors=False)
+    return {"ok": True, "purged": trash_id}
+
+
+@app.delete("/api/trash")
+def api_empty_trash() -> dict[str, Any]:
+    """Permanently delete all items in the signed-in user's _trash/ folder."""
+    user, user_root = _require_user()
+    troot = user_root / "_trash"
+    removed = 0
+    if troot.exists():
+        for item in list(troot.iterdir()):
+            if item.is_dir():
+                shutil.rmtree(item, ignore_errors=True)
+                removed += 1
+    return {"ok": True, "removed": removed}
 
 
 @app.post("/api/productions/{prod_id:path}/regenerate-artifact")
@@ -3349,41 +4164,69 @@ def api_get_timeline(prod_id: str) -> dict[str, Any]:
             ordered_clips.append(map_mp4s[idx])
         ordered_clips.append(sc_p)
 
+    sb_scenes = {int(s.get("scene_number") or 0): s for s in (sb.get("scenes") or []) if isinstance(s, dict)}
     cursor = 0.0
     for idx, clip_p in enumerate(ordered_clips):
         dur = _probe_media_duration(clip_p) or 5.0
         kind = "map" if clip_p.name.startswith("map_") else "scene"
+        sc_m = re.match(r"scene_(\d+)", clip_p.name)
+        sc_num = int(sc_m.group(1)) if sc_m else 0
+        sc_meta = sb_scenes.get(sc_num) or {}
+        thumb_url = ""
+        if sc_num > 0:
+            kf_cands = sorted(folder.glob(f"scene_{sc_num:02d}_keyframe*.png")) or sorted(folder.glob(f"scene_{sc_num:02d}_*.png"))
+            if kf_cands:
+                thumb_url = f"/api/media/{prod_id}/{kf_cands[0].name}"
         video_clips.append(
             {
                 "id": f"clip_{idx}",
                 "name": clip_p.name,
+                "label": str(sc_meta.get("title") or clip_p.stem),
+                "scene_num": sc_num,
                 "kind": kind,
                 "url": f"/api/media/{prod_id}/{clip_p.name}",
+                "thumb_url": thumb_url,
+                "filmstrip_url": f"/api/timeline-filmstrip/{prod_id}?clip={clip_p.name}",
                 "start": round(cursor, 2),
-                "duration": dur,
+                "duration": round(dur, 2),
                 "trim_start": 0.0,
-                "trim_end": dur,
+                "trim_end": round(dur, 2),
                 "speed": 1.0,
                 "volume": 1.0,
+                "muted": False,
+                "audio_offset_ms": 0,
+                "overlay_text": "",
                 "transition": "cut",
             }
         )
         cursor += dur
 
     audio_tracks = []
-    for aud_p in sorted(list(folder.glob("bgm*.mp3")) + list(folder.glob("song*.mp3")) + list(folder.glob("scene_*_narration*.mp3"))):
-        if aud_p.stat().st_size > 0:
-            audio_tracks.append(
-                {
-                    "name": aud_p.name,
-                    "kind": "bgm" if aud_p.name.startswith("bgm") else ("song" if aud_p.name.startswith("song") else "narration"),
-                    "url": f"/api/media/{prod_id}/{aud_p.name}",
-                    "duration": _probe_media_duration(aud_p),
-                }
-            )
+    seen_aud: set[str] = set()
+    aud_globs = (
+        list(folder.glob("bgm*.mp3"))
+        + list(folder.glob("song*.mp3"))
+        + list(folder.glob("suno*.mp3"))
+        + list(folder.glob("scene_*_dialogue*.mp3"))
+        + list(folder.glob("scene_*_narration*.mp3"))
+    )
+    for aud_p in sorted(aud_globs, key=lambda x: x.name):
+        if aud_p.name in seen_aud or aud_p.stat().st_size <= 0:
+            continue
+        seen_aud.add(aud_p.name)
+        low = aud_p.name.lower()
+        akind = "bgm" if low.startswith("bgm") else ("song" if (low.startswith("song") or low.startswith("suno")) else ("dialogue" if "dialogue" in low else "narration"))
+        audio_tracks.append(
+            {
+                "name": aud_p.name,
+                "kind": akind,
+                "url": f"/api/media/{prod_id}/{aud_p.name}",
+                "duration": round(_probe_media_duration(aud_p), 2),
+            }
+        )
 
     finals = [
-        {"name": f.name, "url": f"/api/media/{prod_id}/{f.name}", "duration": _probe_media_duration(f)}
+        {"name": f.name, "url": f"/api/media/{prod_id}/{f.name}?t={int(f.stat().st_mtime)}", "duration": round(_probe_media_duration(f), 2)}
         for f in sorted(folder.glob("final_story*.mp4"))
         if f.stat().st_size > 0
     ]
@@ -3398,6 +4241,92 @@ def api_get_timeline(prod_id: str) -> dict[str, Any]:
         "finals": finals,
         "total_duration": round(cursor, 2),
     }
+
+
+@app.post("/api/timeline-upload/{prod_id:path}")
+async def api_timeline_upload(prod_id: str, file: UploadFile = File(...), kind: str = Form("clip")) -> dict[str, Any]:
+    """Upload a custom video clip (.mp4/.mov/.webm) or sound/BGM (.mp3/.wav) into a production's Timeline Studio."""
+    user, user_root = _require_user()
+    folder = (user_root / prod_id).resolve()
+    if not folder.exists() or user_root not in folder.parents:
+        raise HTTPException(status_code=404, detail="Production not found")
+    raw_name = Path(file.filename or "upload.mp4").name
+    safe_stem = re.sub(r"[^a-zA-Z0-9_-]+", "_", Path(raw_name).stem).strip("_") or f"custom_{int(time.time())}"
+    ext = Path(raw_name).suffix.lower() or (".mp3" if kind == "audio" else ".mp4")
+    prefix = "bgm_custom_" if kind == "audio" else "scene_99_custom_"
+    dest = folder / f"{prefix}{safe_stem}_{int(time.time()) % 10000}{ext}"
+    data = await file.read()
+    dest.write_bytes(data)
+    dur = round(_probe_media_duration(dest) or 5.0, 2)
+    if kind == "audio":
+        return {
+            "ok": True,
+            "kind": "bgm",
+            "track": {
+                "name": dest.name,
+                "kind": "bgm",
+                "url": f"/api/media/{prod_id}/{dest.name}",
+                "duration": dur,
+            },
+        }
+    return {
+        "ok": True,
+        "kind": "clip",
+        "clip": {
+            "id": f"clip_{int(time.time() * 1000)}",
+            "name": dest.name,
+            "label": safe_stem.replace("_", " ").title(),
+            "scene_num": 99,
+            "kind": "scene",
+            "url": f"/api/media/{prod_id}/{dest.name}",
+            "thumb_url": "",
+            "filmstrip_url": f"/api/timeline-filmstrip/{prod_id}?clip={dest.name}",
+            "start": 0.0,
+            "duration": dur,
+            "trim_start": 0.0,
+            "trim_end": dur,
+            "speed": 1.0,
+            "volume": 1.0,
+            "muted": False,
+            "audio_offset_ms": 0,
+            "overlay_text": "",
+            "transition": "cut",
+        },
+    }
+
+
+@app.get("/api/timeline-filmstrip/{prod_id:path}")
+def api_timeline_filmstrip(prod_id: str, clip: str = ""):
+    """Generate and cache a continuous 12-frame horizontal JPEG filmstrip for NLE timeline scrubbing."""
+    user, user_root = _require_user()
+    folder = (user_root / prod_id).resolve()
+    if not folder.exists() or user_root not in folder.parents:
+        raise HTTPException(status_code=404, detail="Production not found")
+    clip_p = (folder / Path(clip).name).resolve()
+    if not clip_p.exists() or clip_p.parent != folder:
+        raise HTTPException(status_code=404, detail="Clip not found")
+    strip_p = folder / f".tl_strip_{clip_p.stem}.jpg"
+    if not strip_p.exists() or strip_p.stat().st_size < 500:
+        ff = _find_ffmpeg()
+        if ff:
+            dur = max(0.5, _probe_media_duration(clip_p) or 5.0)
+            fps = max(0.2, 12.0 / dur)
+            try:
+                subprocess.run(
+                    [
+                        ff, "-y", "-nostdin", "-loglevel", "error",
+                        "-i", str(clip_p),
+                        "-vf", f"fps={fps:.4f},scale=-1:64,tile=12x1",
+                        "-frames:v", "1", "-q:v", "6",
+                        str(strip_p),
+                    ],
+                    check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15,
+                )
+            except Exception:
+                pass
+    if strip_p.exists() and strip_p.stat().st_size > 200:
+        return FileResponse(strip_p, media_type="image/jpeg")
+    raise HTTPException(status_code=404, detail="Filmstrip unavailable")
 
 
 @app.post("/api/timeline/{prod_id:path}/export")
@@ -3421,14 +4350,34 @@ def api_export_timeline(prod_id: str, req: TimelineExportReq) -> dict[str, Any]:
             t_start = max(0.0, float(c.get("trim_start", 0.0)))
             t_end = float(c.get("trim_end", c.get("duration", 5.0)))
             spd = max(0.5, min(2.0, float(c.get("speed", 1.0))))
-            vol = max(0.0, min(2.0, float(c.get("volume", 1.0))))
+            muted = bool(c.get("muted", False))
+            vol = 0.0 if muted else max(0.0, min(2.0, float(c.get("volume", 1.0))))
+            offset_ms = max(-1000, min(1000, int(round(float(c.get("audio_offset_ms", 0))))))
+            overlay_txt = str(c.get("overlay_text") or "").strip()
             dur = max(0.2, t_end - t_start)
+            out_dur = dur / spd
             out_seg = folder / f"_tl_seg_{idx:02d}.mp4"
-            vf = f"setpts=PTS/{spd:.3f}"
-            af = f"atempo={spd:.3f},volume={vol:.3f}"
+
+            vf_parts = [f"setpts=(PTS-STARTPTS)/{spd:.4f}", "fps=24", "format=yuv420p"]
+            if overlay_txt:
+                safe_txt = overlay_txt.replace("\\", "\\\\").replace(":", "\\:").replace("'", "\\'")
+                vf_parts.append(
+                    f"drawbox=x=0:y=ih-110:w=iw:h=84:color=black@0.55:t=fill,"
+                    f"drawtext=text='{safe_txt}':fontcolor=white:fontsize=36:x=(w-text_w)/2:y=h-84"
+                )
+            vf = ",".join(vf_parts)
+
+            af_parts = [f"aresample=48000:async=1:first_pts=0", "aformat=sample_rates=48000:channel_layouts=stereo", f"atempo={spd:.4f}", f"volume={vol:.3f}"]
+            if offset_ms > 0:
+                af_parts.append(f"adelay={offset_ms}|{offset_ms}")
+            elif offset_ms < 0:
+                af_parts.append(f"atrim=start={abs(offset_ms)/1000.0:.4f},asetpts=PTS-STARTPTS")
+            af_parts.append(f"apad,atrim=0:{out_dur:.6f},asetpts=PTS-STARTPTS")
+            af = ",".join(af_parts)
+
             subprocess.run(
                 [
-                    ff, "-y", "-loglevel", "error",
+                    ff, "-y", "-nostdin", "-loglevel", "error",
                     "-ss", f"{t_start:.3f}", "-i", str(src), "-t", f"{dur:.3f}",
                     "-vf", vf, "-af", af,
                     "-c:v", "libx264", "-crf", "17", "-preset", "fast", "-pix_fmt", "yuv420p",
@@ -3443,31 +4392,45 @@ def api_export_timeline(prod_id: str, req: TimelineExportReq) -> dict[str, Any]:
         if not tmp_clips:
             raise HTTPException(status_code=400, detail="No valid clips to export")
 
-        concat_txt = folder / "_tl_concat.txt"
-        concat_txt.write_text("\n".join(f"file '{p.resolve().as_posix()}'" for p in tmp_clips) + "\n", encoding="utf-8")
         safe_name = re.sub(r"[^a-zA-Z0-9_.-]+", "_", req.output_name.strip() or "final_story_edited.mp4")
         if not safe_name.endswith(".mp4"):
             safe_name += ".mp4"
         out_path = folder / safe_name
         raw_out = folder / "_tl_stitched.mp4"
-        subprocess.run(
-            [ff, "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", str(concat_txt), "-c", "copy", str(raw_out)],
-            check=True,
-            capture_output=True,
-        )
+
+        # Frame-accurate A/V-locked filtergraph concat (zero AAC priming drift!)
+        cmd_cat = [ff, "-y", "-nostdin", "-loglevel", "error"]
+        for p in tmp_clips:
+            cmd_cat += ["-i", str(p)]
+        fc_parts = []
+        cat_in = []
+        for idx, p in enumerate(tmp_clips):
+            cdur = _probe_media_duration(p) or 2.0
+            fc_parts.append(f"[{idx}:v]fps=24,format=yuv420p,setpts=PTS-STARTPTS[v{idx}];")
+            fc_parts.append(f"[{idx}:a]aresample=48000:async=1:first_pts=0,aformat=sample_rates=48000:channel_layouts=stereo,apad,atrim=0:{cdur:.6f},asetpts=PTS-STARTPTS[a{idx}];")
+            cat_in.append(f"[v{idx}][a{idx}]")
+        fc_cat = "".join(fc_parts) + "".join(cat_in) + f"concat=n={len(tmp_clips)}:v=1:a=1[vout][aout]"
+        cmd_cat += [
+            "-filter_complex", fc_cat, "-map", "[vout]", "-map", "[aout]",
+            "-c:v", "libx264", "-crf", "17", "-preset", "fast", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", "-movflags", "+faststart",
+            str(raw_out),
+        ]
+        subprocess.run(cmd_cat, check=True, capture_output=True)
 
         if req.bgm_file and (folder / req.bgm_file).exists():
             bgm_p = folder / req.bgm_file
+            vid_dur = _probe_media_duration(raw_out) or 10.0
             fc = (
-                f"[1:a]volume={req.bgm_volume:.3f}[bgm];"
-                "[0:a][bgm]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[aout]"
+                f"[0:a]apad[a0];[1:a]volume={req.bgm_volume:.3f}[bgm];"
+                "[a0][bgm]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[aout]"
             )
             subprocess.run(
                 [
-                    ff, "-y", "-loglevel", "error",
+                    ff, "-y", "-nostdin", "-loglevel", "error",
                     "-i", str(raw_out), "-stream_loop", "-1", "-i", str(bgm_p),
                     "-filter_complex", fc, "-map", "0:v:0", "-map", "[aout]",
-                    "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart",
+                    "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-t", f"{vid_dur:.3f}", "-movflags", "+faststart",
                     str(out_path),
                 ],
                 check=True,
@@ -3477,7 +4440,7 @@ def api_export_timeline(prod_id: str, req: TimelineExportReq) -> dict[str, Any]:
         else:
             raw_out.replace(out_path)
 
-        return {"ok": True, "file": out_path.name, "url": f"/api/media/{prod_id}/{out_path.name}"}
+        return {"ok": True, "file": out_path.name, "url": f"/api/media/{prod_id}/{out_path.name}?t={int(time.time())}"}
     finally:
         for p in tmp_clips:
             p.unlink(missing_ok=True)
@@ -4252,6 +5215,37 @@ def _paused_instance_reaper_loop() -> None:
 
 
 threading.Thread(target=_paused_instance_reaper_loop, name="vast-paused-reaper", daemon=True).start()
+
+# ==============================================================================
+# INTELLIGENT GPU FINOPS AUTOSCALER (Image + Video RTX 5090 Pools)
+# ==============================================================================
+try:
+    from studio.autoscaler import GpuAutoscaler as _GpuAutoscaler  # type: ignore
+except ImportError:
+    from autoscaler import GpuAutoscaler as _GpuAutoscaler  # type: ignore
+
+_AUTOSCALER = _GpuAutoscaler(
+    repo_root=Path(__file__).resolve().parent.parent,
+    config_path=DEFAULT_CONFIG_PATH,
+    story_worker_url=STORY_WORKER_URL,
+    load_config_fn=lambda: load_config(DEFAULT_CONFIG_PATH),
+)
+_AUTOSCALER.start()
+
+
+@app.get("/api/autoscaler/status")
+def api_autoscaler_status() -> dict[str, Any]:
+    """Return live GPU FinOps Autoscaler state, pending artifact counts, spend, and auto-destroy countdowns."""
+    return _AUTOSCALER.get_status()
+
+
+@app.post("/api/autoscaler/action")
+def api_autoscaler_action(payload: dict[str, Any]) -> dict[str, Any]:
+    """Control GPU Autoscaler: action in ('pause', 'resume', 'cancel_destroy', 'force_check')."""
+    action = str(payload.get("action") or "").strip().lower()
+    role = str(payload.get("role") or "all").strip().lower()
+    hold_min = int(payload.get("hold_minutes") or 30)
+    return _AUTOSCALER.handle_action(action, role=role, hold_minutes=hold_min)
 
 
 if __name__ == "__main__":

@@ -126,11 +126,24 @@ def _acquire_gpu_production_lock(
             try:
                 info = json.loads(lock_path.read_text(encoding="utf-8"))
                 holder_pid = int(info.get("pid") or 0)
-                holder_title = str(info.get("title") or info.get("story_dir") or "another production")
+                holder_dir = str(info.get("story_dir") or "")
+                holder_title = str(info.get("title") or holder_dir or "another production")
                 acquired_at = float(info.get("acquired_at") or 0.0)
                 if holder_pid == os.getpid():
                     return lock_path
-                if (holder_pid > 0 and not _is_pid_alive(holder_pid)) or (acquired_at > 0 and (time.time() - acquired_at) > 14400):
+                # Same production resumed, dead PID, recycled non-create_story PID (Docker container restart), or >4h old -> stale!
+                pid_is_story = False
+                if holder_pid > 0 and _is_pid_alive(holder_pid):
+                    try:
+                        cmd_p = Path(f"/proc/{holder_pid}/cmdline")
+                        pid_is_story = (not cmd_p.exists()) or ("create_story.py" in cmd_p.read_bytes().decode("utf-8", errors="ignore"))
+                    except Exception:
+                        pid_is_story = True
+                if (
+                    (holder_dir and holder_dir == str(story_dir))
+                    or (holder_pid > 0 and not pid_is_story)
+                    or (acquired_at > 0 and (time.time() - acquired_at) > 14400)
+                ):
                     stale = True
             except Exception:
                 stale = True
@@ -510,6 +523,23 @@ def parse_args() -> argparse.Namespace:
         help="Lock a permanent Edge-TTS studio voice per character across every scene & web-series episode, synthesize scene_XX_dialogue.mp3 upfront, lock motion duration to dialogue length, and feed to LTX-2.5 for lip sync (auto-ON for --webseries & shortfilm; use --no-tts-dialogue to use native LTX-2.5 audio).",
     )
     parser.add_argument(
+        "--static-camera",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Reels-only authentic static smartphone/tripod mode: zero camera movement inside clips (no dolly/zoom/pan), static 2-angle cuts, deep-focus smartphone optics, and subtle BGM under dialogue.",
+    )
+    parser.add_argument(
+        "--custom-script-file",
+        default="",
+        help="Optional path to a UTF-8 text file containing the user's own script or song lyrics (honored verbatim by default, or polished if --polish-script is set).",
+    )
+    parser.add_argument(
+        "--polish-script",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="When --custom-script-file is provided, polish grammar/pacing to make it production-ready while preserving the user's story, facts, and punchlines (default: False = honor verbatim).",
+    )
+    parser.add_argument(
         "--tts-voice",
         default="",
         help="Optional explicit Edge-TTS neural voice override (e.g. 'te-IN-ShrutiNeural', 'te-IN-MohanNeural', 'en-GB-RyanNeural').",
@@ -619,6 +649,9 @@ def _llm_prompt_instructions(
     narrator: str = "auto",
     itinerary_days: int | None = None,
     itinerary_type: str = "",
+    static_camera: bool = False,
+    custom_script: str = "",
+    polish_script: bool = False,
 ) -> str:
     """Assemble modular storyboard prompt from prompts/common/, prompts/types/, and prompts/documentary/."""
     return prompt_loader.build_storyboard_prompt(
@@ -637,6 +670,9 @@ def _llm_prompt_instructions(
         narrator=narrator,
         itinerary_days=itinerary_days,
         itinerary_type=itinerary_type,
+        static_camera=static_camera,
+        custom_script=custom_script,
+        polish_script=polish_script,
     )
 
 
@@ -688,9 +724,12 @@ def generate_storyboard_gemini(
     narrator: str = "auto",
     itinerary_days: int | None = None,
     itinerary_type: str = "",
+    static_camera: bool = False,
+    custom_script: str = "",
+    polish_script: bool = False,
 ) -> dict:
     prompt_text = _llm_prompt_instructions(
-        theme, num_scenes, duration, style, language, total_duration, video_type, video_format, native_script=native_script, end_frames=end_frames, song_context=song_context, doc_mode=doc_mode, narrator=narrator, itinerary_days=itinerary_days, itinerary_type=itinerary_type
+        theme, num_scenes, duration, style, language, total_duration, video_type, video_format, native_script=native_script, end_frames=end_frames, song_context=song_context, doc_mode=doc_mode, narrator=narrator, itinerary_days=itinerary_days, itinerary_type=itinerary_type, static_camera=static_camera, custom_script=custom_script, polish_script=polish_script
     )
     last_exc: Exception | None = None
     for model_name in ("gemini-flash-latest", "gemini-3.5-flash", "gemini-3.5-flash-lite"):
@@ -730,6 +769,9 @@ def generate_storyboard_openai(
     song_context: dict | None = None,
     doc_mode: str = "auto",
     narrator: str = "auto",
+    static_camera: bool = False,
+    custom_script: str = "",
+    polish_script: bool = False,
 ) -> dict:
     body = {
         "model": "gpt-4o-mini",
@@ -745,7 +787,7 @@ def generate_storyboard_openai(
             {
                 "role": "user",
                 "content": _llm_prompt_instructions(
-                    theme, num_scenes, duration, style, language, total_duration, video_type, video_format, native_script=native_script, end_frames=end_frames, song_context=song_context, doc_mode=doc_mode, narrator=narrator
+                    theme, num_scenes, duration, style, language, total_duration, video_type, video_format, native_script=native_script, end_frames=end_frames, song_context=song_context, doc_mode=doc_mode, narrator=narrator, static_camera=static_camera, custom_script=custom_script, polish_script=polish_script
                 ),
             },
         ],
@@ -1552,30 +1594,68 @@ def generate_deep_auto_storyboard_gemini(
     if not chapters:
         raise RuntimeError("Pass 1 outline returned no chapters.")
     chosen_sec = min(max_dur, int(outline.get("chosen_duration_sec") or target_dur or 600))
-    outline_chars = outline.get("characters") if isinstance(outline.get("characters"), list) else []
+    outline_chars = [] if vtype == "documentary" else (outline.get("characters") if isinstance(outline.get("characters"), list) else [])
     outline_envs = outline.get("environments") if isinstance(outline.get("environments"), list) else []
     print(f"  -> Planned {len(chapters)} chapters (~{round(chosen_sec / 60, 1)} min): {outline.get('title')}", flush=True)
 
+    is_doc_only = vtype == "documentary"
     all_scenes: list[dict] = []
     cum_sec = 0
     prev_summary = ""
-    for ch_obj in chapters:
-        if cum_sec >= max_dur:
+    for ch_idx, ch_obj in enumerate(chapters):
+        if cum_sec >= max_dur and not is_doc_only:
             break
+        # For documentaries, NEVER drop final chapters (e.g. Nature & Wildlife, Future Outlook):
+        # if runtime budget is tight, cap remaining chapters to 1 tight scene each so the full arc finishes cleanly.
+        rem_chapters = max(1, len(chapters) - ch_idx)
+        doc_tight_budget = is_doc_only and (cum_sec >= max_dur or (max_dur - cum_sec) / rem_chapters < 20)
         ch_num = ch_obj.get("chapter_number", len(all_scenes) + 1)
         ch_title = str(ch_obj.get("title") or f"Chapter {ch_num}")
         loc_schema = (
             '      "location": {"name": "Exact Real Landmark/City", "subtitle": "3-6 word highlight", "day": 1, "transport": "Train / Metro / Bus / Ferry / Cab / Walk", "lat": 0.0, "lon": 0.0},\n'
             if is_tour
-            else ""
+            else (
+                '      "location": {"name": "Exact Famous Landmark Name (2-5 words)", "region": "City or Region, Country", "lat": 0.0, "lon": 0.0},\n'
+                if is_doc_only
+                else ""
+            )
         )
         # --- PASS 2: Per-Chapter Screenplay & Multi-Shot Breakdown (strictly 2-3 scenes -> ~2,200 tokens!) ---
-        continuity_note = f"\nPrevious chapter ended with: {prev_summary}\nMaintain strict outfit, character, and story continuity.\n" if prev_summary else ""
+        continuity_note = (
+            f"\nPrevious chapter ended with: {prev_summary}\nMaintain smooth editorial flow to this new chapter.\n"
+            if (prev_summary and is_doc_only)
+            else (f"\nPrevious chapter ended with: {prev_summary}\nMaintain strict outfit, character, and story continuity.\n" if prev_summary else "")
+        )
         cast_env_ctx = (
-            f"Characters: {json.dumps([{'name': c.get('name'), 'description': c.get('description')} for c in outline_chars], ensure_ascii=False)}\n"
             f"Environments: {json.dumps([{'id': e.get('id'), 'name': e.get('name')} for e in outline_envs], ensure_ascii=False)}\n"
-            if (outline_chars or outline_envs)
-            else ""
+            if (is_doc_only and outline_envs)
+            else (
+                f"Characters: {json.dumps([{'name': c.get('name'), 'description': c.get('description')} for c in outline_chars], ensure_ascii=False)}\n"
+                f"Environments: {json.dumps([{'id': e.get('id'), 'name': e.get('name')} for e in outline_envs], ensure_ascii=False)}\n"
+                if (outline_chars or outline_envs)
+                else ""
+            )
+        )
+        scene_count_rule = (
+            "- Write EXACTLY 1 rich, high-impact scene for this chapter to stay within runtime while completing the full arc.\n"
+            if doc_tight_budget
+            else "- Write 2 to 3 scenes for this chapter.\n"
+        )
+        doc_screenplay_rule = (
+            "- For EACH scene, write BBC/Vox broadcast `narration` (30-42 words, 2-3 punchy journalistic sentences in target language: "
+            "fact/hook + vivid human or engineering contrast + narrative bridge) AND a `shots` array with 2 to 3 distinct 5-6s visual cuts "
+            "(Wide Establishing -> Intimate Detail/Macro -> Hero Angle). Leave `outfits` EMPTY (`\"\"`) — ZERO AI presenters/hosts posing on camera! "
+            "Keep EVERY shot's `keyframe_prompt` 100% isolated to THAT exact shot's real setting (indoor labs/cleanrooms/museums stay strictly indoors). "
+            "Keep top-level `keyframe_prompt` and `prompt` equal to Shot 1. NO voiceover dialogue inside `prompt`.\n"
+            if is_doc_only
+            else (
+                "- For EACH scene, write rich continuous `narration` (18-28 words in target language) AND a `shots` array with "
+                "2 to 3 distinct 5-6s visual cuts of the SAME landmark/topic (Wide Establishing -> Local Detail -> Hero Angle). "
+                "Keep top-level `keyframe_prompt` and `prompt` equal to Shot 1. NO voiceover dialogue inside `prompt`.\n"
+                if is_tour
+                else "- For EACH scene, write natural everyday colloquial spoken dialogue (1 speaker per 5-8s shot, never stiff textbook phrasing), "
+                     "explicit `outfits`, `environment_id`, `camera_angle` (front|reverse|left|right), and `continue_from_previous_frame`.\n"
+            )
         )
         exp_prompt = (
             f"PASS 2 — SCREENPLAY & MULTI-SHOT BREAKDOWN for Chapter {ch_num}/{len(chapters)} of the {vtype} "
@@ -1585,15 +1665,8 @@ def generate_deep_auto_storyboard_gemini(
             f"{cast_env_ctx}{continuity_note}"
             f"Chapter brief:\n{json.dumps(ch_obj, ensure_ascii=False)}\n\n"
             "RULES:\n"
-            "- Write 2 to 3 scenes for this chapter.\n"
-            + (
-                "- For EACH scene, write rich continuous `narration` (18-28 words in target language) AND a `shots` array with "
-                "2 to 3 distinct 5-6s visual cuts of the SAME landmark/topic (Wide Establishing -> Local Detail -> Hero Angle). "
-                "Keep top-level `keyframe_prompt` and `prompt` equal to Shot 1. NO voiceover dialogue inside `prompt`.\n"
-                if is_doc_or_tour
-                else "- For EACH scene, write natural everyday colloquial spoken dialogue (1 speaker per 5-8s shot, never stiff textbook phrasing), "
-                     "explicit `outfits`, `environment_id`, `camera_angle` (front|reverse|left|right), and `continue_from_previous_frame`.\n"
-            )
+            + scene_count_rule
+            + doc_screenplay_rule
             + "Return ONLY valid JSON: {\"scenes\": [ ... ]} where each scene has:\n"
             "{\n"
             '  "scene_number": 1,\n'
@@ -1607,7 +1680,11 @@ def generate_deep_auto_storyboard_gemini(
             '  "outfits": "",\n'
             '  "keyframe_prompt": "Detailed starting frame (NO text/watermarks)",\n'
             f"{loc_schema}"
-            + ('  "narration": "18-28 words continuous narration in target language",\n' if is_doc_or_tour else "")
+            + (
+                '  "narration": "30-42 words (2-3 crisp BBC/Vox sentences) in target language",\n'
+                if is_doc_only
+                else ('  "narration": "18-28 words continuous narration in target language",\n' if is_tour else "")
+            )
             + '  "foley_sfx": "Synced realistic environmental Foley",\n'
             '  "prompt": "Complete LTX-2.5 video + audio motion prompt"'
             + (
@@ -1703,16 +1780,34 @@ def generate_deep_auto_storyboard_gemini(
                 data3 = json.loads(resp3.read().decode("utf-8"))
             parsed3 = _parse_json_lenient(data3["candidates"][0]["content"]["parts"][0]["text"])
             if isinstance(parsed3, dict) and isinstance(parsed3.get("scenes"), list) and len(parsed3["scenes"]) == len(ch_scenes):
-                ch_scenes = [s for s in parsed3["scenes"] if isinstance(s, dict)]
+                merged_ch_scenes = []
+                for orig_sc, dp_sc in zip(ch_scenes, parsed3["scenes"]):
+                    if not isinstance(dp_sc, dict):
+                        merged_ch_scenes.append(orig_sc)
+                        continue
+                    merged = dict(orig_sc)
+                    # Only take cinematography/prompt upgrades from Pass 3 — NEVER allow Pass 3 to drop
+                    # narration, title, location, duration, or other Pass 2 editorial fields!
+                    for k in ("keyframe_prompt", "prompt", "foley_sfx", "camera_angle", "shots"):
+                        if dp_sc.get(k):
+                            merged[k] = dp_sc[k]
+                    if dp_sc.get("narration") and not merged.get("narration"):
+                        merged["narration"] = dp_sc["narration"]
+                    merged_ch_scenes.append(merged)
+                ch_scenes = merged_ch_scenes
         except Exception as exc_dp:
             print(f"     Chapter {ch_num} DP polish skipped (keeping Pass 2 screenplay): {exc_dp}", flush=True)
 
-        for sc in ch_scenes:
+        for sc_idx, sc in enumerate(ch_scenes):
             sh_list = sc.get("shots") if isinstance(sc.get("shots"), list) else []
             sc_est = sum(int(s.get("duration") or 6) for s in sh_list if isinstance(s, dict)) or int(sc.get("duration") or 8)
-            if cum_sec + sc_est > max_dur and len(all_scenes) >= 6:
+            if cum_sec + sc_est > max_dur and len(all_scenes) >= 6 and (not is_doc_only or sc_idx > 0):
                 break
             sc["scene_number"] = len(all_scenes) + 1
+            if is_doc_only:
+                sc["chapter_number"] = int(ch_num)
+                sc["chapter_title"] = ch_title
+                sc["is_chapter_start"] = (sc_idx == 0)
             all_scenes.append(sc)
             cum_sec += sc_est
         if ch_scenes:
@@ -2112,20 +2207,36 @@ def build_storyboard(args: argparse.Namespace, song_context: dict | None = None)
             except Exception as exc:
                 last_llm_err = str(exc)
                 print(f"Warning: Universal 3-pass failed ({exc}); falling back to standard Gemini...", file=sys.stderr)
+        _cscript = ""
+        _csf = str(getattr(args, "custom_script_file", "") or "").strip()
+        if _csf and Path(_csf).expanduser().is_file():
+            try:
+                _cscript = Path(_csf).expanduser().read_text(encoding="utf-8").strip()
+            except Exception:
+                _cscript = ""
+        _cpolish = bool(getattr(args, "polish_script", False))
         print(f"Generating '{args.video_type}' storyboard using Gemini API...")
         try:
             return generate_storyboard_gemini(
-                gemini_key, args.theme, args.scenes, args.duration, args.style, args.language, args.total_duration, args.video_type, args.video_format, native_script=bool(args.native_script), end_frames=bool(args.end_frames), song_context=song_context, doc_mode=args.doc_mode, narrator=args.narrator, itinerary_days=args.days, itinerary_type=args.itinerary_type
+                gemini_key, args.theme, args.scenes, args.duration, args.style, args.language, args.total_duration, args.video_type, args.video_format, native_script=bool(args.native_script), end_frames=bool(args.end_frames), song_context=song_context, doc_mode=args.doc_mode, narrator=args.narrator, itinerary_days=args.days, itinerary_type=args.itinerary_type, static_camera=bool(getattr(args, "static_camera", False)), custom_script=_cscript, polish_script=_cpolish
             )
         except Exception as exc:
             last_llm_err = str(exc)
             print(f"Warning: Gemini API failed ({exc}); trying next backend...", file=sys.stderr)
 
     if llm_backend in {"auto", "openai"} and openai_key:
+        _cscript = ""
+        _csf = str(getattr(args, "custom_script_file", "") or "").strip()
+        if _csf and Path(_csf).expanduser().is_file():
+            try:
+                _cscript = Path(_csf).expanduser().read_text(encoding="utf-8").strip()
+            except Exception:
+                _cscript = ""
+        _cpolish = bool(getattr(args, "polish_script", False))
         print(f"Generating '{args.video_type}' storyboard using OpenAI API...")
         try:
             return generate_storyboard_openai(
-                openai_key, args.theme, args.scenes, args.duration, args.style, args.language, args.total_duration, args.video_type, args.video_format, native_script=bool(args.native_script), end_frames=bool(args.end_frames), song_context=song_context, doc_mode=args.doc_mode, narrator=args.narrator
+                openai_key, args.theme, args.scenes, args.duration, args.style, args.language, args.total_duration, args.video_type, args.video_format, native_script=bool(args.native_script), end_frames=bool(args.end_frames), song_context=song_context, doc_mode=args.doc_mode, narrator=args.narrator, static_camera=bool(getattr(args, "static_camera", False)), custom_script=_cscript, polish_script=_cpolish
             )
         except Exception as exc:
             last_llm_err = str(exc)
@@ -2393,28 +2504,39 @@ def mix_bgm_audio(
         return False
     # Clamp volume gently so BGM stays warm & cinematic without ever fatiguing the ears
     eff_vol = min(float(volume), 0.10) if volume > 0 else 0.10
+    # Pad [0:a] with apad so BGM + -shortest NEVER truncate the video stream if audio is slightly shorter than video!
     filter_complex = (
-        f"[0:a]asplit=2[voice][sc];"
+        f"[0:a]apad,asplit=2[voice][sc];"
         f"[1:a]aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo,volume={eff_vol:.3f}[bgm_raw];"
         f"[bgm_raw][sc]sidechaincompress=threshold=0.025:ratio=6:attack=40:release=450:makeup=1[bgm_duck];"
-        f"[voice][bgm_duck]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[aout]"
+        f"[voice][bgm_duck]amix=inputs=2:duration=shortest:dropout_transition=2:normalize=0[aout]"
     )
     ffmpeg = _find_ffmpeg()
     if ffmpeg:
         try:
-            subprocess.run(
-                [
-                    ffmpeg, "-y",
-                    "-i", str(video_path),
-                    "-stream_loop", "-1", "-i", str(bgm_path),
-                    "-filter_complex", filter_complex,
-                    "-map", "0:v:0", "-map", "[aout]",
-                    "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-shortest",
-                    str(output_path),
-                ],
-                check=True,
-                capture_output=True,
-            )
+            # Probe exact video duration so output matches video 100% (never truncated by shorter audio/BGM)
+            vid_dur = 0.0
+            try:
+                pr = subprocess.run([ffmpeg, "-i", str(video_path)], capture_output=True, text=True, check=False)
+                md = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", pr.stderr or "")
+                if md:
+                    vid_dur = int(md.group(1)) * 3600 + int(md.group(2)) * 60 + float(md.group(3))
+            except Exception:
+                vid_dur = 0.0
+            cmd = [
+                ffmpeg, "-y",
+                "-i", str(video_path),
+                "-stream_loop", "-1", "-i", str(bgm_path),
+                "-filter_complex", filter_complex,
+                "-map", "0:v:0", "-map", "[aout]",
+                "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+            ]
+            if vid_dur > 0.5:
+                cmd.extend(["-t", f"{vid_dur:.3f}"])
+            else:
+                cmd.append("-shortest")
+            cmd.extend(["-movflags", "+faststart", str(output_path)])
+            subprocess.run(cmd, check=True, capture_output=True)
             return output_path.exists()
         except subprocess.CalledProcessError:
             return False
@@ -2575,29 +2697,84 @@ def stitch_videos(scene_files: list[Path], output_file: Path, ssh_alias: str | N
 
     ffmpeg = _find_ffmpeg()
     if ffmpeg:
-        concat_list = output_file.parent / "concat_list.txt"
-        lines = [f"file '{p.resolve().as_posix()}'" for p in scene_files]
-        concat_list.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        # Mixed sources (e.g., animated GPS map_*.mp4 + LTX scene_*.mp4) can have different timebases/sample rates;
-        # normalize cleanly so downstream filters (thumbnail prepend, BGM mix) never stall on DTS mismatches!
-        has_mixed_sources = any(p.name.startswith("map_") for p in scene_files)
+        # Frame-accurate A/V-locked concat:
+        # Plain `-f concat -c copy` on AAC clips stacks 21-50ms of AAC priming + V/A duration mismatch
+        # at every scene boundary, causing visible lip-sync drift by Scene 2-4!
+        # Instead, lock every clip's audio stream to its exact video duration (apad + atrim) and concat cleanly.
         try:
-            if has_mixed_sources:
-                cmd_st = [
-                    ffmpeg, "-y", "-nostdin", "-loglevel", "error",
-                    "-f", "concat", "-safe", "0", "-i", str(concat_list),
-                    "-c:v", "libx264", "-crf", "17", "-preset", "fast", "-r", "24", "-pix_fmt", "yuv420p",
+            ffprobe_bin = shutil.which("ffprobe") or (str(Path(ffmpeg).with_name("ffprobe" + Path(ffmpeg).suffix)) if Path(ffmpeg).with_name("ffprobe" + Path(ffmpeg).suffix).exists() else "ffprobe")
+            clip_infos: list[tuple[Path, float, bool]] = []
+            target_w, target_h = 0, 0
+            for p in scene_files:
+                v_dur = 0.0
+                has_a = False
+                try:
+                    pr = subprocess.check_output(
+                        [ffprobe_bin, "-v", "error", "-show_entries", "stream=codec_type,width,height,duration:format=duration", "-of", "json", str(p)],
+                        timeout=15,
+                    ).decode("utf-8", errors="ignore")
+                    info = json.loads(pr)
+                    streams = info.get("streams") or []
+                    vs = next((s for s in streams if s.get("codec_type") == "video"), {})
+                    aus = next((s for s in streams if s.get("codec_type") == "audio"), None)
+                    v_dur = float(vs.get("duration") or (info.get("format") or {}).get("duration") or 0.0)
+                    has_a = aus is not None
+                    if not target_w and vs.get("width") and vs.get("height"):
+                        target_w, target_h = int(vs["width"]), int(vs["height"])
+                except Exception:
+                    pass
+                clip_infos.append((p, v_dur, has_a))
+
+            # Use exact A/V-locked filtergraph when clips have audio and count is reasonable (<= 60 clips)
+            if clip_infos and all(vd > 0.1 for _, vd, _ in clip_infos) and len(clip_infos) <= 60:
+                cmd_st = [ffmpeg, "-y", "-nostdin", "-loglevel", "error"]
+                for p, _, _ in clip_infos:
+                    cmd_st += ["-i", str(p)]
+                fc_parts: list[str] = []
+                concat_in: list[str] = []
+                for idx, (_, v_dur, has_a) in enumerate(clip_infos):
+                    v_scale = (
+                        f"scale={target_w}:{target_h}:force_original_aspect_ratio=decrease,"
+                        f"pad={target_w}:{target_h}:(ow-iw)/2:(oh-ih)/2,setsar=1,"
+                        if target_w and target_h
+                        else ""
+                    )
+                    fc_parts.append(f"[{idx}:v]{v_scale}fps=24,format=yuv420p,setpts=PTS-STARTPTS[v{idx}];")
+                    if has_a:
+                        fc_parts.append(
+                            f"[{idx}:a]aresample=48000:async=1:first_pts=0,aformat=sample_rates=48000:channel_layouts=stereo,"
+                            f"apad,atrim=0:{v_dur:.6f},asetpts=PTS-STARTPTS[a{idx}];"
+                        )
+                    else:
+                        fc_parts.append(
+                            f"anullsrc=r=48000:cl=stereo,atrim=0:{v_dur:.6f},asetpts=PTS-STARTPTS[a{idx}];"
+                        )
+                    concat_in.append(f"[v{idx}][a{idx}]")
+                fc = "".join(fc_parts) + "".join(concat_in) + f"concat=n={len(clip_infos)}:v=1:a=1[vout][aout]"
+                cmd_st += [
+                    "-filter_complex", fc,
+                    "-map", "[vout]", "-map", "[aout]",
+                    "-c:v", "libx264", "-crf", "17", "-preset", "fast", "-pix_fmt", "yuv420p",
                     "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "192k",
                     "-movflags", "+faststart",
                     str(output_file),
                 ]
-            else:
-                cmd_st = [
-                    ffmpeg, "-y", "-nostdin", "-loglevel", "error",
-                    "-f", "concat", "-safe", "0", "-i", str(concat_list),
-                    "-c", "copy", str(output_file),
-                ]
-            subprocess.run(cmd_st, check=True, stdin=subprocess.DEVNULL, capture_output=True, timeout=240)
+                subprocess.run(cmd_st, check=True, stdin=subprocess.DEVNULL, capture_output=True, timeout=360)
+                return True
+
+            # Fallback for very large (>60 clip) productions: demuxer concat with re-encode
+            concat_list = output_file.parent / "concat_list.txt"
+            lines = [f"file '{p.resolve().as_posix()}'" for p in scene_files]
+            concat_list.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            cmd_st = [
+                ffmpeg, "-y", "-nostdin", "-loglevel", "error",
+                "-f", "concat", "-safe", "0", "-i", str(concat_list),
+                "-c:v", "libx264", "-crf", "17", "-preset", "fast", "-r", "24", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "192k",
+                "-movflags", "+faststart",
+                str(output_file),
+            ]
+            subprocess.run(cmd_st, check=True, stdin=subprocess.DEVNULL, capture_output=True, timeout=360)
             return True
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
             return False
@@ -3005,6 +3182,9 @@ def main() -> int:
                     "narrator": ("--narrator",),
                     "tts_narrator": ("--tts-narrator",),
                     "tts_dialogue": ("--tts-dialogue", "--no-tts-dialogue"),
+                    "static_camera": ("--static-camera", "--no-static-camera"),
+                    "custom_script_file": ("--custom-script-file",),
+                    "polish_script": ("--polish-script", "--no-polish-script"),
                     "tts_voice": ("--tts-voice",),
                     "tts_rate": ("--tts-rate",),
                     "map_transitions": ("--map-transitions", "--no-map-transitions"),
@@ -3129,11 +3309,24 @@ def main() -> int:
         custom_lyrics = args.suno_lyrics.strip()
         if custom_lyrics and Path(custom_lyrics).expanduser().is_file():
             custom_lyrics = Path(custom_lyrics).expanduser().read_text(encoding="utf-8").strip()
+        _csf_suno = str(getattr(args, "custom_script_file", "") or "").strip()
+        _user_script_txt = ""
+        if _csf_suno and Path(_csf_suno).expanduser().is_file():
+            try:
+                _user_script_txt = Path(_csf_suno).expanduser().read_text(encoding="utf-8").strip()
+            except Exception:
+                _user_script_txt = ""
+        if _user_script_txt and not custom_lyrics and not getattr(args, "polish_script", False):
+            custom_lyrics = _user_script_txt
+
+        _suno_theme_in = args.theme
+        if _user_script_txt and getattr(args, "polish_script", False):
+            _suno_theme_in = f"{args.theme}\n\n[USER DRAFT LYRICS — POLISH & MAKE PRODUCTION-READY WHILE PRESERVING HOOK & MEANING]:\n{_user_script_txt[:2500]}"
 
         if gemini_key_s and (not custom_lyrics or not args.suno_tags.strip()):
             spec = suno_music.generate_song_spec_gemini(
                 gemini_key_s,
-                args.theme,
+                _suno_theme_in,
                 video_type=args.video_type,
                 language=args.language,
                 total_duration=args.total_duration,
@@ -3160,6 +3353,40 @@ def main() -> int:
             base_name="song",
         )
         raw_song_dur = float(suno_res.get("duration") or 0.0)
+        # Upgrade #1: Listen to the generated Suno MP3 with Gemini Audio to get EXACT vocal vs instrumental timestamps
+        vocal_timeline: dict = {}
+        vocal_scan_sec: float = 0.0
+        if gemini_key_s and suno_res.get("path"):
+            print("  -> [Vocal Scan] Analyzing Suno track with Gemini Audio for exact vocal vs instrumental timestamps...", flush=True)
+            t_vs = time.perf_counter()
+            vocal_timeline = suno_music.analyze_song_vocals_gemini(
+                gemini_key_s,
+                Path(suno_res["path"]),
+                target_duration=args.total_duration,
+            )
+            vocal_scan_sec = round(time.perf_counter() - t_vs, 2)
+            if vocal_timeline.get("segments"):
+                best_st = float(vocal_timeline.get("best_start_sec") or 0.0)
+                if (
+                    float(args.audio_start_time or 0.0) == 0.0
+                    and args.total_duration
+                    and int(args.total_duration) <= 65
+                    and best_st > 1.0
+                    and raw_song_dur - best_st >= max(12.0, float(args.total_duration) - 4.0)
+                ):
+                    args.audio_start_time = round(best_st, 1)
+                    print(f"  -> [Vocal Scan] Auto-aligned highlight start to {args.audio_start_time:.1f}s (optimal vocal + chorus window)", flush=True)
+                print(f"  -> [Vocal Scan] Mapped {len(vocal_timeline['segments'])} vocal/instrumental segments in {vocal_scan_sec:.1f}s:", flush=True)
+                for _seg in vocal_timeline["segments"][:10]:
+                    _tag = f"SINGING ({_seg.get('singer')})" if _seg.get("is_singing") else "INSTRUMENTAL / CROWD"
+                    print(f"       [{float(_seg.get('start_sec') or 0):.1f}s -> {float(_seg.get('end_sec') or 0):.1f}s] {_tag}", flush=True)
+                try:
+                    _vs_tim = staged_suno_dir / "vocal_scan_timing.json"
+                    _vs_tim.write_text(json.dumps({"vocal_timeline_scan": vocal_scan_sec, "segments": len(vocal_timeline["segments"])}), encoding="utf-8")
+                except Exception:
+                    pass
+            else:
+                print(f"  -> [Vocal Scan] Completed in {vocal_scan_sec:.1f}s (no segments returned; using default lyrics sync)", flush=True)
         if raw_song_dur > 0:
             avail_dur = max(6.0, raw_song_dur - float(args.audio_start_time or 0.0))
             target_song_dur = (
@@ -3174,6 +3401,8 @@ def main() -> int:
             "tags": suno_res.get("tags") or suno_tags,
             "lyrics": suno_res.get("lyrics") or suno_prompt,
             "duration": args.total_duration or raw_song_dur,
+            "audio_start_time": float(args.audio_start_time or 0.0),
+            "vocal_timeline": vocal_timeline,
             "path": suno_res["path"],
         }
     elif args.audio and not args.storyboard_file and Path(args.audio).expanduser().exists():
@@ -3402,6 +3631,10 @@ def main() -> int:
             "itinerary_type": args.itinerary_type,
             "narrator": args.narrator,
             "tts_narrator": args.tts_narrator,
+            "tts_dialogue": args.tts_dialogue,
+            "static_camera": bool(getattr(args, "static_camera", False)),
+            "custom_script_file": str(getattr(args, "custom_script_file", "") or ""),
+            "polish_script": bool(getattr(args, "polish_script", False)),
             "tts_voice": args.tts_voice,
             "tts_rate": args.tts_rate,
             "map_transitions": args.map_transitions,
@@ -4067,6 +4300,7 @@ def main() -> int:
                 num = int(sc["scene_number"])
                 if num in scene_keyframes:
                     continue
+                _is_doc_only = args.video_type.lower().strip() == "documentary"
                 _is_doc_or_tour = args.video_type.lower().strip() in ("documentary", "tour")
                 if num > 1 and not _is_doc_or_tour and (
                     bool(sc.get("continue_from_previous_frame", False))
@@ -4078,12 +4312,12 @@ def main() -> int:
                 kf_prompt = sc.get("keyframe_prompt") or sc["prompt"]
                 outfits = str(sc.get("outfits") or "").strip()
 
-                # Include descriptions ONLY for characters explicitly named in this scene's keyframe_prompt
-                # (NEVER dump cast members into aerial/drone/panoramic documentary scenes!)
+                # Documentaries: pure observational per-shot isolation — NEVER bleed global setting
+                # (e.g. canals/greenhouses/ports) or recurring presenter outfits into individual shots!
                 char_descs: list[str] = []
                 kf_low = kf_prompt.lower()
                 _is_aerial_shot = any(k in kf_low for k in ("aerial", "drone", "helicopter", "bird's-eye", "panoramic", "skyline", "flyover"))
-                if isinstance(raw_chars, list) and not _is_aerial_shot:
+                if not _is_doc_only and isinstance(raw_chars, list) and not _is_aerial_shot:
                     for ch in raw_chars:
                         cn = str(ch.get("name") or "").strip()
                         cd = str(ch.get("description") or "").strip()
@@ -4096,8 +4330,8 @@ def main() -> int:
                             if cn:
                                 char_descs.append(f"{cn} ({cd})" if cd else cn)
                 cast_line = ("Characters: " + "; ".join(char_descs) + ". ") if char_descs else ""
-                outfit_line = f"Outfits: {outfits}. " if outfits else ""
-                setting_line = f"Environment: {setting_str}. " if setting_str else ""
+                outfit_line = "" if (_is_doc_only or _is_aerial_shot) else (f"Outfits: {outfits}. " if outfits else "")
+                setting_line = "" if _is_doc_only else (f"Environment: {setting_str}. " if setting_str else "")
                 eyeline_line = (
                     "Follow the exact natural posture, seating/standing blocking, and camera framing described in the scene "
                     "with authentic expressions and crisp sharp focus on faces. "
@@ -4105,16 +4339,33 @@ def main() -> int:
                     else ""
                 )
                 _, direct_frame_style = _style_visual_directives(str(sc.get("style") or args.style))
-                if args.video_type.lower().strip() in ("documentary", "tour") and str(sc.get("style") or args.style).lower().strip() in ("realistic", "default"):
+                _is_zimage_backend = direct_backend in ("fal_zimage", "zimage")
+                if _is_doc_only and str(sc.get("style") or args.style).lower().strip() in ("realistic", "default"):
+                    if _is_zimage_backend:
+                        # Z-Image-Turbo (CFG-free 8-step DiT): positive-only photographic descriptors, NO negative phrasing, NO Kelvin numbers
+                        direct_frame_style = (
+                            "National Geographic 65mm documentary photograph, crisp bright natural daylight, "
+                            "true-to-life natural colors, deep cinematic contrast, razor-sharp architectural and environmental texture, "
+                            "layered foreground-to-background depth, subtle 35mm film grain"
+                        )
+                    else:
+                        direct_frame_style = (
+                            "Award-winning National Geographic / BBC 65mm cinema still, ultra-rich dynamic range, "
+                            "crisp bright natural white daylight (NO yellowish, amber, sepia, or golden-hour wash), "
+                            "deep cinematic contrast, vibrant true-to-life color grading, razor-sharp architectural & environmental "
+                            "texture, layered foreground-to-background depth, clean unobstructed hero composition, subtle film grain"
+                        )
+                elif _is_doc_or_tour and str(sc.get("style") or args.style).lower().strip() in ("realistic", "default"):
                     direct_frame_style = (
                         "Award-winning National Geographic / Netflix IMAX 65mm cinema still, ultra-rich dynamic range, "
-                        "crisp bright neutral 5500K natural white daylight (NO yellowish, amber, sepia, or golden-hour wash), "
-                        "deep cinematic contrast, vibrant true-to-life color grading, razor-sharp architectural & environmental "
-                        "texture, layered foreground-to-background depth, clean unobstructed hero composition (NEVER flat, dull, "
-                        "grey, or washed-out), subtle film grain"
+                        "crisp bright neutral natural daylight, deep cinematic contrast, vibrant true-to-life color grading, "
+                        "razor-sharp architectural & environmental texture, layered foreground-to-background depth, subtle film grain"
                     )
                 if getattr(args, "raw", False):
                     direct_prompt = kf_prompt
+                elif _is_zimage_backend:
+                    # Z-Image-Turbo heavily weights the FIRST 25 tokens -> front-load kf_prompt FIRST, positive-only cues AFTER
+                    direct_prompt = f"{kf_prompt.rstrip('.')}. {cast_line}{outfit_line}{setting_line}{aspect_desc}, {direct_frame_style}."
                 else:
                     direct_prompt = (
                         f"Single {aspect_desc} {direct_frame_style} with "
@@ -4134,10 +4385,7 @@ def main() -> int:
                                 continue
                             sh_kf_raw = str(sh_obj.get("keyframe_prompt") or sh_obj.get("prompt") or kf_prompt).strip()
                             sh_direct_prompt = (
-                                f"Single {aspect_desc} {direct_frame_style} with "
-                                f"lighting and color temperature strictly matching the scene's mood and setting, "
-                                f"anatomically natural hands and grounded props, NO text or watermarks. "
-                                f"{setting_line}{sh_kf_raw}"
+                                f"{sh_kf_raw.rstrip('.')}. {setting_line}{aspect_desc}, {direct_frame_style}."
                             )
                             _fal_parallel_tasks.append((num, False, sh_direct_prompt, sh_kf_dest))
                     continue
@@ -4190,10 +4438,14 @@ def main() -> int:
                             continue
                         sh_kf_raw = str(sh_obj.get("keyframe_prompt") or sh_obj.get("prompt") or kf_prompt).strip()
                         sh_direct_prompt = (
-                            f"Single {aspect_desc} {direct_frame_style} with "
-                            f"lighting and color temperature strictly matching the scene's mood and setting, "
-                            f"anatomically natural hands and grounded props, NO text or watermarks. "
-                            f"{setting_line}{sh_kf_raw}"
+                            f"{sh_kf_raw.rstrip('.')}. {setting_line}{aspect_desc}, {direct_frame_style}."
+                            if _is_zimage_backend
+                            else (
+                                f"Single {aspect_desc} {direct_frame_style} with "
+                                f"lighting and color temperature strictly matching the scene's mood and setting, "
+                                f"anatomically natural hands and grounded props, NO text or watermarks. "
+                                f"{setting_line}{sh_kf_raw}"
+                            )
                         )
                         t_sh = time.perf_counter()
                         sh_kf: Path | None = None
@@ -4873,7 +5125,8 @@ def main() -> int:
                     print(f"  Chaining Scene {num} from exact last frame of {last_rendered_mp4.name} -> {extracted.name}")
         style = "none" if scene_img is not None else sc.get("style", args.style)
         scene_audio_start = audio_offset
-        audio_offset += dur
+        # Note: audio_offset is advanced AFTER rendering by the ACTUAL rendered MP4 video duration
+        # (probed via ffprobe) so LTX-2.5's 8k+1 frame quantization NEVER accumulates 292ms/scene lip-sync drift!
 
         # Option 1: Multi-Shot Chapter / Stop Rendering (2-3 varied 5-6s cuts stitched under 1 continuous narration!)
         chapter_shots = active_shots_by_scene.get(num) if (use_edge_tts and not args.audio) else None
@@ -4934,11 +5187,34 @@ def main() -> int:
                 shutil.copy2(shot_mp4s[0], ordered_name)
             elapsed = round(time.perf_counter() - t_chap, 2)
             if ordered_name.exists() and ordered_name.stat().st_size > 0:
+                _is_doc_chap_start = (
+                    args.video_type.lower().strip() == "documentary"
+                    and bool(sc.get("is_chapter_start"))
+                )
+                _chap_num = int(sc.get("chapter_number") or 0)
+                _chap_title = str(sc.get("chapter_title") or "").strip()
                 if scene_narration_mp3 is not None and scene_narration_mp3.exists() and not is_multilang_doc:
                     import tts_narrator as tts_mod  # noqa: E402
 
-                    if tts_mod.mix_narration_onto_video(ordered_name, scene_narration_mp3, foley_volume=0.45):
-                        print(f"  -> Mixed continuous narration across {len(shot_mp4s)} cuts -> {ordered_name.name}", flush=True)
+                    # BBC breathing beat: 1.9s visual + BGM/Foley reset on new chapter openings (Chapter 2+)
+                    _lead_ms = 1900 if (_is_doc_chap_start and _chap_num > 1) else 250
+                    if tts_mod.mix_narration_onto_video(ordered_name, scene_narration_mp3, foley_volume=0.45, lead_delay_ms=_lead_ms):
+                        print(f"  -> Mixed continuous narration across {len(shot_mp4s)} cuts (lead={_lead_ms}ms) -> {ordered_name.name}", flush=True)
+                if _is_doc_chap_start and _chap_num >= 1 and _chap_title:
+                    import tts_narrator as tts_mod  # noqa: E402
+
+                    _loc_obj = sc.get("location") if isinstance(sc.get("location"), dict) else {}
+                    _loc_sub = str(_loc_obj.get("name") or _loc_obj.get("region") or "").strip()
+                    if tts_mod.apply_bbc_chapter_card(ordered_name, _chap_num, _chap_title, subtitle=_loc_sub):
+                        print(f"  -> Applied BBC chapter card (Ch {_chap_num:02d}: {_chap_title}) -> {ordered_name.name}", flush=True)
+                elif args.video_type.lower().strip() == "documentary" and not _is_doc_chap_start:
+                    import tts_narrator as tts_mod  # noqa: E402
+
+                    _loc_obj = sc.get("location") if isinstance(sc.get("location"), dict) else {}
+                    _lm_name = str(_loc_obj.get("name") or title or "").strip()
+                    _lm_reg = str(_loc_obj.get("region") or _loc_obj.get("subtitle") or "").strip()
+                    if _lm_name and tts_mod.apply_bbc_landmark_slug(ordered_name, _lm_name, region_subtitle=_lm_reg):
+                        print(f"  -> Applied BBC landmark slug ({_lm_name}) -> {ordered_name.name}", flush=True)
                 scene_mp4s.append(ordered_name)
                 last_rendered_mp4 = ordered_name
                 timings.append({"scene": num, "title": title, "file": ordered_name.name, "duration_sec": per_shot_dur * len(shot_mp4s), "total_sec": elapsed})
@@ -5027,8 +5303,22 @@ def main() -> int:
             scene_mp4s.append(ordered_name)
             last_rendered_mp4 = ordered_name
             file_name = ordered_name.name
+            # Advance audio_offset by the EXACT rendered video duration so consecutive Suno/audio slices
+            # align to the millisecond with the master stitched timeline (0.0ms cumulative lip-sync drift!)
+            _actual_clip_dur = float(dur)
+            try:
+                _pr = subprocess.check_output(
+                    ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=duration", "-of", "default=noprint_wrappers=1:nokey=1", str(ordered_name)],
+                    timeout=10,
+                ).decode("utf-8", errors="ignore").strip()
+                if _pr and float(_pr) > 0.5:
+                    _actual_clip_dur = float(_pr)
+            except Exception:
+                pass
+            audio_offset += _actual_clip_dur
         else:
             file_name = "unknown.mp4"
+            audio_offset += dur
 
         timings.append({"scene": num, "title": title, "file": file_name, "duration_sec": dur, "total_sec": elapsed})
         print(f"  -> MP4 done in {elapsed:.1f}s ({file_name}, {dur}s clip)")
@@ -5197,7 +5487,7 @@ def main() -> int:
                 ):
                     tmp_mux.replace(final_mp4)
                     print(
-                        f"  -> Muxed studio-quality audio ({Path(args.audio).name}) seamlessly in {time.perf_counter() - t_mx:.1f}s",
+                        f"  -> Muxed studio-quality audio ({Path(args.audio).name}) with -14.0 LUFS broadcast mastering in {time.perf_counter() - t_mx:.1f}s",
                         flush=True,
                     )
             thumb_cover = story_dir / "thumbnail.png"
@@ -5221,9 +5511,10 @@ def main() -> int:
                 bgm_mixed_mp4 = bgm_out
                 active_final = bgm_out
             else:
-                print(f"Mixing continuous BGM ({bgm_file.name}, vol={args.bgm_volume}) -> {bgm_out.name}...", flush=True)
+                eff_bgm_vol = min(float(args.bgm_volume), 0.08) if (getattr(args, "static_camera", False) and str(args.video_type or "").lower() == "skit") else args.bgm_volume
+                print(f"Mixing continuous BGM ({bgm_file.name}, vol={eff_bgm_vol}) -> {bgm_out.name}...", flush=True)
                 t_bg = time.perf_counter()
-                if mix_bgm_audio(active_final, bgm_file, bgm_out, volume=args.bgm_volume, ssh_alias=ssh_alias):
+                if mix_bgm_audio(active_final, bgm_file, bgm_out, volume=eff_bgm_vol, ssh_alias=ssh_alias):
                     print(f"  -> BGM mix done in {time.perf_counter() - t_bg:.1f}s ({bgm_out.name})", flush=True)
                     bgm_mixed_mp4 = bgm_out
                     active_final = bgm_out

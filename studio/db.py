@@ -188,6 +188,53 @@ CREATE TABLE IF NOT EXISTS stage_timing_history (
 ALTER TABLE stage_timing_history ADD COLUMN IF NOT EXISTS model_name TEXT NOT NULL DEFAULT '';
 ALTER TABLE stage_timing_history ADD COLUMN IF NOT EXISTS artifact_count INTEGER NOT NULL DEFAULT 0;
 CREATE INDEX IF NOT EXISTS idx_stage_timing_lookup ON stage_timing_history(video_type, studio_mode, model_name, stage_id);
+
+CREATE TABLE IF NOT EXISTS culture_presets (
+    code TEXT PRIMARY KEY,
+    label TEXT NOT NULL,
+    languages JSONB NOT NULL DEFAULT '[]'::jsonb,
+    payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+    sort_order INTEGER NOT NULL DEFAULT 100,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS organizations (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    org_type TEXT NOT NULL DEFAULT 'personal',
+    plan TEXT NOT NULL DEFAULT 'pro',
+    domain TEXT NOT NULL DEFAULT '',
+    sso_provider TEXT NOT NULL DEFAULT 'none',
+    sso_config JSONB NOT NULL DEFAULT '{}'::jsonb,
+    default_role_code TEXT NOT NULL DEFAULT 'user',
+    settings JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS roles (
+    code TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    org_id TEXT,
+    max_cultures INTEGER NOT NULL DEFAULT 2,
+    max_languages INTEGER NOT NULL DEFAULT 3,
+    allowed_tabs JSONB NOT NULL DEFAULT '["*"]'::jsonb,
+    can_manage_presets BOOLEAN NOT NULL DEFAULT FALSE,
+    can_manage_users BOOLEAN NOT NULL DEFAULT FALSE,
+    permissions JSONB NOT NULL DEFAULT '{}'::jsonb,
+    sort_order INTEGER NOT NULL DEFAULT 100,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+ALTER TABLE roles ADD COLUMN IF NOT EXISTS permissions JSONB NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE roles ADD COLUMN IF NOT EXISTS org_id TEXT;
+
+ALTER TABLE users ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'org_personal';
+ALTER TABLE users ADD COLUMN IF NOT EXISTS role_code TEXT NOT NULL DEFAULT 'super_admin';
+ALTER TABLE users ADD COLUMN IF NOT EXISTS selected_cultures JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS selected_languages JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS max_cultures_override INTEGER;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS max_languages_override INTEGER;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS allowed_tabs_override JSONB;
 """
 
 
@@ -761,7 +808,7 @@ def get_stage_eta_averages(
     models_map = {k: (v or "").lower() for k, v in (stage_models or {}).items()}
     art_targets = stage_artifact_targets or {}
     fixed_stages = {"pre_production", "audio_music", "publish_channel"}
-    artifact_stages = {"visual_assets", "video_render", "tts_narration"}
+    artifact_stages = {"visual_assets", "tts_narration"}
     all_stage_ids = ["pre_production", "audio_music", "tts_narration", "visual_assets", "video_render", "assembly", "publish_channel", "total"]
     out: dict[str, int] = {}
 
@@ -823,6 +870,13 @@ def get_stage_eta_averages(
 
             if sid in fixed_stages:
                 est = int(round(float(row["max_sec"] or 0)))
+            elif sid == "video_render":
+                # Scale video_render by total rendered video duration (runtime_sec) so 5s vs 8s clips at 720p/1080p scale accurately!
+                est = int(round(float(row["max_per_rt"] or 0) * target_rt))
+            elif sid == "assembly":
+                # Scale assembly by total runtime_sec AND cut count (supports 3m -> 3hr 1080p assembly accurately)
+                cut_mult = max(1.0, int(art_targets.get("assembly") or 2) / 2.0)
+                est = int(round(min(3600.0, float(row["max_per_rt"] or 0) * target_rt * cut_mult)))
             elif sid in artifact_stages and row["max_per_art"] is not None and int(art_targets.get(sid) or 0) > 0:
                 est = int(round(float(row["max_per_art"]) * int(art_targets[sid])))
             else:
@@ -879,6 +933,521 @@ def revoke_session(session_id: str) -> None:
         return
     with get_conn() as conn:
         conn.execute("UPDATE user_sessions SET is_active = FALSE WHERE session_id = %s", (session_id,))
+
+
+def _load_presets_json_file(json_path: Path) -> dict[str, Any]:
+    if json_path and json_path.exists():
+        return json.loads(json_path.read_text(encoding="utf-8"))
+    return {"version": "1.0", "language_to_culture": {}, "cultures": {}}
+
+
+def reset_culture_presets_from_json(json_path: Path, clear_existing: bool = False) -> dict[str, Any]:
+    """Seed (or reset) PostgreSQL `culture_presets` table from `culture_presets.json`."""
+    data = _load_presets_json_file(json_path)
+    cultures = data.get("cultures") or {}
+    lang_map = data.get("language_to_culture") or {}
+    if not init_db():
+        return {**data, "source": "json_fallback"}
+    with get_conn() as conn:
+        if clear_existing:
+            conn.execute("DELETE FROM culture_presets")
+        for idx, (code, obj) in enumerate(cultures.items()):
+            langs = [lg for lg, c in lang_map.items() if c == code]
+            label = str(obj.get("label") or code)
+            conn.execute(
+                """
+                INSERT INTO culture_presets (code, label, languages, payload, sort_order, updated_at)
+                VALUES (%s, %s, %s::jsonb, %s::jsonb, %s, NOW())
+                ON CONFLICT (code) DO UPDATE SET
+                    label = EXCLUDED.label,
+                    languages = EXCLUDED.languages,
+                    payload = EXCLUDED.payload,
+                    sort_order = EXCLUDED.sort_order,
+                    updated_at = NOW()
+                """,
+                (code, label, json.dumps(langs), json.dumps(obj), idx * 10),
+            )
+    return list_culture_presets(json_path)
+
+
+def list_culture_presets(json_fallback_path: Path) -> dict[str, Any]:
+    """Read culture presets from PostgreSQL (auto-seeding from JSON if empty), with JSON fallback."""
+    try:
+        if init_db():
+            with get_conn() as conn:
+                rows = conn.execute(
+                    "SELECT code, label, languages, payload, sort_order FROM culture_presets ORDER BY sort_order ASC, code ASC"
+                ).fetchall()
+            if not rows and json_fallback_path and json_fallback_path.exists():
+                return reset_culture_presets_from_json(json_fallback_path, clear_existing=False)
+            cultures: dict[str, Any] = {}
+            lang_map: dict[str, str] = {}
+            for r in rows:
+                code = str(r["code"])
+                payload = dict(r["payload"] or {})
+                payload["label"] = str(r["label"] or payload.get("label") or code)
+                payload["languages"] = list(r["languages"] or [])
+                payload["sort_order"] = int(r["sort_order"] or 100)
+                cultures[code] = payload
+                for lg in payload["languages"]:
+                    lang_map[str(lg)] = code
+            return {
+                "version": "1.0",
+                "source": "postgres",
+                "language_to_culture": lang_map,
+                "cultures": cultures,
+            }
+    except Exception:
+        pass
+    data = _load_presets_json_file(json_fallback_path)
+    data["source"] = "json_fallback"
+    return data
+
+
+def upsert_culture_preset(
+    code: str,
+    label: str,
+    languages: list[str],
+    payload: dict[str, Any],
+    sort_order: int = 100,
+) -> bool:
+    clean_code = "".join(ch for ch in code.strip().lower().replace(" ", "_") if ch.isalnum() or ch == "_")
+    if not clean_code or not init_db():
+        return False
+    clean_payload = dict(payload or {})
+    clean_payload["label"] = label.strip() or clean_code
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO culture_presets (code, label, languages, payload, sort_order, updated_at)
+            VALUES (%s, %s, %s::jsonb, %s::jsonb, %s, NOW())
+            ON CONFLICT (code) DO UPDATE SET
+                label = EXCLUDED.label,
+                languages = EXCLUDED.languages,
+                payload = EXCLUDED.payload,
+                sort_order = EXCLUDED.sort_order,
+                updated_at = NOW()
+            """,
+            (clean_code, label.strip() or clean_code, json.dumps([str(x).strip() for x in (languages or []) if str(x).strip()]), json.dumps(clean_payload), int(sort_order)),
+        )
+    return True
+
+
+def delete_culture_preset(code: str) -> bool:
+    if not code or not init_db():
+        return False
+    with get_conn() as conn:
+        res = conn.execute("DELETE FROM culture_presets WHERE code = %s", (code.strip().lower(),))
+    return (res.rowcount or 0) > 0
+
+
+ALL_STUDIO_TABS = [
+    "documentary",
+    "tour",
+    "webseries",
+    "shortfilm",
+    "skit",
+    "music",
+    "dance",
+    "concert",
+    "devotional",
+]
+
+DEFAULT_ROLE_PERMS_ADMIN = {
+    "productions": ["read", "create", "delete"],
+    "publishing": ["read", "create", "delete"],
+    "media_studio": ["read", "create", "delete"],
+    "presets": ["read", "create", "delete"],
+    "admin": ["read", "create", "delete"],
+}
+DEFAULT_ROLE_PERMS_SUPER_USER = {
+    "productions": ["read", "create", "delete"],
+    "publishing": ["read", "create", "delete"],
+    "media_studio": ["read", "create", "delete"],
+    "presets": ["read"],
+    "admin": [],
+}
+DEFAULT_ROLE_PERMS_USER = {
+    "productions": ["read", "create", "delete"],
+    "publishing": ["read", "create"],
+    "media_studio": ["read", "create"],
+    "presets": ["read"],
+    "admin": [],
+}
+
+DEFAULT_ROLES = [
+    {
+        "code": "super_admin",
+        "name": "Super Admin",
+        "max_cultures": 0,
+        "max_languages": 0,
+        "allowed_tabs": ["*"],
+        "can_manage_presets": True,
+        "can_manage_users": True,
+        "permissions": DEFAULT_ROLE_PERMS_ADMIN,
+        "sort_order": 10,
+    },
+    {
+        "code": "org_admin",
+        "name": "Enterprise Org Admin",
+        "max_cultures": 0,
+        "max_languages": 0,
+        "allowed_tabs": ["*"],
+        "can_manage_presets": False,
+        "can_manage_users": True,
+        "permissions": {
+            "productions": ["read", "create", "delete"],
+            "publishing": ["read", "create", "delete"],
+            "media_studio": ["read", "create", "delete"],
+            "presets": ["read"],
+            "admin": ["read", "create", "delete"],
+        },
+        "sort_order": 15,
+    },
+    {
+        "code": "super_user",
+        "name": "Super User (Agency)",
+        "max_cultures": 10,
+        "max_languages": 10,
+        "allowed_tabs": ["*"],
+        "can_manage_presets": False,
+        "can_manage_users": False,
+        "permissions": DEFAULT_ROLE_PERMS_SUPER_USER,
+        "sort_order": 20,
+    },
+    {
+        "code": "user",
+        "name": "Creator (User)",
+        "max_cultures": 2,
+        "max_languages": 3,
+        "allowed_tabs": ["skit", "concert", "documentary", "tour", "music", "dance"],
+        "can_manage_presets": False,
+        "can_manage_users": False,
+        "permissions": DEFAULT_ROLE_PERMS_USER,
+        "sort_order": 30,
+    },
+]
+
+
+def ensure_default_organizations() -> list[dict[str, Any]]:
+    """Ensure the default 'org_personal' organization exists and return all orgs."""
+    default_org = {
+        "id": "org_personal",
+        "name": "Personal Workspace",
+        "org_type": "personal",
+        "plan": "pro",
+        "domain": "",
+        "sso_provider": "none",
+        "sso_config": {},
+        "default_role_code": "user",
+        "settings": {},
+    }
+    if not init_db():
+        return [default_org]
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO organizations (id, name, org_type, plan, domain, sso_provider, sso_config, default_role_code, settings, created_at, updated_at)
+            VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s::jsonb, NOW(), NOW())
+            ON CONFLICT (id) DO NOTHING
+            """,
+            ("org_personal", "Personal Workspace", "personal", "pro", "", "none", "{}", "user", "{}"),
+        )
+        rows = conn.execute(
+            """
+            SELECT o.id, o.name, o.org_type, o.plan, o.domain, o.sso_provider, o.sso_config,
+                   o.default_role_code, o.settings,
+                   (SELECT COUNT(*) FROM users u WHERE u.org_id = o.id) AS user_count
+            FROM organizations o
+            ORDER BY CASE WHEN o.id = 'org_personal' THEN 0 ELSE 1 END, o.created_at ASC
+            """
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def upsert_organization(
+    org_id: str,
+    name: str,
+    org_type: str = "enterprise",
+    plan: str = "enterprise",
+    domain: str = "",
+    sso_provider: str = "none",
+    sso_config: dict[str, Any] | None = None,
+    default_role_code: str = "user",
+    settings: dict[str, Any] | None = None,
+) -> bool:
+    clean_id = "".join(ch for ch in org_id.strip().lower().replace(" ", "_") if ch.isalnum() or ch == "_")
+    if not clean_id or not init_db():
+        return False
+    ensure_default_organizations()
+    eff_type = "personal" if (clean_id == "org_personal" or org_type == "personal") else "enterprise"
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO organizations (id, name, org_type, plan, domain, sso_provider, sso_config, default_role_code, settings, created_at, updated_at)
+            VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s::jsonb, NOW(), NOW())
+            ON CONFLICT (id) DO UPDATE SET
+                name = EXCLUDED.name,
+                org_type = EXCLUDED.org_type,
+                plan = EXCLUDED.plan,
+                domain = EXCLUDED.domain,
+                sso_provider = EXCLUDED.sso_provider,
+                sso_config = EXCLUDED.sso_config,
+                default_role_code = EXCLUDED.default_role_code,
+                settings = EXCLUDED.settings,
+                updated_at = NOW()
+            """,
+            (
+                clean_id,
+                name.strip() or clean_id,
+                eff_type,
+                plan.strip() or "enterprise",
+                domain.strip().lower(),
+                sso_provider.strip().lower() or "none",
+                json.dumps(sso_config or {}),
+                default_role_code.strip().lower() or "user",
+                json.dumps(settings or {}),
+            ),
+        )
+    return True
+
+
+def delete_organization(org_id: str) -> bool:
+    oid = org_id.strip().lower()
+    if oid == "org_personal" or not oid or not init_db():
+        return False
+    with get_conn() as conn:
+        conn.execute("UPDATE users SET org_id = 'org_personal' WHERE org_id = %s", (oid,))
+        conn.execute("UPDATE roles SET org_id = NULL WHERE org_id = %s", (oid,))
+        res = conn.execute("DELETE FROM organizations WHERE id = %s", (oid,))
+    return (res.rowcount or 0) > 0
+
+
+def ensure_default_roles() -> list[dict[str, Any]]:
+    """Ensure the built-in roles exist in PostgreSQL and return all roles."""
+    if not init_db():
+        return list(DEFAULT_ROLES)
+    ensure_default_organizations()
+    with get_conn() as conn:
+        for r in DEFAULT_ROLES:
+            conn.execute(
+                """
+                INSERT INTO roles (code, name, org_id, max_cultures, max_languages, allowed_tabs, can_manage_presets, can_manage_users, permissions, sort_order, updated_at)
+                VALUES (%s, %s, NULL, %s, %s, %s::jsonb, %s, %s, %s::jsonb, %s, NOW())
+                ON CONFLICT (code) DO UPDATE SET
+                    permissions = CASE WHEN roles.permissions = '{}'::jsonb THEN EXCLUDED.permissions ELSE roles.permissions END
+                """,
+                (
+                    r["code"],
+                    r["name"],
+                    r["max_cultures"],
+                    r["max_languages"],
+                    json.dumps(r["allowed_tabs"]),
+                    r["can_manage_presets"],
+                    r["can_manage_users"],
+                    json.dumps(r["permissions"]),
+                    r["sort_order"],
+                ),
+            )
+        rows = conn.execute(
+            "SELECT code, name, org_id, max_cultures, max_languages, allowed_tabs, can_manage_presets, can_manage_users, permissions, sort_order FROM roles ORDER BY sort_order ASC, code ASC"
+        ).fetchall()
+    return [dict(x) for x in rows]
+
+
+def upsert_role(
+    code: str,
+    name: str,
+    max_cultures: int,
+    max_languages: int,
+    allowed_tabs: list[str],
+    can_manage_presets: bool = False,
+    can_manage_users: bool = False,
+    permissions: dict[str, list[str]] | None = None,
+    org_id: str | None = None,
+    sort_order: int = 50,
+) -> bool:
+    clean_code = "".join(ch for ch in code.strip().lower().replace(" ", "_") if ch.isalnum() or ch == "_")
+    if not clean_code or not init_db():
+        return False
+    ensure_default_roles()
+    tabs = ["*"] if "*" in (allowed_tabs or []) else [t for t in (allowed_tabs or []) if t in ALL_STUDIO_TABS]
+    if not tabs:
+        tabs = ["skit"]
+    clean_perms = permissions if isinstance(permissions, dict) else DEFAULT_ROLE_PERMS_USER
+    eff_manage_presets = bool(can_manage_presets or "create" in (clean_perms.get("presets") or []))
+    eff_manage_users = bool(can_manage_users or "create" in (clean_perms.get("admin") or []))
+    clean_org = (org_id or "").strip().lower() or None
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO roles (code, name, org_id, max_cultures, max_languages, allowed_tabs, can_manage_presets, can_manage_users, permissions, sort_order, updated_at)
+            VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s::jsonb, %s, NOW())
+            ON CONFLICT (code) DO UPDATE SET
+                name = EXCLUDED.name,
+                org_id = EXCLUDED.org_id,
+                max_cultures = EXCLUDED.max_cultures,
+                max_languages = EXCLUDED.max_languages,
+                allowed_tabs = EXCLUDED.allowed_tabs,
+                can_manage_presets = EXCLUDED.can_manage_presets,
+                can_manage_users = EXCLUDED.can_manage_users,
+                permissions = EXCLUDED.permissions,
+                sort_order = EXCLUDED.sort_order,
+                updated_at = NOW()
+            """,
+            (clean_code, name.strip() or clean_code, clean_org, max(0, int(max_cultures)), max(0, int(max_languages)), json.dumps(tabs), eff_manage_presets, eff_manage_users, json.dumps(clean_perms), int(sort_order)),
+        )
+    return True
+
+
+def delete_role(code: str) -> bool:
+    c = code.strip().lower()
+    if c in ("super_admin", "org_admin", "super_user", "user") or not init_db():
+        return False
+    with get_conn() as conn:
+        conn.execute("UPDATE users SET role_code = 'user' WHERE role_code = %s", (c,))
+        res = conn.execute("DELETE FROM roles WHERE code = %s", (c,))
+    return (res.rowcount or 0) > 0
+
+
+def list_all_users_rbac() -> list[dict[str, Any]]:
+    if not init_db():
+        return []
+    ensure_default_roles()
+    with get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT u.email, u.name, u.plan, u.org_id, u.role_code, u.selected_cultures, u.selected_languages,
+                   u.max_cultures_override, u.max_languages_override, u.allowed_tabs_override,
+                   r.name AS role_name, o.name AS org_name, o.org_type AS org_type
+            FROM users u
+            LEFT JOIN roles r ON r.code = u.role_code
+            LEFT JOIN organizations o ON o.id = u.org_id
+            ORDER BY u.created_at ASC
+            """
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def get_user_effective_access(email: str) -> dict[str, Any]:
+    """Compute effective org, role, tab permissions, and culture/language caps for a user."""
+    em = str(email or "").strip().lower()
+    default_sa = {
+        "email": em,
+        "org_id": "org_personal",
+        "org_name": "Personal Workspace",
+        "org_type": "personal",
+        "role_code": "super_admin",
+        "role_name": "Super Admin",
+        "max_cultures": 0,
+        "max_languages": 0,
+        "allowed_tabs": list(ALL_STUDIO_TABS),
+        "can_manage_presets": True,
+        "can_manage_users": True,
+        "permissions": DEFAULT_ROLE_PERMS_ADMIN,
+        "selected_cultures": [],
+        "selected_languages": [],
+        "all_tabs": list(ALL_STUDIO_TABS),
+    }
+    if not em or not init_db():
+        return default_sa
+    roles_map = {r["code"]: r for r in ensure_default_roles()}
+    with get_conn() as conn:
+        row = conn.execute(
+            """
+            SELECT u.email, u.org_id, u.role_code, u.selected_cultures, u.selected_languages,
+                   u.max_cultures_override, u.max_languages_override, u.allowed_tabs_override,
+                   o.name AS org_name, o.org_type AS org_type
+            FROM users u
+            LEFT JOIN organizations o ON o.id = u.org_id
+            WHERE u.email = %s
+            """,
+            (em,),
+        ).fetchone()
+    if not row:
+        return default_sa
+    rc = str(row["role_code"] or "super_admin")
+    role = roles_map.get(rc) or roles_map.get("user") or DEFAULT_ROLES[0]
+    raw_tabs = row["allowed_tabs_override"] if row["allowed_tabs_override"] is not None else role.get("allowed_tabs", ["*"])
+    eff_tabs = list(ALL_STUDIO_TABS) if ("*" in (raw_tabs or [])) else [t for t in (raw_tabs or []) if t in ALL_STUDIO_TABS]
+    if not eff_tabs:
+        eff_tabs = list(ALL_STUDIO_TABS)
+    max_c = int(row["max_cultures_override"]) if row["max_cultures_override"] is not None else int(role.get("max_cultures") or 0)
+    max_l = int(row["max_languages_override"]) if row["max_languages_override"] is not None else int(role.get("max_languages") or 0)
+    return {
+        "email": em,
+        "org_id": str(row["org_id"] or "org_personal"),
+        "org_name": str(row["org_name"] or "Personal Workspace"),
+        "org_type": str(row["org_type"] or "personal"),
+        "role_code": rc,
+        "role_name": str(role.get("name") or rc),
+        "max_cultures": max_c,
+        "max_languages": max_l,
+        "allowed_tabs": eff_tabs,
+        "can_manage_presets": bool(role.get("can_manage_presets")),
+        "can_manage_users": bool(role.get("can_manage_users")),
+        "permissions": dict(role.get("permissions") or DEFAULT_ROLE_PERMS_USER),
+        "selected_cultures": list(row["selected_cultures"] or []),
+        "selected_languages": list(row["selected_languages"] or []),
+        "all_tabs": list(ALL_STUDIO_TABS),
+    }
+
+
+def update_user_preferences(email: str, selected_cultures: list[str], selected_languages: list[str]) -> dict[str, Any]:
+    em = str(email or "").strip().lower()
+    if not em or not init_db():
+        return get_user_effective_access(em)
+    acc = get_user_effective_access(em)
+    c_list = [str(x).strip() for x in (selected_cultures or []) if str(x).strip()]
+    l_list = [str(x).strip() for x in (selected_languages or []) if str(x).strip()]
+    if acc["max_cultures"] > 0:
+        c_list = c_list[: acc["max_cultures"]]
+    if acc["max_languages"] > 0:
+        l_list = l_list[: acc["max_languages"]]
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE users SET selected_cultures = %s::jsonb, selected_languages = %s::jsonb WHERE email = %s",
+            (json.dumps(c_list), json.dumps(l_list), em),
+        )
+    return get_user_effective_access(em)
+
+
+def admin_update_user_rbac(
+    email: str,
+    role_code: str,
+    org_id: str | None = None,
+    selected_cultures: list[str] | None = None,
+    selected_languages: list[str] | None = None,
+    max_cultures_override: int | None = None,
+    max_languages_override: int | None = None,
+) -> bool:
+    em = str(email or "").strip().lower()
+    if not em or not init_db():
+        return False
+    ensure_default_roles()
+    with get_conn() as conn:
+        conn.execute(
+            """
+            UPDATE users
+            SET role_code = %s,
+                org_id = COALESCE(%s, org_id),
+                selected_cultures = COALESCE(%s::jsonb, selected_cultures),
+                selected_languages = COALESCE(%s::jsonb, selected_languages),
+                max_cultures_override = %s,
+                max_languages_override = %s
+            WHERE email = %s
+            """,
+            (
+                role_code.strip().lower(),
+                (org_id.strip().lower() if org_id else None),
+                json.dumps(selected_cultures) if selected_cultures is not None else None,
+                json.dumps(selected_languages) if selected_languages is not None else None,
+                max_cultures_override,
+                max_languages_override,
+                em,
+            ),
+        )
+    return True
 
 
 def get_health_summary() -> dict[str, Any]:

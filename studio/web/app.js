@@ -1,5 +1,14 @@
 import { UI_LOCALES, detectUserLocale } from "/static/i18n.js";
 
+function escapeHtml(s) {
+  return String(s ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 const state = {
   locale: detectUserLocale(),
   view: "dashboard",
@@ -18,8 +27,24 @@ const state = {
   customMusicGenre: "",
   selectedDanceType: "Movie / Cinematic Dance",
   customDanceType: "",
-  selectedConcertType: "Festival Concert",
+  selectedConcertType: "Indoor Concert",
   customConcertType: "",
+  selectedConcertGenre: "Rock-Pop Fusion",
+  selectedConcertEnergy: "high_energy",
+  selectedConcertPerformer: "male_vocalist",
+  concertEnglishFusion: true,
+  selectedReelCategory: "couple",
+  selectedReelSetting: "kitchen",
+  selectedReelTone: "satire",
+  customReelLocale: "",
+  selectedCulture: "auto",
+  culturePresets: null,
+  userAccess: null,
+  rbacData: null,
+  previewRoleCode: null,
+  askLuminaOpen: false,
+  askLuminaLoading: false,
+  askLuminaMessages: [],
   selectedStyle: "realistic",
   selectedDocMode: "nature",
   selectedTourGenre: "city_tour",
@@ -29,6 +54,9 @@ const state = {
   createCity: "",
   createDays: "4",
   createItinType: "classic",
+  showCustomScript: false,
+  createCustomScript: "",
+  createPolishScript: false,
   showAdvanced: false,
   activeJobId: null,
   activeProductionId: null,
@@ -39,6 +67,11 @@ const state = {
   selectedClipIdx: 0,
   timelineSearch: "",
   exporting: false,
+  tlZoom: 55,
+  tlPlayheadSec: 0,
+  tlUndoStack: [],
+  tlRedoStack: [],
+  tlWaveCache: {},
   infraData: null,
   wfSearch: "",
   wfFilterStatus: "all",
@@ -89,10 +122,16 @@ const state = {
   dubTimer: null,
   wfCastOpen: false,
   castingCharIdx: null,
+  wfProdListCollapsed: localStorage.getItem("lumina_wf_prod_collapsed") === "1",
+  wfViewMode: localStorage.getItem("lumina_wf_view_mode") || "cards",
+  wfStatusTab: "all",
+  wfPillsExpanded: false,
+  wfTableSortKey: "scene",
+  wfTableSortDir: "asc",
   studioMode: localStorage.getItem("lumina_studio_mode") || "test",
   advSettings: {
     image_backend: (localStorage.getItem("lumina_studio_mode") || "test") === "test" ? "fal_zimage" : "gemini",
-    edit_backend_image: "flux",
+    edit_backend_image: "gemini",
     resolution: (localStorage.getItem("lumina_studio_mode") || "test") === "test" ? "720p" : "1080p",
     narrator: "auto",
     tts_narrator: "gemini",
@@ -215,14 +254,21 @@ function renderAuthArea() {
   const user = state.dashboard?.user;
   if (user) {
     const initials = (user.name || user.email || "L").slice(0, 2).toUpperCase();
+    const eff = _getEffectiveAccess();
+    const roleBadge = state.previewRoleCode
+      ? `👁 Preview: ${eff.role_name}`
+      : (eff.role_name || user.plan || "Pro Creator");
     box.innerHTML = `
-      <div class="flex items-center gap-2.5 bg-slate-900 border border-slate-700/80 rounded-full pl-1.5 pr-3 py-1">
-        <div class="w-7 h-7 rounded-full lumina-grad flex items-center justify-center text-xs font-bold text-white">${initials}</div>
-        <div class="hidden lg:block leading-tight">
-          <div class="text-xs font-semibold text-white">${user.name}</div>
-          <div class="text-[10px] text-amber-400">${user.plan || "Pro Creator"}</div>
-        </div>
-        <button onclick="signOut()" title="${t("sign_out")}" class="text-slate-400 hover:text-rose-400 ml-1"><i data-lucide="log-out" class="w-3.5 h-3.5"></i></button>
+      <div class="flex items-center gap-2 bg-slate-900 border border-slate-700/80 rounded-full pl-1.5 pr-3 py-1">
+        <button onclick="openAccountRbacModal('prefs')" title="My Culture, Languages &amp; Role Settings" class="flex items-center gap-2 text-left hover:opacity-90">
+          <div class="w-7 h-7 rounded-full lumina-grad flex items-center justify-center text-xs font-bold text-white">${initials}</div>
+          <div class="hidden lg:block leading-tight">
+            <div class="text-xs font-semibold text-white">${user.name}</div>
+            <div class="text-[10px] ${state.previewRoleCode ? "text-emerald-400 font-bold" : "text-amber-400"}">${roleBadge}</div>
+          </div>
+        </button>
+        ${eff.can_manage_users || state.userAccess?.can_manage_users ? `<button onclick="openAccountRbacModal('roles')" title="Admin: Roles &amp; Users" class="px-1.5 py-0.5 rounded-md bg-indigo-500/20 text-indigo-400 hover:bg-indigo-500/30 text-[10px] font-bold">🛡️</button>` : ""}
+        <button onclick="signOut()" title="${t("sign_out")}" class="text-slate-400 hover:text-rose-400 ml-0.5"><i data-lucide="log-out" class="w-3.5 h-3.5"></i></button>
       </div>`;
   } else {
     box.innerHTML = `
@@ -282,13 +328,78 @@ async function refreshGpu() {
   if (state.gpu.online) {
     dot.className = "w-2 h-2 rounded-full bg-emerald-400 animate-pulse";
     lbl.textContent = state.gpu.image_gpu?.online
-      ? "Split GPU (3090 + 5090)"
+      ? "Split GPU (5090 + 5090)"
       : `${t("gpu_online")} (RTX 5090)`;
   } else {
     dot.className = "w-2 h-2 rounded-full bg-amber-500";
     lbl.textContent = t("gpu_offline");
   }
+  updateAutoscalerPill();
 }
+
+async function updateAutoscalerPill() {
+  try {
+    const r = await fetch("/api/autoscaler/status");
+    if (!r.ok) return;
+    const as = await r.json();
+    state.autoscaler = as;
+    const lbl = document.getElementById("autoscaler-label");
+    const btn = document.getElementById("autoscaler-btn");
+    const sub = document.getElementById("autoscaler-sub");
+    if (!lbl || !btn || !sub) return;
+    if (!as.enabled) {
+      lbl.textContent = "⚡ Autoscaler: Off";
+      btn.classList.add("hidden");
+      sub.classList.add("hidden");
+      return;
+    }
+    btn.classList.remove("hidden");
+    if (as.paused) {
+      lbl.textContent = "⏸ Autoscaler Paused";
+      btn.textContent = "Resume";
+      btn.onclick = () => autoscalerAction("resume");
+      sub.classList.add("hidden");
+      return;
+    }
+    const spend = as.hourly_spend_usd ? `$${Number(as.hourly_spend_usd).toFixed(2)}/hr` : "$0/hr";
+    const s4h = as.spend_4h_usd ? ` · $${Number(as.spend_4h_usd).toFixed(2)}/4h` : "";
+    const spawning = as.image_pool?.spawning ? "Spawning Img 5090..." : as.video_pool?.spawning ? "Spawning Vid 5090..." : "";
+    lbl.textContent = as.budget_cap_hit
+      ? `🛑 Cap Hit ($${Number(as.spend_4h_usd || 0).toFixed(2)}/4h)`
+      : (spawning ? `⚡ ${spawning}` : `⚡ ${spend}${s4h}`);
+    btn.textContent = "Pause";
+    btn.onclick = () => autoscalerAction("pause");
+    const imgCd = as.image_pool?.idle_destroy_in_sec;
+    const vidCd = as.video_pool?.idle_destroy_in_sec;
+    const activeCd = imgCd !== null && imgCd !== undefined
+      ? { role: "image", label: "Img GPU", sec: imgCd }
+      : (vidCd !== null && vidCd !== undefined ? { role: "video", label: "Vid GPU", sec: vidCd } : null);
+    if (activeCd) {
+      sub.classList.remove("hidden");
+      sub.innerHTML = `<span class="truncate">⏱ ${activeCd.label} destroy in ${fmtSec(activeCd.sec)}</span><button onclick="autoscalerAction('cancel_destroy','${activeCd.role}')" class="px-1.5 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/40 text-amber-300 font-bold shrink-0">Cancel</button>`;
+    } else {
+      sub.classList.add("hidden");
+    }
+  } catch {}
+}
+
+window.autoscalerAction = async (action, role = "all") => {
+  try {
+    const r = await fetch("/api/autoscaler/action", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action, role, hold_minutes: 30 }),
+    });
+    if (r.ok) {
+      const msg = action === "pause" ? "Autoscaler paused"
+        : action === "resume" ? "Autoscaler resumed"
+        : action === "cancel_destroy" ? `Auto-destroy cancelled for ${role} GPU (held 30m)`
+        : "Autoscaler checked";
+      showToast(msg, "success");
+      await updateAutoscalerPill();
+    }
+  } catch {}
+};
 
 async function loadDashboard() {
   const [mRes, dRes] = await Promise.all([fetch("/api/meta"), fetch("/api/dashboard")]);
@@ -314,9 +425,12 @@ window.navigate = (view, opts = {}) => {
     state.activeJobId = null;
     state.wfAutoPickStage = true;
   }
-  if (opts.prodId && view === "timeline") {
-    state.timelineProdId = opts.prodId;
-    loadTimeline(opts.prodId);
+  if (view === "timeline") {
+    const targetId = opts.prodId || state.timelineProdId || state.activeProductionId || state.dashboard?.productions?.[0]?.id;
+    if (targetId) {
+      state.timelineProdId = targetId;
+      loadTimeline(targetId);
+    }
   }
   document.querySelectorAll(".side-btn").forEach((b) => {
     const active = b.id === `side-${view}`;
@@ -340,6 +454,9 @@ window.navigate = (view, opts = {}) => {
   }
   if (view === "benchmarks") {
     loadBenchmarks();
+  }
+  if (view === "trash") {
+    loadTrash();
   }
   if (view === "references" || view === "create") {
     loadReferenceLibrary();
@@ -441,12 +558,13 @@ async function pollWorkflow(forceRender = false) {
               stEl.textContent = fmtSec(sg.elapsed_sec || 0);
             }
           });
-          const shotEl = document.getElementById("wf-active-shot-elapsed");
-          if (shotEl && nextData.active_shot) {
-            const kind = shotEl.getAttribute("data-kind") || "video";
-            const secVal = kind === "video" ? nextData.active_shot.video_elapsed_sec : nextData.active_shot.image_elapsed_sec;
-            shotEl.textContent = fmtSec(secVal || 0);
-          }
+          document.querySelectorAll("#wf-active-shot-elapsed, [data-wf-active-shot-elapsed]").forEach((shotEl) => {
+            if (nextData.active_shot) {
+              const kind = shotEl.getAttribute("data-kind") || "video";
+              const secVal = kind === "video" ? nextData.active_shot.video_elapsed_sec : nextData.active_shot.image_elapsed_sec;
+              shotEl.textContent = fmtSec(secVal || 0);
+            }
+          });
           const cntEl = document.getElementById("wf-logs-tab-cnt");
           if (cntEl) cntEl.textContent = String((nextData.logs || []).length);
           const preEl = document.getElementById("wf-logs-pre");
@@ -456,8 +574,16 @@ async function pollWorkflow(forceRender = false) {
           }
         }
       }
-      // Pause background polling once the job is idle/completed so audio/video playback is 100% uninterrupted
-      if (nextData.status !== "running" && state.workflowTimer) {
+      // Keep activeJobId synced if a production auto-resumed under a new job_id
+      if (nextData.status === "running" && nextData.job_id && state.activeJobId !== nextData.job_id) {
+        state.activeJobId = nextData.job_id;
+      }
+      // Pause background polling once idle/completed, and ALWAYS re-arm it whenever a production is running
+      if (nextData.status === "running") {
+        if (!state.workflowTimer && state.view === "workflow") {
+          state.workflowTimer = setInterval(() => pollWorkflow(false), 2500);
+        }
+      } else if (state.workflowTimer) {
         clearInterval(state.workflowTimer);
         state.workflowTimer = null;
       }
@@ -593,21 +719,26 @@ function renderDashboard() {
           <h2 class="text-sm font-bold text-white">${t("recent_productions")}</h2>
           <span class="text-xs text-slate-400">${d.productions.length} items</span>
         </div>
-        <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-6 gap-3">
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-5 gap-3.5">
           ${d.productions.slice(0, 12).map((p) => `
             <div class="glass rounded-xl overflow-hidden flex flex-col glass-hover transition">
-              <div onclick="navigate('workflow',{prodId:'${p.id}'})" title="Open Workflow: ${p.title}" class="relative h-28 bg-slate-900 overflow-hidden cursor-pointer group">
-                ${p.thumbnail_url ? `<img src="${p.thumbnail_url}" class="w-full h-full object-cover group-hover:scale-105 transition duration-200" />` : `<div class="w-full h-full flex items-center justify-center text-slate-600"><i data-lucide="film" class="w-7 h-7"></i></div>`}
-                <div class="absolute top-1.5 left-1.5 flex gap-1">
-                  <span class="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase bg-black/70 text-white backdrop-blur">${p.video_type}</span>
-                  <span class="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase ${p.status === "completed" ? "bg-emerald-500/90 text-slate-950" : p.status === "in_progress" ? "bg-indigo-500 text-white" : "bg-amber-500/90 text-slate-950"}">${p.status.replace("_", " ")}</span>
-                </div>
-                <button onclick="event.stopPropagation(); togglePublish('${p.id}', ${p.published})" class="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded text-[9px] font-bold ${p.published ? "bg-emerald-500 text-slate-950" : "bg-black/65 text-slate-300 hover:text-white"}">
-                  ${p.published ? "Published ✓" : "Mark Published"}
-                </button>
+              <div onclick="navigate('workflow',{prodId:'${p.id}'})" title="Open Workflow: ${p.title}" class="relative aspect-video bg-slate-900/90 overflow-hidden cursor-pointer group flex items-center justify-center">
+                ${p.thumbnail_url ? `
+                  <img src="${p.thumbnail_url}" aria-hidden="true" class="absolute inset-0 w-full h-full object-cover blur-md opacity-30 scale-110 pointer-events-none" />
+                  <img src="${p.thumbnail_url}" class="relative z-10 max-w-full max-h-full w-full h-full object-contain group-hover:scale-[1.03] transition duration-200" />
+                ` : `<div class="w-full h-full flex items-center justify-center text-slate-600"><i data-lucide="film" class="w-7 h-7"></i></div>`}
               </div>
               <div class="p-2.5 flex-1 flex flex-col justify-between">
                 <div>
+                  <div class="flex items-center justify-between gap-1.5 mb-1.5">
+                    <div class="flex items-center gap-1 min-w-0">
+                      <span class="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase bg-indigo-500/15 text-indigo-500 border border-indigo-500/25 shrink-0">${p.video_type}</span>
+                      <span class="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase shrink-0 ${p.status === "completed" ? "bg-emerald-500/15 text-emerald-600 border border-emerald-500/30" : p.status === "in_progress" ? "bg-indigo-500/15 text-indigo-500 border border-indigo-500/30" : "bg-amber-500/15 text-amber-600 border border-amber-500/30"}">${p.status.replace("_", " ")}</span>
+                    </div>
+                    <button onclick="event.stopPropagation(); togglePublish('${p.id}', ${p.published})" class="px-1.5 py-0.5 rounded text-[9px] font-bold shrink-0 border transition ${p.published ? "bg-emerald-500/20 text-emerald-600 border-emerald-500/35" : "bg-slate-500/10 text-slate-500 border-slate-500/25 hover:bg-indigo-500/15 hover:text-indigo-500"}">
+                      ${p.published ? "Published ✓" : "Mark Published"}
+                    </button>
+                  </div>
                   <button onclick="navigate('workflow',{prodId:'${p.id}'})" class="text-left w-full font-bold text-xs text-white hover:text-indigo-400 truncate block" title="${p.title}">${p.title}</button>
                   <div class="flex flex-wrap gap-1 mt-1">
                     ${p.languages.map((l) => `<span class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 text-[9px]">${l}</span>`).join("")}
@@ -700,7 +831,10 @@ window.selectCreateTab = (tab) => {
     state.selectedDurCustom = false;
   }
   const allowed = TAB_ALLOWED_STYLES[tab] || ["realistic"];
-  if (tab === "concert") state.selectedStyle = "psytrance_concert";
+  if (tab === "concert") {
+    const isPsy = state.selectedConcertType === "Festival Concert" || state.selectedConcertGenre === "EDM / Festival";
+    state.selectedStyle = isPsy ? "psytrance_concert" : "realistic";
+  }
   else if (tab === "devotional") state.selectedStyle = "mythological_realism";
   else if (!allowed.includes(state.selectedStyle)) state.selectedStyle = allowed[0];
   render();
@@ -715,8 +849,725 @@ window.setMusicGenreChip = (g) => { state.selectedMusicGenre = g; render(); };
 window.onCustomMusicGenreInput = (v) => { state.customMusicGenre = v; };
 window.setDanceTypeChip = (d) => { state.selectedDanceType = d; render(); };
 window.onCustomDanceTypeInput = (v) => { state.customDanceType = v; };
-window.setConcertTypeChip = (c) => { state.selectedConcertType = c; render(); };
+window.setConcertTypeChip = (c) => {
+  state.selectedConcertType = c;
+  state.customConcertType = "";
+  if (c === "Festival Concert") state.selectedStyle = "psytrance_concert";
+  else if (["Indoor Concert", "Jam Session", "Classical Concert", "Unplugged / Rooftop Live", "Outdoor Concert", "Beach Concert"].includes(c) || c.includes("Cultural")) {
+    state.selectedStyle = "realistic";
+  }
+  render();
+};
 window.onCustomConcertTypeInput = (v) => { state.customConcertType = v; };
+window.setConcertGenreChip = (g) => {
+  state.selectedConcertGenre = g;
+  if (g === "EDM / Festival") state.selectedStyle = "psytrance_concert";
+  else if (state.selectedStyle === "psytrance_concert") state.selectedStyle = "realistic";
+  render();
+};
+window.setConcertEnergyChip = (e) => {
+  state.selectedConcertEnergy = e;
+  if (e === "club_drop") state.selectedStyle = "psytrance_concert";
+  render();
+};
+window.setConcertPerformerChip = (p) => { state.selectedConcertPerformer = p; render(); };
+window.toggleConcertEnglishFusion = (checked) => { state.concertEnglishFusion = Boolean(checked); render(); };
+window.toggleCustomScriptBox = () => { state.showCustomScript = !state.showCustomScript; render(); };
+window.onCreateCustomScriptInput = (v) => { state.createCustomScript = v; };
+window.toggleCreatePolishScript = (checked) => { state.createPolishScript = Boolean(checked); };
+window.setReelCategoryChip = (v) => { state.selectedReelCategory = v; render(); };
+window.setReelSettingChip = (v) => { state.selectedReelSetting = v; render(); };
+window.setReelToneChip = (v) => { state.selectedReelTone = v; render(); };
+window.onCustomReelLocaleInput = (v) => { state.customReelLocale = v; };
+window.setCultureChip = (c) => {
+  state.selectedCulture = c;
+  const pack = _getActiveCulturePack();
+  if (pack?.reel_categories?.length && !pack.reel_categories.some((x) => x.id === state.selectedReelCategory)) {
+    state.selectedReelCategory = pack.reel_categories[0].id;
+  }
+  if (pack?.reel_settings?.length && !pack.reel_settings.some((x) => x.id === state.selectedReelSetting)) {
+    state.selectedReelSetting = pack.reel_settings[0].id;
+  }
+  if (pack?.concert?.genres?.length && !pack.concert.genres.includes(state.selectedConcertGenre)) {
+    state.selectedConcertGenre = pack.concert.genres[0];
+  }
+  render();
+};
+
+function _resolveCultureCode() {
+  const presets = state.culturePresets || {};
+  if (state.selectedCulture && state.selectedCulture !== "auto" && presets.cultures?.[state.selectedCulture]) {
+    return state.selectedCulture;
+  }
+  const primLang = state.selectedLangs?.[0] || "English";
+  return (presets.language_to_culture || {})[primLang] || "western";
+}
+
+function _getActiveCulturePack() {
+  const presets = state.culturePresets || {};
+  const code = _resolveCultureCode();
+  return (presets.cultures || {})[code] || (presets.cultures || {}).western || null;
+}
+
+function _getEffectiveAccess() {
+  const base = state.userAccess || {
+    role_code: "super_admin",
+    role_name: "Super Admin",
+    max_cultures: 0,
+    max_languages: 0,
+    allowed_tabs: ["documentary", "tour", "webseries", "shortfilm", "skit", "music", "dance", "concert", "devotional"],
+    can_manage_presets: true,
+    can_manage_users: true,
+    permissions: {
+      productions: ["read", "create", "delete"],
+      publishing: ["read", "create", "delete"],
+      media_studio: ["read", "create", "delete"],
+      presets: ["read", "create", "delete"],
+      admin: ["read", "create", "delete"],
+    },
+    selected_cultures: [],
+    selected_languages: [],
+  };
+  if (state.previewRoleCode && state.rbacData?.roles) {
+    const pr = state.rbacData.roles.find((r) => r.code === state.previewRoleCode);
+    if (pr) {
+      const allT = ["documentary", "tour", "webseries", "shortfilm", "skit", "music", "dance", "concert", "devotional"];
+      const tabs = (pr.allowed_tabs || []).includes("*") ? allT : (pr.allowed_tabs || []);
+      return {
+        ...base,
+        role_code: pr.code,
+        role_name: pr.name,
+        max_cultures: pr.max_cultures || 0,
+        max_languages: pr.max_languages || 0,
+        allowed_tabs: tabs.length ? tabs : ["skit"],
+        can_manage_presets: Boolean(pr.can_manage_presets),
+        can_manage_users: Boolean(pr.can_manage_users),
+        permissions: pr.permissions || {},
+      };
+    }
+  }
+  return base;
+}
+
+function _getVisibleCultures() {
+  const presets = state.culturePresets?.cultures || {};
+  const allCodes = Object.keys(presets);
+  const eff = _getEffectiveAccess();
+  if (eff.selected_cultures && eff.selected_cultures.length > 0) {
+    const filtered = allCodes.filter((c) => eff.selected_cultures.includes(c));
+    if (filtered.length) return filtered;
+  }
+  return allCodes;
+}
+
+function _getVisibleLanguages(allLangs) {
+  const eff = _getEffectiveAccess();
+  if (eff.selected_languages && eff.selected_languages.length > 0) {
+    const filtered = allLangs.filter((l) => eff.selected_languages.includes(l));
+    if (filtered.length) return filtered;
+  }
+  return allLangs;
+}
+
+function _renderCulturePillBar() {
+  const presets = state.culturePresets;
+  if (!presets || !presets.cultures) return "";
+  const eff = _getEffectiveAccess();
+  const visCodes = _getVisibleCultures();
+  const resolved = visCodes.includes(_resolveCultureCode()) ? _resolveCultureCode() : visCodes[0];
+  const srcBadge = presets.source === "postgres" ? "DB" : "JSON";
+  if (visCodes.length <= 1 && !eff.can_manage_presets) return "";
+  return `
+    <div class="flex flex-wrap items-center justify-between gap-1.5 pb-1.5 border-b border-slate-800/70">
+      <div class="flex flex-wrap items-center gap-1.5">
+        <span class="text-[10px] font-bold uppercase tracking-wider text-slate-400 mr-1">Region / Culture:</span>
+        ${visCodes.length > 1 ? `<button onclick="setCultureChip('auto')" class="chip px-2 py-1 rounded-md text-[11px] font-semibold border border-slate-700/80 ${state.selectedCulture === "auto" ? "chip-active" : "bg-slate-900/70 text-slate-300"}">✨ Auto (${presets.cultures[resolved]?.label || resolved})</button>` : ""}
+        ${visCodes.map((code) => `
+          <button onclick="setCultureChip('${code}')" class="chip px-2 py-1 rounded-md text-[11px] font-semibold border border-slate-700/80 ${(state.selectedCulture === code || visCodes.length === 1) ? "chip-active" : "bg-slate-900/70 text-slate-300"}">${presets.cultures[code]?.label || code}</button>
+        `).join("")}
+      </div>
+      ${eff.can_manage_presets ? `<button type="button" onclick="openPresetManager()" class="px-2 py-1 rounded-md text-[10px] font-bold bg-indigo-500/15 text-indigo-400 border border-indigo-500/30 hover:bg-indigo-500/25 shrink-0">⚙️ Manage Presets (${srcBadge})</button>` : ""}
+    </div>`;
+}
+
+window.openAccountRbacModal = async (activeTab = "prefs", editRoleCode = null) => {
+  const isAdmin = Boolean(state.userAccess?.can_manage_users);
+  if (isAdmin && !state.rbacData) {
+    try {
+      const r = await fetch("/api/admin/rbac");
+      if (r.ok) state.rbacData = await r.json();
+    } catch {}
+  }
+  let modal = document.getElementById("account-rbac-modal");
+  if (!modal) {
+    modal = document.createElement("div");
+    modal.id = "account-rbac-modal";
+    modal.className = "fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4";
+    document.body.appendChild(modal);
+  }
+  modal.classList.remove("hidden");
+  const acc = state.userAccess || _getEffectiveAccess();
+  const presets = state.culturePresets || { cultures: {}, language_to_culture: {} };
+  const allCultureCodes = Object.keys(presets.cultures || {});
+  const allLangs = ["English", "Telugu", "Hindi", "Tamil", "Kannada", "Malayalam", "Spanish", "French", "Japanese", "Korean", "German", "Arabic"];
+  const allTabsMeta = [
+    ["documentary", "Documentaries"], ["tour", "Tours & Travel"], ["webseries", "Web Series"],
+    ["shortfilm", "Short Film"], ["skit", "Reel"], ["music", "Music"],
+    ["dance", "Dance"], ["concert", "Concerts"], ["devotional", "Devotional"],
+  ];
+  const permScreens = [
+    ["productions", "Productions & Workflow"],
+    ["publishing", "Channels & Publishing"],
+    ["media_studio", "Image / Music / Timeline"],
+    ["presets", "Culture Presets"],
+    ["admin", "Roles & User Admin"],
+  ];
+
+  let bodyHtml = "";
+  if (activeTab === "prefs") {
+    const selC = acc.selected_cultures || [];
+    const selL = acc.selected_languages || [];
+    const maxCTxt = acc.max_cultures > 0 ? `max ${acc.max_cultures}` : "Unlimited (leave empty for All)";
+    const maxLTxt = acc.max_languages > 0 ? `max ${acc.max_languages}` : "Unlimited (leave empty for All)";
+    bodyHtml = `
+      <div class="space-y-4">
+        <div class="p-3 rounded-xl bg-slate-900/70 border border-slate-800 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div class="text-xs font-bold text-white">Your Role: <span class="text-indigo-400">${acc.role_name}</span></div>
+            <div class="text-[11px] text-slate-400">Select the cultures &amp; languages you want visible across all Studio tabs.</div>
+          </div>
+          ${isAdmin ? `
+          <div class="flex items-center gap-1.5">
+            <span class="text-[10px] font-bold uppercase text-slate-400">Preview as Role:</span>
+            <select onchange="setPreviewRole(this.value)" class="bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-xs text-white">
+              <option value="" ${!state.previewRoleCode ? "selected" : ""}>My Real Role (${acc.role_name})</option>
+              ${(state.rbacData?.roles || []).map((r) => `<option value="${r.code}" ${state.previewRoleCode === r.code ? "selected" : ""}>${r.name}</option>`).join("")}
+            </select>
+          </div>` : ""}
+        </div>
+        <div>
+          <div class="text-[11px] font-bold uppercase text-slate-400 mb-2">Preferred Cultures <span class="font-normal normal-case text-slate-500">(${maxCTxt})</span></div>
+          <div class="flex flex-wrap gap-2">
+            ${allCultureCodes.map((c) => `
+              <label class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-900 text-xs text-white cursor-pointer">
+                <input type="checkbox" name="pref-culture" value="${c}" ${selC.includes(c) ? "checked" : ""} class="accent-indigo-500" />
+                <span>${presets.cultures[c]?.label || c}</span>
+              </label>
+            `).join("")}
+          </div>
+        </div>
+        <div>
+          <div class="text-[11px] font-bold uppercase text-slate-400 mb-2">Preferred Languages <span class="font-normal normal-case text-slate-500">(${maxLTxt})</span></div>
+          <div class="flex flex-wrap gap-2">
+            ${allLangs.map((lg) => `
+              <label class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-900 text-xs text-white cursor-pointer">
+                <input type="checkbox" name="pref-lang" value="${lg}" ${selL.includes(lg) ? "checked" : ""} class="accent-indigo-500" />
+                <span>${lg}</span>
+              </label>
+            `).join("")}
+          </div>
+        </div>
+        <div class="flex justify-end gap-2 pt-2 border-t border-slate-800">
+          <button type="button" onclick="saveMyPreferences(true)" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 text-slate-300 hover:bg-slate-700">Show All (Reset)</button>
+          <button type="button" onclick="saveMyPreferences(false)" class="px-4 py-1.5 rounded-lg text-xs font-bold bg-indigo-600 hover:bg-indigo-500 text-white">💾 Save My Preferences</button>
+        </div>
+      </div>`;
+  } else if (activeTab === "roles" && isAdmin) {
+    const roles = state.rbacData?.roles || [];
+    const rCode = editRoleCode || roles[0]?.code || "__new__";
+    const isNew = rCode === "__new__";
+    const curR = isNew
+      ? { code: "reels_creator", name: "Reels Creator", max_cultures: 1, max_languages: 2, allowed_tabs: ["skit"], can_manage_presets: false, can_manage_users: false, permissions: { productions: ["read", "create"], publishing: ["read"], media_studio: ["read"], presets: ["read"], admin: [] } }
+      : (roles.find((r) => r.code === rCode) || roles[0]);
+    const rTabs = (curR.allowed_tabs || []).includes("*") ? allTabsMeta.map(([k]) => k) : (curR.allowed_tabs || []);
+    const rPerms = curR.permissions || {};
+    bodyHtml = `
+      <div class="space-y-3.5">
+        <div class="flex flex-wrap items-center gap-1.5 pb-2 border-b border-slate-800">
+          ${roles.map((r) => `
+            <button type="button" onclick="openAccountRbacModal('roles','${r.code}')" class="chip px-2.5 py-1 rounded-lg text-xs font-semibold border border-slate-700 ${rCode === r.code ? "chip-active" : "bg-slate-900 text-slate-300"}">${r.name}</button>
+          `).join("")}
+          <button type="button" onclick="openAccountRbacModal('roles','__new__')" class="px-2.5 py-1 rounded-lg text-xs font-bold border border-emerald-500/50 ${isNew ? "bg-emerald-600 text-white" : "bg-emerald-500/15 text-emerald-400"}">+ New Custom Role</button>
+        </div>
+        <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
+          <div>
+            <label class="text-[10px] font-bold uppercase text-slate-400 block mb-1">Role Code</label>
+            <input id="rb-code" value="${curR.code || ""}" ${isNew ? "" : "readonly"} class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white ${isNew ? "" : "opacity-60"}" />
+          </div>
+          <div>
+            <label class="text-[10px] font-bold uppercase text-slate-400 block mb-1">Role Name</label>
+            <input id="rb-name" value="${curR.name || ""}" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white" />
+          </div>
+          <div>
+            <label class="text-[10px] font-bold uppercase text-slate-400 block mb-1">Max Cultures (0=All)</label>
+            <input id="rb-max-c" type="number" min="0" value="${curR.max_cultures ?? 2}" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white" />
+          </div>
+          <div>
+            <label class="text-[10px] font-bold uppercase text-slate-400 block mb-1">Max Languages (0=All)</label>
+            <input id="rb-max-l" type="number" min="0" value="${curR.max_languages ?? 3}" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white" />
+          </div>
+        </div>
+        <div>
+          <div class="text-[10px] font-bold uppercase text-slate-400 mb-1.5">Visible Studio Tabs (What this role can see &amp; create)</div>
+          <div class="flex flex-wrap gap-2">
+            ${allTabsMeta.map(([tid, tlbl]) => `
+              <label class="flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-700 bg-slate-900 text-xs text-white cursor-pointer">
+                <input type="checkbox" name="rb-tab" value="${tid}" ${rTabs.includes(tid) ? "checked" : ""} class="accent-indigo-500" />
+                <span>${tlbl}</span>
+              </label>
+            `).join("")}
+          </div>
+        </div>
+        <div>
+          <div class="text-[10px] font-bold uppercase text-slate-400 mb-1.5">Screen Permissions Matrix (Read / Create / Delete)</div>
+          <div class="rounded-xl border border-slate-800 overflow-hidden">
+            <table class="w-full text-xs text-left">
+              <thead class="bg-slate-900 text-slate-400 text-[10px] uppercase">
+                <tr><th class="px-3 py-2">Screen / Module</th><th class="px-3 py-2 text-center">Read</th><th class="px-3 py-2 text-center">Create / Edit</th><th class="px-3 py-2 text-center">Delete</th></tr>
+              </thead>
+              <tbody class="divide-y divide-slate-800/80">
+                ${permScreens.map(([scId, scLbl]) => {
+                  const arr = rPerms[scId] || [];
+                  return `
+                    <tr class="bg-slate-950/60">
+                      <td class="px-3 py-2 font-semibold text-white">${scLbl}</td>
+                      ${["read", "create", "delete"].map((act) => `
+                        <td class="px-3 py-2 text-center"><input type="checkbox" name="rb-perm-${scId}" value="${act}" ${arr.includes(act) ? "checked" : ""} class="accent-indigo-500 w-3.5 h-3.5" /></td>
+                      `).join("")}
+                    </tr>`;
+                }).join("")}
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div class="flex items-center justify-between pt-2 border-t border-slate-800">
+          <div>
+            ${!isNew && !["super_admin", "super_user", "user"].includes(curR.code) ? `<button type="button" onclick="deleteAdminRole('${curR.code}')" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-rose-500/15 text-rose-400 border border-rose-500/30">🗑 Delete Role</button>` : ""}
+          </div>
+          <button type="button" onclick="saveAdminRole()" class="px-4 py-1.5 rounded-lg text-xs font-bold bg-indigo-600 hover:bg-indigo-500 text-white">💾 Save Role to PostgreSQL</button>
+        </div>
+      </div>`;
+  } else if (activeTab === "orgs" && isAdmin) {
+    const orgs = state.rbacData?.organizations || [];
+    const roles = state.rbacData?.roles || [];
+    const oId = editRoleCode || orgs[0]?.id || "__new__";
+    const isNew = oId === "__new__";
+    const curO = isNew
+      ? { id: "org_acme_media", name: "Acme Media Studios", org_type: "enterprise", plan: "enterprise", domain: "acmemedia.com", sso_provider: "google_workspace", default_role_code: "user" }
+      : (orgs.find((o) => o.id === oId) || orgs[0] || {});
+    bodyHtml = `
+      <div class="space-y-3.5">
+        <div class="flex flex-wrap items-center gap-1.5 pb-2 border-b border-slate-800">
+          ${orgs.map((o) => `
+            <button type="button" onclick="openAccountRbacModal('orgs','${o.id}')" class="chip px-2.5 py-1 rounded-lg text-xs font-semibold border border-slate-700 ${oId === o.id ? "chip-active" : "bg-slate-900 text-slate-300"}">${o.org_type === "enterprise" ? "🏢" : "👤"} ${o.name} (${o.user_count || 0})</button>
+          `).join("")}
+          <button type="button" onclick="openAccountRbacModal('orgs','__new__')" class="px-2.5 py-1 rounded-lg text-xs font-bold border border-emerald-500/50 ${isNew ? "bg-emerald-600 text-white" : "bg-emerald-500/15 text-emerald-400"}">+ New Enterprise Org</button>
+        </div>
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <div>
+            <label class="text-[10px] font-bold uppercase text-slate-400 block mb-1">Organization ID</label>
+            <input id="org-id" value="${curO.id || ""}" ${isNew ? "" : "readonly"} class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white ${isNew ? "" : "opacity-60"}" />
+          </div>
+          <div>
+            <label class="text-[10px] font-bold uppercase text-slate-400 block mb-1">Organization Name</label>
+            <input id="org-name" value="${curO.name || ""}" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white" />
+          </div>
+          <div>
+            <label class="text-[10px] font-bold uppercase text-slate-400 block mb-1">Account Type</label>
+            <select id="org-type" ${curO.id === "org_personal" ? "disabled" : ""} class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white">
+              <option value="enterprise" ${curO.org_type === "enterprise" ? "selected" : ""}>🏢 Enterprise Organization</option>
+              <option value="personal" ${curO.org_type === "personal" ? "selected" : ""}>👤 Personal Creators Pool</option>
+            </select>
+          </div>
+        </div>
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <div>
+            <label class="text-[10px] font-bold uppercase text-slate-400 block mb-1">SSO Email Domain (Auto-Route)</label>
+            <input id="org-domain" value="${curO.domain || ""}" placeholder="e.g. acmemedia.com" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white" />
+          </div>
+          <div>
+            <label class="text-[10px] font-bold uppercase text-slate-400 block mb-1">Enterprise SSO Provider (Future-Ready)</label>
+            <select id="org-sso" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white">
+              ${[["none", "None (Standard Login)"], ["google_workspace", "Google Workspace SSO"], ["azure_ad", "Microsoft Entra ID (Azure AD)"], ["okta", "Okta SAML / OIDC"], ["oidc", "Generic OIDC"], ["saml", "Generic SAML 2.0"]].map(([v, l]) => `<option value="${v}" ${(curO.sso_provider || "none") === v ? "selected" : ""}>${l}</option>`).join("")}
+            </select>
+          </div>
+          <div>
+            <label class="text-[10px] font-bold uppercase text-slate-400 block mb-1">Default Role for New Members</label>
+            <select id="org-def-role" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white">
+              ${roles.map((r) => `<option value="${r.code}" ${(curO.default_role_code || "user") === r.code ? "selected" : ""}>${r.name}</option>`).join("")}
+            </select>
+          </div>
+        </div>
+        <div class="flex items-center justify-between pt-2 border-t border-slate-800">
+          <div>
+            ${!isNew && curO.id !== "org_personal" ? `<button type="button" onclick="deleteAdminOrg('${curO.id}')" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-rose-500/15 text-rose-400 border border-rose-500/30">🗑 Delete Organization</button>` : ""}
+          </div>
+          <button type="button" onclick="saveAdminOrg()" class="px-4 py-1.5 rounded-lg text-xs font-bold bg-indigo-600 hover:bg-indigo-500 text-white">💾 Save Organization</button>
+        </div>
+      </div>`;
+  } else if (activeTab === "users" && isAdmin) {
+    const roles = state.rbacData?.roles || [];
+    const orgs = state.rbacData?.organizations || [];
+    const users = state.rbacData?.users || [];
+    bodyHtml = `
+      <div class="space-y-3">
+        <div class="text-xs text-slate-400">Assign any organization (Personal vs Enterprise) and built-in or custom role to each user. Changes persist immediately in PostgreSQL.</div>
+        <div class="rounded-xl border border-slate-800 overflow-hidden">
+          <table class="w-full text-xs text-left">
+            <thead class="bg-slate-900 text-slate-400 text-[10px] uppercase">
+              <tr><th class="px-3 py-2">User</th><th class="px-3 py-2">Organization</th><th class="px-3 py-2">Assigned Role</th><th class="px-3 py-2">Cultures / Languages</th><th class="px-3 py-2 text-right">Action</th></tr>
+            </thead>
+            <tbody class="divide-y divide-slate-800">
+              ${users.map((u, idx) => `
+                <tr class="bg-slate-950/60">
+                  <td class="px-3 py-2.5"><div class="font-bold text-white">${u.name || u.email}</div><div class="text-[10px] text-slate-400">${u.email}</div></td>
+                  <td class="px-3 py-2.5">
+                    <select id="admin-u-org-${idx}" class="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs text-white">
+                      ${orgs.map((o) => `<option value="${o.id}" ${(u.org_id || "org_personal") === o.id ? "selected" : ""}>${o.org_type === "enterprise" ? "🏢" : "👤"} ${o.name}</option>`).join("")}
+                    </select>
+                  </td>
+                  <td class="px-3 py-2.5">
+                    <select id="admin-u-role-${idx}" class="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs text-white">
+                      ${roles.map((r) => `<option value="${r.code}" ${u.role_code === r.code ? "selected" : ""}>${r.name}</option>`).join("")}
+                    </select>
+                  </td>
+                  <td class="px-3 py-2.5 text-[11px] text-slate-300">
+                    <div>Cultures: ${(u.selected_cultures || []).join(", ") || "All"}</div>
+                    <div>Languages: ${(u.selected_languages || []).join(", ") || "All"}</div>
+                  </td>
+                  <td class="px-3 py-2.5 text-right">
+                    <button type="button" onclick="saveAdminUserRole('${u.email}', ${idx})" class="px-3 py-1 rounded-lg text-[11px] font-bold bg-indigo-600 hover:bg-indigo-500 text-white">Save</button>
+                  </td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>
+        </div>
+      </div>`;
+  }
+
+  modal.innerHTML = `
+    <div class="w-full max-w-4xl max-h-[90vh] rounded-2xl bg-slate-950 border border-slate-700 shadow-2xl flex flex-col overflow-hidden">
+      <div class="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between">
+        <div class="flex flex-wrap items-center gap-2">
+          <button type="button" onclick="openAccountRbacModal('prefs')" class="px-3 py-1.5 rounded-lg text-xs font-bold ${activeTab === "prefs" ? "bg-indigo-600 text-white" : "bg-slate-900 text-slate-300"}">🌍 My Culture &amp; Languages</button>
+          ${isAdmin ? `<button type="button" onclick="openAccountRbacModal('orgs')" class="px-3 py-1.5 rounded-lg text-xs font-bold ${activeTab === "orgs" ? "bg-indigo-600 text-white" : "bg-slate-900 text-slate-300"}">🏢 Organizations &amp; SSO</button>` : ""}
+          ${isAdmin ? `<button type="button" onclick="openAccountRbacModal('roles')" class="px-3 py-1.5 rounded-lg text-xs font-bold ${activeTab === "roles" ? "bg-indigo-600 text-white" : "bg-slate-900 text-slate-300"}">🛡️ Roles &amp; Permissions</button>` : ""}
+          ${isAdmin ? `<button type="button" onclick="openAccountRbacModal('users')" class="px-3 py-1.5 rounded-lg text-xs font-bold ${activeTab === "users" ? "bg-indigo-600 text-white" : "bg-slate-900 text-slate-300"}">👥 Users</button>` : ""}
+        </div>
+        <button type="button" onclick="closeAccountRbacModal()" class="px-2.5 py-1 rounded-lg text-xs font-bold bg-slate-800 text-slate-300 hover:bg-slate-700">✕ Close</button>
+      </div>
+      <div class="p-5 overflow-y-auto">${bodyHtml}</div>
+    </div>`;
+};
+
+window.closeAccountRbacModal = () => {
+  const m = document.getElementById("account-rbac-modal");
+  if (m) m.classList.add("hidden");
+};
+
+window.setPreviewRole = (code) => {
+  state.previewRoleCode = code || null;
+  const eff = _getEffectiveAccess();
+  if (eff.allowed_tabs?.length && !eff.allowed_tabs.includes(state.createTab)) {
+    state.createTab = eff.allowed_tabs[0];
+  }
+  renderAuthArea();
+  render();
+};
+
+window.saveMyPreferences = async (resetAll = false) => {
+  const cultures = resetAll ? [] : Array.from(document.querySelectorAll('input[name="pref-culture"]:checked')).map((el) => el.value);
+  const languages = resetAll ? [] : Array.from(document.querySelectorAll('input[name="pref-lang"]:checked')).map((el) => el.value);
+  const r = await fetch("/api/me/preferences", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ selected_cultures: cultures, selected_languages: languages }),
+  });
+  if (r.ok) {
+    const d = await r.json();
+    if (d.access) state.userAccess = d.access;
+    if (d.access?.selected_languages?.length && !d.access.selected_languages.includes(state.selectedLangs[0])) {
+      state.selectedLangs = [d.access.selected_languages[0]];
+    }
+    closeAccountRbacModal();
+    renderAuthArea();
+    render();
+  }
+};
+
+window.saveAdminRole = async () => {
+  const code = (document.getElementById("rb-code")?.value || "").trim().toLowerCase().replace(/[^a-z0-9_]+/g, "_");
+  const name = (document.getElementById("rb-name")?.value || "").trim() || code;
+  const max_cultures = parseInt(document.getElementById("rb-max-c")?.value || "2", 10) || 0;
+  const max_languages = parseInt(document.getElementById("rb-max-l")?.value || "3", 10) || 0;
+  const allowed_tabs = Array.from(document.querySelectorAll('input[name="rb-tab"]:checked')).map((el) => el.value);
+  const permissions = {};
+  ["productions", "publishing", "media_studio", "presets", "admin"].forEach((sc) => {
+    permissions[sc] = Array.from(document.querySelectorAll(`input[name="rb-perm-${sc}"]:checked`)).map((el) => el.value);
+  });
+  const r = await fetch("/api/admin/roles", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      code, name, max_cultures, max_languages, allowed_tabs, permissions,
+      can_manage_presets: (permissions.presets || []).includes("create"),
+      can_manage_users: (permissions.admin || []).includes("create"),
+    }),
+  });
+  if (r.ok) {
+    const d = await r.json();
+    if (state.rbacData && d.roles) state.rbacData.roles = d.roles;
+    openAccountRbacModal("roles", code);
+  }
+};
+
+window.deleteAdminRole = async (code) => {
+  if (!confirm(`Delete custom role "${code}"?`)) return;
+  const r = await fetch(`/api/admin/roles/${encodeURIComponent(code)}`, { method: "DELETE" });
+  if (r.ok) {
+    const d = await r.json();
+    if (state.rbacData && d.roles) state.rbacData.roles = d.roles;
+    openAccountRbacModal("roles");
+  }
+};
+
+window.saveAdminOrg = async () => {
+  const id = (document.getElementById("org-id")?.value || "").trim().toLowerCase().replace(/[^a-z0-9_]+/g, "_");
+  const name = (document.getElementById("org-name")?.value || "").trim() || id;
+  const org_type = document.getElementById("org-type")?.value || "enterprise";
+  const domain = (document.getElementById("org-domain")?.value || "").trim().toLowerCase();
+  const sso_provider = document.getElementById("org-sso")?.value || "none";
+  const default_role_code = document.getElementById("org-def-role")?.value || "user";
+  const r = await fetch("/api/admin/organizations", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id, name, org_type, plan: org_type === "enterprise" ? "enterprise" : "pro", domain, sso_provider, default_role_code }),
+  });
+  if (r.ok) {
+    const d = await r.json();
+    if (state.rbacData && d.organizations) state.rbacData.organizations = d.organizations;
+    openAccountRbacModal("orgs", id);
+  }
+};
+
+window.deleteAdminOrg = async (orgId) => {
+  if (!confirm(`Delete organization "${orgId}"? Members will move back to Personal Workspace.`)) return;
+  const r = await fetch(`/api/admin/organizations/${encodeURIComponent(orgId)}`, { method: "DELETE" });
+  if (r.ok) {
+    const d = await r.json();
+    if (state.rbacData && d.organizations) state.rbacData.organizations = d.organizations;
+    openAccountRbacModal("orgs");
+  }
+};
+
+window.saveAdminUserRole = async (email, idx) => {
+  const role_code = document.getElementById(`admin-u-role-${idx}`)?.value || "user";
+  const org_id = document.getElementById(`admin-u-org-${idx}`)?.value || "org_personal";
+  const r = await fetch(`/api/admin/users/${encodeURIComponent(email)}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ role_code, org_id }),
+  });
+  if (r.ok) {
+    const d = await r.json();
+    if (state.rbacData && d.users) state.rbacData.users = d.users;
+    const accR = await fetch("/api/me/access");
+    if (accR.ok) state.userAccess = await accR.json();
+    openAccountRbacModal("users");
+    renderAuthArea();
+    render();
+  }
+};
+
+window.openPresetManager = (editCode = null) => {
+  const presets = state.culturePresets || { cultures: {}, language_to_culture: {} };
+  const codes = Object.keys(presets.cultures || {});
+  const activeCode = editCode || (codes.includes(_resolveCultureCode()) ? _resolveCultureCode() : codes[0] || "new");
+  let modal = document.getElementById("preset-manager-modal");
+  if (!modal) {
+    modal = document.createElement("div");
+    modal.id = "preset-manager-modal";
+    modal.className = "fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4";
+    document.body.appendChild(modal);
+  }
+  modal.classList.remove("hidden");
+  const isNew = activeCode === "__new__";
+  const cur = isNew
+    ? {
+        label: "🇧🇷 Latin America",
+        languages: ["Spanish", "Portuguese"],
+        default_locale: "a vibrant modern Latin American neighborhood",
+        locale_placeholder: "Auto: Modern Latin American home (or type e.g. Mexico City, Sao Paulo...)",
+        reel_categories: [{ id: "family", label: "👨‍👩‍👧 Family Comedy", prompt: "relatable warm Latin family banter" }],
+        reel_settings: [{ id: "kitchen", label: "🏡 Home Kitchen", prompt: "a bright lived-in family kitchen" }],
+        reel_tones: [{ id: "satire", label: "😂 Playful Satire", prompt: "playful satire and sharp comebacks" }],
+        concert: {
+          instruments_visual: "acoustic guitar, brass horns, percussion, and live bass",
+          instruments_suno: "Latin pop fusion, live percussion, brass section",
+          venues: ["Indoor Concert", "Outdoor Concert", "Festival Concert"],
+          genres: ["Latin Pop", "Reggaeton Fusion", "Salsa / Acoustic"],
+        },
+      }
+    : (presets.cultures[activeCode] || {});
+  const curLangs = (cur.languages || Object.entries(presets.language_to_culture || {}).filter(([, c]) => c === activeCode).map(([l]) => l)).join(", ");
+  const fmtLines = (arr) => (arr || []).map((x) => `${x.id} | ${x.label} | ${x.prompt}`).join("\n");
+  const escV = (s) => String(s || "").replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+  modal.innerHTML = `
+    <div class="w-full max-w-4xl max-h-[90vh] rounded-2xl bg-slate-950 border border-slate-700 shadow-2xl flex flex-col overflow-hidden">
+      <div class="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between gap-3">
+        <div>
+          <div class="text-sm font-extrabold text-white">🌍 Culture &amp; Audience Preset Manager</div>
+          <div class="text-[11px] text-slate-400">Stored in PostgreSQL (auto-fallback to culture_presets.json) — changes go live immediately</div>
+        </div>
+        <div class="flex items-center gap-2">
+          <button type="button" onclick="resetPresetsFromJson()" class="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-slate-800 text-slate-300 hover:bg-slate-700 border border-slate-700">↺ Reset Defaults</button>
+          <button type="button" onclick="closePresetManager()" class="px-2.5 py-1.5 rounded-lg text-xs font-bold bg-slate-800 text-slate-300 hover:bg-slate-700">✕ Close</button>
+        </div>
+      </div>
+      <div class="px-5 py-2.5 border-b border-slate-800 bg-slate-900/50 flex flex-wrap items-center gap-1.5">
+        ${codes.map((c) => `
+          <button type="button" onclick="openPresetManager('${c}')" class="chip px-2.5 py-1 rounded-lg text-xs font-semibold border border-slate-700 ${activeCode === c ? "chip-active" : "bg-slate-900 text-slate-300"}">${presets.cultures[c]?.label || c}</button>
+        `).join("")}
+        <button type="button" onclick="openPresetManager('__new__')" class="px-2.5 py-1 rounded-lg text-xs font-bold border border-emerald-500/50 ${isNew ? "bg-emerald-600 text-white" : "bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/25"}">+ Add New Culture</button>
+      </div>
+      <div class="p-5 overflow-y-auto space-y-3.5 text-xs">
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <div>
+            <label class="text-[10px] font-bold uppercase text-slate-400 block mb-1">Culture Code (ID)</label>
+            <input id="pm-code" value="${escV(isNew ? "latin_america" : activeCode)}" ${isNew ? "" : "readonly"} class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-white ${isNew ? "" : "opacity-60"}" />
+          </div>
+          <div>
+            <label class="text-[10px] font-bold uppercase text-slate-400 block mb-1">Display Label</label>
+            <input id="pm-label" value="${escV(cur.label)}" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-white" />
+          </div>
+          <div>
+            <label class="text-[10px] font-bold uppercase text-slate-400 block mb-1">Auto-Match Languages (comma-separated)</label>
+            <input id="pm-langs" value="${escV(curLangs)}" placeholder="e.g. English, Spanish, French" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-white" />
+          </div>
+        </div>
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div>
+            <label class="text-[10px] font-bold uppercase text-slate-400 block mb-1">Default Everyday Locale</label>
+            <input id="pm-locale" value="${escV(cur.default_locale)}" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-white" />
+          </div>
+          <div>
+            <label class="text-[10px] font-bold uppercase text-slate-400 block mb-1">Locale Input Placeholder</label>
+            <input id="pm-locale-ph" value="${escV(cur.locale_placeholder)}" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-white" />
+          </div>
+        </div>
+        <div>
+          <label class="text-[10px] font-bold uppercase text-slate-400 block mb-1">Reel Categories <span class="font-normal normal-case text-slate-500">(one per line: id | Emoji Label | Prompt description)</span></label>
+          <textarea id="pm-reel-cats" rows="4" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-white font-mono text-[11px]">${escV(fmtLines(cur.reel_categories))}</textarea>
+        </div>
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div>
+            <label class="text-[10px] font-bold uppercase text-slate-400 block mb-1">Reel Settings <span class="font-normal normal-case text-slate-500">(id | Label | Prompt)</span></label>
+            <textarea id="pm-reel-sets" rows="4" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-white font-mono text-[11px]">${escV(fmtLines(cur.reel_settings))}</textarea>
+          </div>
+          <div>
+            <label class="text-[10px] font-bold uppercase text-slate-400 block mb-1">Reel Tones <span class="font-normal normal-case text-slate-500">(id | Label | Prompt)</span></label>
+            <textarea id="pm-reel-tones" rows="4" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-white font-mono text-[11px]">${escV(fmtLines(cur.reel_tones))}</textarea>
+          </div>
+        </div>
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div>
+            <label class="text-[10px] font-bold uppercase text-slate-400 block mb-1">Concert Venues (comma-separated)</label>
+            <input id="pm-c-venues" value="${escV((cur.concert?.venues || []).join(", "))}" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-white" />
+          </div>
+          <div>
+            <label class="text-[10px] font-bold uppercase text-slate-400 block mb-1">Concert Genres (comma-separated)</label>
+            <input id="pm-c-genres" value="${escV((cur.concert?.genres || []).join(", "))}" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-white" />
+          </div>
+        </div>
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div>
+            <label class="text-[10px] font-bold uppercase text-slate-400 block mb-1">Concert Stage Instruments (Visual)</label>
+            <input id="pm-c-instr-v" value="${escV(cur.concert?.instruments_visual)}" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-white" />
+          </div>
+          <div>
+            <label class="text-[10px] font-bold uppercase text-slate-400 block mb-1">Concert Suno Music Tags (Instruments)</label>
+            <input id="pm-c-instr-s" value="${escV(cur.concert?.instruments_suno)}" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-white" />
+          </div>
+        </div>
+      </div>
+      <div class="px-5 py-3 border-t border-slate-800 flex items-center justify-between gap-2 bg-slate-900/60">
+        <div>
+          ${!isNew ? `<button type="button" onclick="deleteCulturePreset('${activeCode}')" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-rose-500/15 text-rose-400 border border-rose-500/30 hover:bg-rose-500/25">🗑 Delete Culture</button>` : ""}
+        </div>
+        <div class="flex items-center gap-2">
+          <button type="button" onclick="closePresetManager()" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 text-slate-300 hover:bg-slate-700">Cancel</button>
+          <button type="button" onclick="saveCulturePreset()" class="px-4 py-1.5 rounded-lg text-xs font-bold bg-indigo-600 hover:bg-indigo-500 text-white">💾 Save to PostgreSQL</button>
+        </div>
+      </div>
+    </div>`;
+};
+
+window.closePresetManager = () => {
+  const m = document.getElementById("preset-manager-modal");
+  if (m) m.classList.add("hidden");
+};
+
+window.saveCulturePreset = async () => {
+  const parseLines = (txt) => String(txt || "").split("\n").map((l) => l.trim()).filter(Boolean).map((l) => {
+    const parts = l.split("|").map((p) => p.trim());
+    return { id: parts[0] || "item", label: parts[1] || parts[0] || "Item", prompt: parts.slice(2).join(" | ") || parts[1] || "" };
+  });
+  const code = (document.getElementById("pm-code")?.value || "").trim().toLowerCase().replace(/[^a-z0-9_]+/g, "_");
+  const label = (document.getElementById("pm-label")?.value || "").trim() || code;
+  const languages = (document.getElementById("pm-langs")?.value || "").split(",").map((s) => s.trim()).filter(Boolean);
+  const payload = {
+    label,
+    default_locale: (document.getElementById("pm-locale")?.value || "").trim(),
+    locale_placeholder: (document.getElementById("pm-locale-ph")?.value || "").trim(),
+    reel_categories: parseLines(document.getElementById("pm-reel-cats")?.value),
+    reel_settings: parseLines(document.getElementById("pm-reel-sets")?.value),
+    reel_tones: parseLines(document.getElementById("pm-reel-tones")?.value),
+    concert: {
+      instruments_visual: (document.getElementById("pm-c-instr-v")?.value || "").trim(),
+      instruments_suno: (document.getElementById("pm-c-instr-s")?.value || "").trim(),
+      venues: (document.getElementById("pm-c-venues")?.value || "").split(",").map((s) => s.trim()).filter(Boolean),
+      genres: (document.getElementById("pm-c-genres")?.value || "").split(",").map((s) => s.trim()).filter(Boolean),
+    },
+  };
+  const r = await fetch("/api/presets", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ code, label, languages, payload }),
+  });
+  if (r.ok) {
+    const d = await r.json();
+    if (d.presets) state.culturePresets = d.presets;
+    closePresetManager();
+    render();
+  } else {
+    alert("Failed to save preset to PostgreSQL.");
+  }
+};
+
+window.deleteCulturePreset = async (code) => {
+  if (!confirm(`Delete culture preset "${code}" from PostgreSQL?`)) return;
+  const r = await fetch(`/api/presets/${encodeURIComponent(code)}`, { method: "DELETE" });
+  if (r.ok) {
+    const d = await r.json();
+    if (d.presets) state.culturePresets = d.presets;
+    if (state.selectedCulture === code) state.selectedCulture = "auto";
+    closePresetManager();
+    render();
+  }
+};
+
+window.resetPresetsFromJson = async () => {
+  if (!confirm("Reset all culture presets in PostgreSQL back to defaults from culture_presets.json?")) return;
+  const r = await fetch("/api/presets/reset", { method: "POST" });
+  if (r.ok) {
+    const d = await r.json();
+    if (d.presets) state.culturePresets = d.presets;
+    openPresetManager();
+    render();
+  }
+};
 window.setCustomDurMode = () => {
   state.selectedDurAuto = false;
   state.selectedDurCustom = true;
@@ -797,10 +1648,52 @@ window.submitCreateProduction = async () => {
     extraTags = `${dt}, ${primLang} dance rhythm`;
     extraThemeHint = `Dance Style: ${dt} (${primLang})`;
   } else if (state.createTab === "concert") {
-    const ct = (state.customConcertType || "").trim() || state.selectedConcertType || "Festival Concert";
+    const cPack = _getActiveCulturePack();
+    const ct = (state.customConcertType || "").trim() || state.selectedConcertType || "Indoor Concert";
     if (ct.toLowerCase().includes("jam")) effVideoType = "jam_session";
-    extraTags = `${ct}, live ${primLang} concert`;
-    extraThemeHint = `Concert Setting: ${ct} (${primLang})`;
+    const cGenre = state.selectedConcertGenre || cPack?.concert?.genres?.[0] || "Rock-Pop Fusion";
+    const cEnergy = state.selectedConcertEnergy || "high_energy";
+    const cPerf = state.selectedConcertPerformer || "male_vocalist";
+    const useBi = Boolean(state.concertEnglishFusion) && primLang !== "English";
+    const langTag = useBi ? `${primLang} English fusion` : primLang;
+    const regInstr = cPack?.concert?.instruments_visual || "electric guitar, live drums, bass, and keys";
+    const regTag = cPack?.concert?.instruments_suno || "live band drums, electric guitar";
+    const perfVisual = {
+      male_vocalist: `charismatic young ${primLang} male lead vocalist singing passionately into a handheld microphone`,
+      female_vocalist: `charismatic young ${primLang} female lead vocalist singing passionately into a handheld microphone`,
+      duet: `energetic young ${primLang} male and female lead vocalists singing a live duet with handheld microphones`,
+      band_dj: `electrifying live ${primLang} band and stage performer commanding the crowd`,
+    }[cPerf] || `charismatic ${primLang} lead vocalist singing into a handheld microphone`;
+    const perfTag = {
+      male_vocalist: "powerful male lead vocals",
+      female_vocalist: "powerful female lead vocals",
+      duet: "energetic male and female duet vocals",
+      band_dj: "live full band anthemic vocals",
+    }[cPerf] || "powerful lead vocals";
+    const energyVisual = {
+      high_energy: "high-energy dramatic warm gold and electric blue stage spotlights, packed cheering crowd with glowing phone flashlights",
+      soulful: "intimate warm amber and soft spotlight stage glow, emotional close-ups, swaying captivated audience",
+      club_drop: "electrifying volumetric laser beams, atmospheric stage haze, synchronized strobe peaks, roaring festival crowd",
+    }[cEnergy] || "dramatic warm gold and electric blue stage spotlights, cheering crowd";
+    const energyTag = {
+      high_energy: "energetic anthemic chorus, 128 BPM",
+      soulful: "soulful melodic, expressive live acoustics, 92 BPM",
+      club_drop: "high-voltage festival drop, driving bassline, 140 BPM",
+    }[cEnergy] || "energetic live concert, 128 BPM";
+    const biVisual = useBi ? `, bilingual ${primLang} and English chorus lyrics` : "";
+    const biTag = useBi ? `, bilingual ${primLang} English chorus` : "";
+    extraThemeHint = `${ct} (${cGenre}, ${langTag}): ${perfVisual}, backed by ${regInstr} under ${energyVisual}${biVisual}`;
+    extraTags = `${langTag} ${cGenre.toLowerCase()}, live ${ct.toLowerCase()}, ${perfTag}, ${regTag}, ${energyTag}${biTag}`;
+  } else if (state.createTab === "skit") {
+    const cPack = _getActiveCulturePack();
+    const catObj = (cPack?.reel_categories || []).find((x) => x.id === state.selectedReelCategory) || (cPack?.reel_categories || [])[0];
+    const setObj = (cPack?.reel_settings || []).find((x) => x.id === state.selectedReelSetting) || (cPack?.reel_settings || [])[0];
+    const toneObj = (cPack?.reel_tones || []).find((x) => x.id === state.selectedReelTone) || (cPack?.reel_tones || [])[0];
+    const effLocale = (state.customReelLocale || "").trim() || cPack?.default_locale || `an authentic everyday ${primLang} setting`;
+    const catDesc = catObj?.prompt || "relatable everyday characters";
+    const setDesc = setObj?.prompt || "a lived-in everyday home setting";
+    const toneDesc = toneObj?.prompt || "playful relatable humor";
+    extraThemeHint = `Authentic ${primLang} viral Reel featuring ${catDesc} in ${setDesc} in ${effLocale}, tone: ${toneDesc}`;
   }
   const rawTheme = val("prod-theme") || (state.createTheme || "").trim();
   const finalTheme = extraThemeHint ? (rawTheme ? `${rawTheme} [${extraThemeHint}]` : extraThemeHint) : rawTheme;
@@ -843,12 +1736,15 @@ window.submitCreateProduction = async () => {
     narrator: state.advSettings.narrator || "auto",
     tts_narrator: state.advSettings.tts_narrator || "gemini",
     tts_dialogue: document.getElementById("create-tts-dialogue") ? document.getElementById("create-tts-dialogue").checked : null,
+    static_camera: state.createTab === "skit" ? Boolean(document.getElementById("create-static-camera")?.checked ?? true) : false,
+    custom_script: (document.getElementById("prod-custom-script")?.value || state.createCustomScript || "").trim(),
+    polish_script: Boolean(document.getElementById("create-polish-script")?.checked ?? state.createPolishScript),
     studio_mode: state.studioMode || state.advSettings.studio_mode || "prod",
     create_short: state.selectedFormat === "long" ? Boolean(document.getElementById("create-auto-short")?.checked ?? state.advSettings.create_short ?? true) : false,
     character_mode: state.createCharMode,
     ref_character_ids: state.createCharMode === "reuse" ? state.createSelectedRefIds : [],
     image_backend: state.advSettings.image_backend || "fal_zimage",
-    edit_backend_image: state.advSettings.edit_backend_image || "flux",
+    edit_backend_image: state.advSettings.edit_backend_image || "gemini",
     map_style: state.advSettings.map_style || "dark",
     map_overlay: state.advSettings.map_overlay || "auto",
     upscale: state.advSettings.upscale || "none",
@@ -862,6 +1758,9 @@ window.submitCreateProduction = async () => {
   const data = await r.json();
   if (data.ok) {
     state.createTheme = "";
+    state.createCustomScript = "";
+    state.createPolishScript = false;
+    state.showCustomScript = false;
     state.createSunoTags = "";
     state.createContinent = "";
     state.createRegion = "";
@@ -872,7 +1771,9 @@ window.submitCreateProduction = async () => {
 };
 
 function renderCreate() {
-  const tabs = [
+  const effAccess = _getEffectiveAccess();
+  const allowedTabSet = new Set(effAccess.allowed_tabs || []);
+  const allTabs = [
     ["documentary", "globe-2", t("tab_documentary")],
     ["tour", "map-pin", "Tours & Travel"],
     ["webseries", "users", t("tab_webseries")],
@@ -883,6 +1784,10 @@ function renderCreate() {
     ["concert", "radio", "Concerts"],
     ["devotional", "flame", t("tab_devotional")],
   ];
+  const tabs = allowedTabSet.size ? allTabs.filter(([id]) => allowedTabSet.has(id)) : allTabs;
+  if (tabs.length && !tabs.some(([id]) => id === state.createTab)) {
+    state.createTab = tabs[0][0];
+  }
   const TOUR_ONLY_MODES = new Set([
     "city_tour", "city_tourism_guide", "itinerary", "region_tour",
     "resorts_tourism", "romantic_tour", "spiritual_tour", "top_10",
@@ -1073,32 +1978,146 @@ function renderCreate() {
 
         ${state.createTab === "concert" ? (() => {
           const primLg = state.selectedLangs[0] || "English";
-          const concertTypes = [
-            "Jam Session",
+          const cPack = _getActiveCulturePack();
+          const concertTypes = cPack?.concert?.venues || [
             "Indoor Concert",
             "Outdoor Concert",
-            "Beach Concert",
             "Festival Concert",
-            "Classical Concert",
-            `${primLg} Cultural Concert`,
+            "Jam Session",
+            "Beach Concert",
             "Unplugged / Rooftop Live",
           ];
+          const concertGenres = cPack?.concert?.genres || [
+            "Rock-Pop Fusion",
+            "Indie Acoustic",
+            "EDM / Festival",
+            "Hip-Hop / Rap",
+            "Jazz / Soul",
+          ];
+          const concertEnergies = [
+            ["high_energy", "🔥 High-Energy Anthem"],
+            ["soulful", "✨ Soulful & Intimate"],
+            ["club_drop", "⚡ Club / Festival Drop"],
+          ];
+          const concertPerformers = [
+            ["male_vocalist", "🎤 Male Vocalist"],
+            ["female_vocalist", "🎤 Female Vocalist"],
+            ["duet", "🎤 Male + Female Duet"],
+            ["band_dj", "🎸 Band / DJ"],
+          ];
           return `
-          <div class="p-3.5 rounded-2xl bg-slate-900/40 border border-slate-800 space-y-2.5">
+          <div class="p-3.5 rounded-2xl bg-slate-900/40 border border-slate-800 space-y-3">
             <div class="flex items-center justify-between gap-2">
-              <label class="text-xs font-bold uppercase tracking-wider text-indigo-400">Concert Format &amp; Venue</label>
-              <span class="text-[10px] text-slate-400">Pick a stage setting or specify your own</span>
+              <label class="text-xs font-bold uppercase tracking-wider text-indigo-400">Concert Builder (Zero-Prompt Auto-Compose)</label>
+              <span class="text-[10px] text-slate-400">Driven by culture_presets.json — Theme &amp; Suno tags auto-composed</span>
             </div>
-            <div class="flex flex-wrap gap-1.5">
-              ${concertTypes.map((c) => `
-                <button onclick="setConcertTypeChip('${c.replace(/'/g, "\\'")}')" class="chip px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-slate-700/80 ${state.selectedConcertType === c && !state.customConcertType ? "chip-active" : "bg-slate-900/70 text-slate-300"}">${c}</button>
-              `).join("")}
+            ${_renderCulturePillBar()}
+            <div class="space-y-1.5">
+              <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">1. Venue &amp; Stage</div>
+              <div class="flex flex-wrap gap-1.5">
+                ${concertTypes.map((c) => `
+                  <button onclick="setConcertTypeChip('${c.replace(/'/g, "\\'")}')" class="chip px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-slate-700/80 ${state.selectedConcertType === c && !state.customConcertType ? "chip-active" : "bg-slate-900/70 text-slate-300"}">${c}</button>
+                `).join("")}
+              </div>
+              <input value="${String(state.customConcertType || "").replace(/"/g, "&quot;")}" oninput="onCustomConcertTypeInput(this.value)" placeholder="Optional custom venue (e.g. Temple Courtyard Sabha, Red Rocks Amphitheatre, Tokyo Dome)..." class="w-full bg-slate-900 border border-slate-700/80 rounded-xl px-3 py-1.5 text-xs text-white focus:outline-none focus:border-indigo-500" />
             </div>
-            <input value="${String(state.customConcertType || "").replace(/"/g, "&quot;")}" oninput="onCustomConcertTypeInput(this.value)" placeholder="Or specify a custom concert type (e.g. Temple Courtyard Carnatic Sabha, Desert Sunset Rave)..." class="w-full bg-slate-900 border border-slate-700/80 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-indigo-500" />
+            <div class="space-y-1.5">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">2. Music Genre &amp; Fusion</div>
+                ${primLg !== "English" ? `
+                <label class="flex items-center gap-1.5 text-xs text-indigo-300 font-semibold cursor-pointer">
+                  <input type="checkbox" ${state.concertEnglishFusion ? "checked" : ""} onchange="toggleConcertEnglishFusion(this.checked)" class="accent-indigo-500 w-3.5 h-3.5" />
+                  <span>+ English Fusion Lyrics (${primLg} + English)</span>
+                </label>` : ""}
+              </div>
+              <div class="flex flex-wrap gap-1.5">
+                ${concertGenres.map((g) => `
+                  <button onclick="setConcertGenreChip('${g.replace(/'/g, "\\'")}')" class="chip px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-slate-700/80 ${state.selectedConcertGenre === g ? "chip-active" : "bg-slate-900/70 text-slate-300"}">${g}</button>
+                `).join("")}
+              </div>
+            </div>
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div class="space-y-1.5">
+                <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">3. Energy &amp; Vibe</div>
+                <div class="flex flex-wrap gap-1.5">
+                  ${concertEnergies.map(([id, lbl]) => `
+                    <button onclick="setConcertEnergyChip('${id}')" class="chip px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-slate-700/80 ${state.selectedConcertEnergy === id ? "chip-active" : "bg-slate-900/70 text-slate-300"}">${lbl}</button>
+                  `).join("")}
+                </div>
+              </div>
+              <div class="space-y-1.5">
+                <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">4. Lead Performer</div>
+                <div class="flex flex-wrap gap-1.5">
+                  ${concertPerformers.map(([id, lbl]) => `
+                    <button onclick="setConcertPerformerChip('${id}')" class="chip px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-slate-700/80 ${state.selectedConcertPerformer === id ? "chip-active" : "bg-slate-900/70 text-slate-300"}">${lbl}</button>
+                  `).join("")}
+                </div>
+              </div>
+            </div>
           </div>`;
         })() : ""}
 
-        ${["webseries", "shortfilm", "skit", "devotional", "music", "dance"].includes(state.createTab) ? (() => {
+        ${state.createTab === "skit" ? (() => {
+          const cPack = _getActiveCulturePack();
+          const reelCats = cPack?.reel_categories || [
+            { id: "pets", label: "🐾 Pets & Animals (Cats / Dogs)" },
+            { id: "weather_nature", label: "🌦️ Weather & Cozy Nature" },
+            { id: "couple", label: "💑 Couple / Relationship" },
+            { id: "office", label: "💼 Office / WFH" },
+          ];
+          const reelSets = cPack?.reel_settings || [
+            { id: "kitchen", label: "🏡 Kitchen" },
+            { id: "living_room", label: "🛋️ Living Room" },
+            { id: "auto", label: "✨ Auto-Pick Setting" },
+          ];
+          const reelTones = cPack?.reel_tones || [
+            { id: "wholesome", label: "❤️ Wholesome & Cozy" },
+            { id: "satire", label: "😂 Playful Satire" },
+            { id: "deadpan", label: "😏 Deadpan Twist" },
+            { id: "dramatic", label: "😱 Dramatic" },
+          ];
+          const localeHint = cPack?.locale_placeholder || "Auto: Authentic everyday setting (or type a specific city/neighborhood...)";
+          return `
+          <div class="p-3.5 rounded-2xl bg-slate-900/40 border border-slate-800 space-y-3">
+            <div class="flex items-center justify-between gap-2">
+              <label class="text-xs font-bold uppercase tracking-wider text-indigo-400">Reel Builder (Global Zero-Prompt Auto-Compose)</label>
+              <span class="text-[10px] text-slate-400">Driven by culture_presets.json — auto-adapts to Region &amp; Language</span>
+            </div>
+            ${_renderCulturePillBar()}
+            <div class="space-y-1.5">
+              <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">1. Reel Category</div>
+              <div class="flex flex-wrap gap-1.5">
+                ${reelCats.map((it) => `
+                  <button onclick="setReelCategoryChip('${it.id}')" class="chip px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-slate-700/80 ${state.selectedReelCategory === it.id ? "chip-active" : "bg-slate-900/70 text-slate-300"}">${it.label}</button>
+                `).join("")}
+              </div>
+            </div>
+            <div class="space-y-1.5">
+              <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">2. Everyday Setting</div>
+              <div class="flex flex-wrap gap-1.5">
+                ${reelSets.map((it) => `
+                  <button onclick="setReelSettingChip('${it.id}')" class="chip px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-slate-700/80 ${state.selectedReelSetting === it.id ? "chip-active" : "bg-slate-900/70 text-slate-300"}">${it.label}</button>
+                `).join("")}
+              </div>
+            </div>
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div class="space-y-1.5">
+                <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">3. Humor / Story Tone</div>
+                <div class="flex flex-wrap gap-1.5">
+                  ${reelTones.map((it) => `
+                    <button onclick="setReelToneChip('${it.id}')" class="chip px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-slate-700/80 ${state.selectedReelTone === it.id ? "chip-active" : "bg-slate-900/70 text-slate-300"}">${it.label}</button>
+                  `).join("")}
+                </div>
+              </div>
+              <div class="space-y-1.5">
+                <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">4. Local / Cultural Flavor (Optional)</div>
+                <input value="${String(state.customReelLocale || "").replace(/"/g, "&quot;")}" oninput="onCustomReelLocaleInput(this.value)" placeholder="${localeHint}" class="w-full bg-slate-900 border border-slate-700/80 rounded-xl px-3 py-1.5 text-xs text-white focus:outline-none focus:border-indigo-500" />
+              </div>
+            </div>
+          </div>`;
+        })() : ""}
+
+        ${["webseries", "shortfilm", "skit", "devotional", "music", "dance", "concert"].includes(state.createTab) ? (() => {
           const allRefs = state.refLibData?.items || [];
           const q = (state.createRefSearch || "").toLowerCase();
           const filteredRefs = allRefs.filter((it) =>
@@ -1123,10 +2142,16 @@ function renderCreate() {
                 <button onclick="navigate('references')" class="text-[11px] text-indigo-400 hover:underline font-semibold ml-1">Open Library &rarr;</button>
               </div>
             </div>
+            ${state.createTab !== "concert" ? `
             <label class="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
               <input id="create-tts-dialogue" type="checkbox" ${["webseries", "shortfilm", "skit"].includes(state.createTab) ? "checked" : ""} class="accent-indigo-500 w-3.5 h-3.5" />
               <span><strong>Studio Character Voice Lock</strong> — keep the exact same voice per character across all scenes &amp; episodes</span>
-            </label>
+            </label>` : ""}
+            ${state.createTab === "skit" ? `
+            <label class="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+              <input id="create-static-camera" type="checkbox" checked class="accent-indigo-500 w-3.5 h-3.5" />
+              <span><strong>Static Smartphone Camera (Real-Life Reel)</strong> — locked-off phone-on-counter framing with zero dolly/zoom &amp; clean 2-angle cuts (uncheck for cinematic camera moves)</span>
+            </label>` : ""}
             ${state.createCharMode === "reuse" ? `
               <div class="space-y-2.5 pt-1">
                 <input value="${state.createRefSearch || ""}" oninput="setCreateRefSearch(this.value)" placeholder="Type-ahead search character name, webseries, or tags..." class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-white focus:outline-none focus:border-indigo-500" />
@@ -1158,7 +2183,7 @@ function renderCreate() {
               Language ${(state.createTab === "documentary" || state.createTab === "tour") ? "(Select multiple for 1 GPU render -> multi-channel!)" : ""}
             </label>
             <div class="flex flex-wrap gap-1.5">
-              ${langs.map((lg) => `
+              ${_getVisibleLanguages(langs).map((lg) => `
                 <button onclick="toggleLangChip('${lg}')" class="chip px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-700/80 ${state.selectedLangs.includes(lg) ? "chip-active" : "bg-slate-900/70 text-slate-300"}">${lg}</button>`).join("")}
             </div>
           </div>
@@ -1248,6 +2273,21 @@ function renderCreate() {
         <div>
           <label class="text-xs font-semibold uppercase tracking-wider text-slate-400 block mb-1.5">Theme / Focus <span class="text-slate-500 font-normal normal-case">(Optional — leave blank to auto-pick a fresh, non-repeating topic)</span></label>
           <textarea id="prod-theme" rows="2" oninput="onCreateThemeInput(this.value)" placeholder="Leave blank for smart auto-pick, or describe your exact episode/topic..." class="w-full bg-slate-900 border border-slate-700/80 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500">${String(state.createTheme || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")}</textarea>
+          <div class="mt-2">
+            <button type="button" onclick="toggleCustomScriptBox()" class="text-xs font-semibold text-indigo-400 hover:text-indigo-300 flex items-center gap-1.5">
+              <span>${state.showCustomScript || (state.createCustomScript || "").trim() ? "▾" : "▸"}</span>
+              <span>Have your own complete script or song lyrics? Paste here (Optional)</span>
+              ${(state.createCustomScript || "").trim() ? `<span class="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-400 text-[10px] font-bold">Loaded</span>` : ""}
+            </button>
+            ${state.showCustomScript || (state.createCustomScript || "").trim() ? `
+            <div class="mt-2 p-3 rounded-xl bg-slate-900/50 border border-slate-700/70 space-y-2">
+              <textarea id="prod-custom-script" rows="5" oninput="onCreateCustomScriptInput(this.value)" placeholder="${["concert", "music", "dance"].includes(state.createTab) ? "Paste your exact song lyrics here (Verse 1, Chorus, Verse 2...). By default, Suno & LTX-2.5 will honor your lyrics verbatim." : ["documentary", "tour"].includes(state.createTab) ? "Paste your complete narration script here. By default, Lumina will honor every line verbatim and build visuals around it." : "Paste your complete dialogue script here (e.g. Tarun: '...' / Divya: '...'). By default, Lumina will honor your exact lines verbatim."}" class="w-full bg-slate-950 border border-slate-700/80 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-indigo-500">${String(state.createCustomScript || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")}</textarea>
+              <label class="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+                <input id="create-polish-script" type="checkbox" ${state.createPolishScript ? "checked" : ""} onchange="toggleCreatePolishScript(this.checked)" class="accent-indigo-500 w-3.5 h-3.5" />
+                <span><strong>✨ Polish &amp; Make Production-Ready</strong> — fix grammar, tighten comedic/broadcast pacing, and optimize lines while keeping your story &amp; punchlines (leave unchecked to use your script 100% verbatim)</span>
+              </label>
+            </div>` : ""}
+          </div>
         </div>
 
         <button onclick="submitCreateProduction()" class="w-full py-3.5 rounded-xl lumina-grad text-base font-bold text-white shadow-xl shadow-indigo-500/25 hover:opacity-95 transition flex items-center justify-center gap-2">
@@ -1313,9 +2353,54 @@ window.scrollToWfScene = (scNum) => {
   el.classList.add("ring-2", "ring-indigo-500", "shadow-lg");
   setTimeout(() => el.classList.remove("ring-2", "ring-indigo-500", "shadow-lg"), 1800);
 };
-window.selectWfStage = (idx) => { state.wfSelectedStageIdx = idx; state.wfAutoPickStage = false; render(); };
+window.toggleWfProdList = () => {
+  state.wfProdListCollapsed = !state.wfProdListCollapsed;
+  localStorage.setItem("lumina_wf_prod_collapsed", state.wfProdListCollapsed ? "1" : "0");
+  render();
+};
+window.setWfViewMode = (mode) => {
+  state.wfViewMode = mode;
+  localStorage.setItem("lumina_wf_view_mode", mode);
+  render();
+};
+window.setWfStatusTab = (tab) => {
+  state.wfStatusTab = tab;
+  render();
+};
+window.toggleWfPillsExpanded = () => {
+  state.wfPillsExpanded = !state.wfPillsExpanded;
+  render();
+};
+window.setWfTableSort = (key) => {
+  if (state.wfTableSortKey === key) {
+    state.wfTableSortDir = state.wfTableSortDir === "asc" ? "desc" : "asc";
+  } else {
+    state.wfTableSortKey = key;
+    state.wfTableSortDir = (key === "time" || key === "files") ? "desc" : "asc";
+  }
+  render();
+};
+window.jumpToActiveWfScene = () => {
+  const activeEl = document.querySelector('[data-wf-scene-card="1"][data-sc-status="in_progress"]');
+  if (activeEl) {
+    activeEl.scrollIntoView({ behavior: "smooth", block: "start" });
+    activeEl.classList.add("ring-2", "ring-indigo-500", "shadow-lg");
+    setTimeout(() => activeEl.classList.remove("ring-2", "ring-indigo-500", "shadow-lg"), 1800);
+  } else {
+    showToast("No scene is currently rendering.", "info");
+  }
+};
+window.selectWfStage = (idx) => { state.wfSelectedStageIdx = idx; state.wfAutoPickStage = false; state.wfStatusTab = "all"; render(); };
 window.setWfDetailTab = (tab) => { state.wfDetailTab = tab; render(); };
 window.pickWfProd = (id) => {
+  if (String(id || "").startsWith("__job__")) {
+    state.activeProductionId = null;
+    state.activeJobId = String(id).replace("__job__", "");
+    state.wfSelectedStageIdx = 0;
+    state.wfAutoPickStage = false;
+    pollWorkflow(true);
+    return;
+  }
   state.activeProductionId = id;
   state.activeJobId = null;
   state.wfAutoPickStage = true;
@@ -1447,20 +2532,21 @@ window.stopActiveJob = async (jobId, prodId = "") => {
 
 window.deleteProduction = async (prodId, title = "") => {
   const label = title || prodId;
+  const retDays = state.trashData?.retention_days || 7;
   const ok = await showConfirmModal({
-    title: "Delete Production?",
-    message: `Are you sure you want to permanently delete "${label}" and ALL of its artifacts (images, audio, scenes, maps, and final videos)?\n\nThis action cannot be undone.`,
-    confirmText: "Delete Permanently",
+    title: "Move to Deleted Items?",
+    message: `Move "${label}" and all of its artifacts to Deleted Items?\n\nIt will be kept safely in Trash for ${retDays} days (configurable in config.toml) before automatic permanent deletion.`,
+    confirmText: "Move to Trash",
     danger: true,
   });
   if (!ok) return;
   const r = await fetch(`/api/productions/${prodId}`, { method: "DELETE" });
+  const d = await r.json().catch(() => ({}));
   if (!r.ok) {
-    const d = await r.json().catch(() => ({}));
     showToast(d.detail || "Failed to delete production.", "error");
     return;
   }
-  showToast(`Deleted "${label}"`, "success");
+  showToast(`Moved "${label}" to Deleted Items (kept for ${d.retention_days || retDays} days)`, "success");
   if (state.activeProductionId === prodId || state.workflowData?.production_id === prodId) {
     state.activeProductionId = null;
     state.activeJobId = null;
@@ -1473,6 +2559,45 @@ window.deleteProduction = async (prodId, title = "") => {
   await loadDashboard();
   if (state.view === "workflow") pollWorkflow(true);
 };
+
+window.refreshWorkflowPanel = async () => {
+  await pollWorkflow(true);
+  showToast("Workflow refreshed", "success");
+};
+
+window.refreshCurrentView = async () => {
+  const btn = document.getElementById("top-refresh-btn");
+  const icon = btn?.querySelector("svg");
+  if (icon) icon.classList.add("animate-spin");
+  try {
+    if (state.view === "workflow") await Promise.all([pollWorkflow(true), loadDashboard()]);
+    else if (state.view === "dashboard") await loadDashboard();
+    else if (state.view === "benchmarks") await loadBenchmarks();
+    else if (state.view === "trash") await loadTrash();
+    else if (state.view === "timeline" && state.timelineProdId) await loadTimeline(state.timelineProdId);
+    else if (state.view === "references") await loadReferenceLibrary();
+    else if (state.view === "images") await loadImageStudio();
+    else if (state.view === "music") await loadMusicStudio();
+    else if (state.view === "dubbing") await loadDubbingStudio();
+    else await loadDashboard();
+    checkGpu();
+    showToast("View refreshed", "success");
+  } finally {
+    if (icon) icon.classList.remove("animate-spin");
+  }
+};
+
+window.toggleWfArtifactsExpand = () => {
+  state.wfArtifactsExpanded = !state.wfArtifactsExpanded;
+  render();
+};
+
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && state.wfArtifactsExpanded) {
+    state.wfArtifactsExpanded = false;
+    render();
+  }
+});
 
 window.toggleWfCastPanel = () => {
   state.wfCastOpen = !state.wfCastOpen;
@@ -1545,11 +2670,17 @@ function renderWorkflow() {
 
   return `
     <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
-      <!-- Left Searchable Productions List (Type-ahead + Filters) -->
+      <!-- Left Searchable Productions List (Collapsible for 100% full-width 3-hour canvas!) -->
+      ${state.wfProdListCollapsed ? "" : `
       <div class="lg:col-span-2 glass rounded-2xl p-3 flex flex-col gap-2.5 max-h-[88vh]">
-        <div class="flex items-center justify-between">
+        <div class="flex items-center justify-between gap-1">
           <div class="text-sm font-bold text-white">Productions</div>
-          <span class="text-[11px] text-slate-400">${filteredProds.length} items</span>
+          <div class="flex items-center gap-1.5">
+            <span class="text-[11px] text-slate-400">${filteredProds.length}</span>
+            <button onclick="toggleWfProdList()" title="Collapse Productions panel for full-width view" class="p-1 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-slate-300 hover:text-white transition">
+              <i data-lucide="panel-left-close" class="w-3.5 h-3.5"></i>
+            </button>
+          </div>
         </div>
         <input value="${state.wfSearch}" oninput="setWfSearch(this.value)" placeholder="Type to search title, lang..." class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-indigo-500" />
         <div class="grid grid-cols-2 gap-1.5">
@@ -1558,6 +2689,7 @@ function renderWorkflow() {
             <option value="in_progress" ${state.wfFilterStatus === "in_progress" ? "selected" : ""}>In Progress</option>
             <option value="completed" ${state.wfFilterStatus === "completed" ? "selected" : ""}>Completed</option>
             <option value="partial" ${state.wfFilterStatus === "partial" ? "selected" : ""}>Partial</option>
+            <option value="failed" ${state.wfFilterStatus === "failed" ? "selected" : ""}>Failed</option>
           </select>
           <select onchange="setWfFilterType(this.value)" class="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-[11px]">
             <option value="all" ${state.wfFilterType === "all" ? "selected" : ""}>All Types</option>
@@ -1569,32 +2701,36 @@ function renderWorkflow() {
           </select>
         </div>
         <div class="flex-1 overflow-y-auto space-y-2 pr-1">
-          ${wf && wf.status === "running" && (!wf.production_id || !filteredProds.some((p) => p.id === wf.production_id)) ? `
-            <div class="w-full p-2.5 rounded-xl border bg-indigo-500/10 border-indigo-500/60">
+          ${wf && (wf.status === "running" || wf.status === "failed") && (!wf.production_id || !filteredProds.some((p) => p.id === wf.production_id || (p.job_id && p.job_id === wf.job_id))) ? `
+            <div class="w-full p-2.5 rounded-xl border ${wf.status === "failed" ? "bg-rose-500/10 border-rose-500/70" : "bg-indigo-500/10 border-indigo-500/60"}">
               <div class="flex items-start justify-between gap-1.5">
-                <div class="text-xs font-bold text-white line-clamp-2">${wf.title}</div>
-                <span class="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase shrink-0 bg-indigo-500 text-white animate-pulse">RUNNING</span>
+                <div class="text-xs font-bold ${wf.status === "failed" ? "text-rose-500" : "text-white"} line-clamp-2">${escapeHtml(wf.title)}</div>
+                <span class="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase shrink-0 ${wf.status === "failed" ? "bg-rose-500 text-white" : "bg-indigo-500 text-white animate-pulse"}">${wf.status === "failed" ? "FAILED" : "RUNNING"}</span>
               </div>
-              <div class="text-[10px] text-slate-400 mt-1">Initializing storyboard &amp; assets • ${wf.progress_pct || 0}%</div>
+              <div class="text-[10px] ${wf.status === "failed" ? "text-rose-400" : "text-slate-400"} mt-1 line-clamp-2">${wf.status === "failed" ? escapeHtml(wf.error_message || "Pre-Production failed — open to view details") : `Initializing storyboard & assets • ${wf.progress_pct || 0}%`}</div>
               <div class="flex flex-wrap items-center gap-1.5 mt-1 text-[10px] font-semibold">
                 ${wf.user_inputs?.total_duration ? `<span class="px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-400">🎬 ${fmtRuntime(wf.user_inputs.total_duration)}</span>` : ""}
                 <span class="px-1.5 py-0.5 rounded bg-slate-800/90 text-slate-300">⏱ <span id="wf-side-elapsed-active">${fmtSec(wf.elapsed_sec || 0)}</span>${wf.expected_total_sec ? ` / ~${fmtSec(wf.expected_total_sec)}` : ""}</span>
               </div>
-              <div class="h-1 rounded-full bg-slate-800 mt-1.5 overflow-hidden"><div class="h-full bg-indigo-500" style="width:${Math.max(5, wf.progress_pct || 0)}%"></div></div>
+              <div class="h-1 rounded-full bg-slate-800 mt-1.5 overflow-hidden"><div class="h-full ${wf.status === "failed" ? "bg-rose-500" : "bg-indigo-500"}" style="width:${wf.status === "failed" ? 100 : Math.max(5, wf.progress_pct || 0)}%"></div></div>
             </div>` : ""}
           ${filteredProds.length ? filteredProds.map((p) => {
             const pct = p.status === "completed" ? 100 : Math.round((p.rendered_scenes / Math.max(1, p.scene_count)) * 80);
-            const active = wf?.production_id === p.id;
+            const active = (wf?.production_id && wf.production_id === p.id) || (wf?.job_id && p.job_id && wf.job_id === p.job_id);
             const liveRunning = active && wf?.status === "running";
+            const isFailed = !liveRunning && (p.status === "failed" || (active && wf?.status === "failed"));
             const runLbl = fmtRuntime(p.runtime_sec);
             const procSec = liveRunning ? (wf.elapsed_sec || p.process_sec || 0) : (p.process_sec || 0);
             const expProcSec = liveRunning ? (wf.expected_total_sec || p.expected_process_sec || 0) : (p.status === "in_progress" ? (p.expected_process_sec || 0) : 0);
+            const cardCls = isFailed
+              ? (active ? "bg-rose-500/15 border-rose-500 ring-1 ring-rose-500/40" : "bg-rose-500/10 border-rose-500/60 hover:border-rose-400")
+              : (active ? "bg-emerald-500/10 border-emerald-500/60" : "bg-slate-900/60 border-slate-800 hover:border-indigo-400/60");
             return `
-              <div class="w-full p-2.5 rounded-xl border transition flex items-start gap-2 ${active ? "bg-emerald-500/10 border-emerald-500/60" : "bg-slate-900/60 border-slate-800 hover:border-indigo-400/60"}">
+              <div class="w-full p-2.5 rounded-xl border transition flex items-start gap-2 ${cardCls}">
                 <button onclick="pickWfProd('${p.id}')" class="flex-1 text-left min-w-0">
                   <div class="flex items-start justify-between gap-1.5">
-                    <div class="text-xs font-bold text-white line-clamp-2">${p.title}</div>
-                    <span class="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase shrink-0 ${p.status === "completed" ? "bg-emerald-500/20 text-emerald-500" : "bg-indigo-500/20 text-indigo-400"}">${p.status.replace("_", " ")}</span>
+                    <div class="text-xs font-bold ${isFailed ? "text-rose-500" : "text-white"} line-clamp-2">${escapeHtml(p.title)}</div>
+                    <span class="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase shrink-0 ${isFailed ? "bg-rose-500 text-white" : p.status === "completed" ? "bg-emerald-500/20 text-emerald-500" : "bg-indigo-500/20 text-indigo-400"}">${isFailed ? "FAILED" : p.status.replace("_", " ")}</span>
                   </div>
                   <div class="text-[10px] text-slate-400 mt-1">${p.languages.join(", ")} • ${p.rendered_scenes}/${p.scene_count} scenes • ${pct}%</div>
                   ${(runLbl || procSec > 0) ? `
@@ -1610,17 +2746,22 @@ function renderWorkflow() {
               </div>`;
           }).join("") : `<div class="text-xs text-slate-400 text-center py-6">No matching productions.</div>`}
         </div>
-      </div>
+      </div>`}
 
-      <!-- Right Horizontal Pipeline & Stage Inspector -->
-      <div class="lg:col-span-10 space-y-3">
+      <!-- Right Horizontal Pipeline & Stage Inspector (Expands to 100% width when Productions panel collapsed) -->
+      <div class="${state.wfProdListCollapsed ? "lg:col-span-12" : "lg:col-span-10"} space-y-3">
         ${!wf ? `<div class="glass rounded-2xl p-12 text-center text-slate-400">Select a production on the left or create a new one to inspect its live workflow.</div>` : `
           <!-- Header + Controls + Horizontal Pipeline Stepper -->
-          <div class="glass rounded-2xl p-4 space-y-3">
-            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div>
-                <div class="flex items-center gap-2.5 flex-wrap">
-                  <h1 class="text-lg font-extrabold text-white">${wf.title}</h1>
+          <div class="glass rounded-2xl p-3.5 space-y-2.5">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div class="flex items-center gap-2.5 flex-wrap">
+                ${state.wfProdListCollapsed ? `
+                  <button onclick="toggleWfProdList()" title="Expand Productions list panel" class="px-3 py-1.5 rounded-xl bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/40 text-xs font-bold text-indigo-500 flex items-center gap-1.5 cursor-pointer shadow-sm transition">
+                    <i data-lucide="panel-left-open" class="w-3.5 h-3.5"></i> Show Productions (${allProds.length}) ▸
+                  </button>` : ""}
+                <div>
+                  <div class="flex items-center gap-2.5 flex-wrap">
+                    <h1 class="text-lg font-extrabold text-white">${wf.title}</h1>
                   <span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold uppercase ${wf.status === "completed" ? "bg-emerald-500/20 text-emerald-500" : wf.status === "running" ? "bg-indigo-500/20 text-indigo-400" : "bg-slate-800 text-slate-400"}">${wf.status}</span>
                   ${wf.user_inputs?.studio_mode === "test"
                     ? `<span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/20 text-amber-500 border border-amber-500/30">🧪 Test Mode</span>`
@@ -1629,6 +2770,7 @@ function renderWorkflow() {
                 <div class="text-xs text-slate-400 mt-1">
                   Workflow progress: <strong class="text-white">${doneStages} / ${activeStages} stages completed</strong> • Elapsed: <strong id="wf-elapsed" class="text-white">${fmtSec(wf.elapsed_sec)}</strong> • Est: <strong class="text-white">~${fmtSec(wf.expected_total_sec)}</strong>
                 </div>
+              </div>
               </div>
               <div class="flex flex-wrap items-center gap-2">
                 <button onclick="openSettingsModal('production')" title="Production Settings (Models, Audio, Maps, Resolution)" class="p-2 rounded-xl bg-slate-800/90 hover:bg-slate-700 border border-slate-700/80 hover:border-indigo-400 text-slate-200 hover:text-white transition flex items-center justify-center cursor-pointer">
@@ -1664,16 +2806,19 @@ function renderWorkflow() {
                       ? `<span title="Elapsed / Expected stage time (historical MAX)" class="px-1.5 py-0.5 rounded bg-slate-800/80 text-slate-200 font-semibold">⏱ <span id="wf-stage-elapsed-${sg.id}">${fmtSec(sg.elapsed_sec || 0)}</span>${sg.expected_sec > 0 ? ` / ~${fmtSec(sg.expected_sec)}` : ""}</span>`
                       : `<span class="opacity-70">• ~${fmtSec(sg.expected_sec)}</span>`}
                   </div>
+                  ${sg.artifact_breakdown ? `<div class="text-[9px] opacity-70 leading-tight">${sg.artifact_breakdown}</div>` : ""}
                 </button>
                 ${idx < stages.length - 1 ? `<div class="flex items-center text-slate-500 shrink-0"><i data-lucide="arrow-right" class="w-3.5 h-3.5"></i></div>` : ""}
               `).join("")}
             </div>
           </div>
 
-          <!-- Stage Detail Inspector (Fixed Pipeline Above + Internal Vertical Scroll + Scene # Search) -->
-          <div class="glass rounded-2xl p-4 space-y-3">
-            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 pb-2.5">
+          <!-- Stage Detail Inspector (Fixed Pipeline Above + Internal Vertical Scroll + Scene # Search + Expand Modal) -->
+          ${state.wfArtifactsExpanded ? `<div onclick="toggleWfArtifactsExpand()" class="fixed inset-0 z-40 bg-slate-950/65 backdrop-blur-sm"></div>` : ""}
+          <div class="${state.wfArtifactsExpanded ? "fixed inset-3 sm:inset-5 z-50 glass rounded-2xl p-5 shadow-2xl border border-indigo-500/40 flex flex-col space-y-3" : "glass rounded-2xl p-4 space-y-3"}">
+            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 pb-2.5 shrink-0">
               <div class="flex items-center gap-4 text-xs font-bold">
+                ${state.wfArtifactsExpanded ? `<span class="text-sm font-black text-indigo-400 flex items-center gap-1.5"><i data-lucide="maximize-2" class="w-4 h-4"></i> ${escapeHtml(wf.title || "")}</span><span class="text-slate-600">|</span>` : ""}
                 <button onclick="setWfDetailTab('artifacts')" class="${state.wfDetailTab === "artifacts" ? "text-indigo-500 border-b-2 border-indigo-500 pb-1" : "text-slate-400 hover:text-white pb-1"}">Stage Details & Artifacts</button>
                 <button onclick="setWfDetailTab('logs')" class="${state.wfDetailTab === "logs" ? "text-indigo-500 border-b-2 border-indigo-500 pb-1" : "text-slate-400 hover:text-white pb-1"}">Pipeline Logs (<span id="wf-logs-tab-cnt">${(wf.logs || []).length}</span>)</button>
               </div>
@@ -1686,6 +2831,12 @@ function renderWorkflow() {
                     disabled ? "bg-slate-800/50 border-slate-700 text-slate-500 cursor-not-allowed opacity-60" : "bg-rose-500/10 hover:bg-rose-500/20 border-rose-500/30 text-rose-500 cursor-pointer"
                   }"><i data-lucide="trash-2" class="w-3 h-3"></i> Clear All ${lbl}</button>`;
                 })() : ""}
+                ${["visual_assets", "video_render"].includes(selStage?.id) && state.wfDetailTab === "artifacts" ? `
+                  <div class="inline-flex items-center p-0.5 rounded-lg bg-slate-900 border border-slate-700/80 text-[11px]">
+                    <button onclick="setWfViewMode('cards')" title="Cards Grid View" class="px-2 py-1 rounded-md font-semibold flex items-center gap-1 transition ${state.wfViewMode === "cards" ? "bg-indigo-600 text-white" : "text-slate-400 hover:text-white"}"><i data-lucide="layout-grid" class="w-3 h-3"></i> Cards</button>
+                    <button onclick="setWfViewMode('filmstrip')" title="Dense Filmstrip Wall (30-48 tiles/screen)" class="px-2 py-1 rounded-md font-semibold flex items-center gap-1 transition ${state.wfViewMode === "filmstrip" ? "bg-indigo-600 text-white" : "text-slate-400 hover:text-white"}"><i data-lucide="grid-3x3" class="w-3 h-3"></i> Dense</button>
+                    <button onclick="setWfViewMode('table')" title="Compact Table View (ideal for 3-hour episodes)" class="px-2 py-1 rounded-md font-semibold flex items-center gap-1 transition ${state.wfViewMode === "table" ? "bg-indigo-600 text-white" : "text-slate-400 hover:text-white"}"><i data-lucide="list" class="w-3 h-3"></i> Table</button>
+                  </div>` : ""}
                 ${["pre_production", "tts_narration", "visual_assets", "video_render"].includes(selStage?.id) && state.wfDetailTab === "artifacts" ? `
                   <div class="relative flex items-center">
                     <i data-lucide="search" class="w-3.5 h-3.5 text-slate-400 absolute left-2.5 pointer-events-none"></i>
@@ -1693,37 +2844,103 @@ function renderWorkflow() {
                     <button id="wf-scene-search-clear" onclick="setWfSceneFilter('', true)" title="Clear scene filter" class="${state.wfSceneFilter ? "" : "hidden"} ml-1 px-1.5 py-0.5 rounded bg-slate-800 text-[10px] text-slate-300 hover:text-white">&times;</button>
                   </div>` : ""}
                 <span class="text-xs text-slate-400">${selStage ? selStage.title : ""}</span>
+                <button onclick="refreshWorkflowPanel()" title="Refresh stage data in place (keeps scroll & filters)" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 bg-slate-800/40 hover:bg-slate-800/70 border border-slate-700/70 text-slate-300 hover:text-white transition"><i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i> Refresh</button>
+                <button onclick="toggleWfArtifactsExpand()" title="${state.wfArtifactsExpanded ? "Close Expanded View (Esc)" : "Expand Artifacts in Full-Screen Popup"}" class="px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 border transition ${
+                  state.wfArtifactsExpanded
+                    ? "bg-rose-500/15 hover:bg-rose-500/30 border-rose-500/35 text-rose-500"
+                    : "bg-indigo-500/15 hover:bg-indigo-500/25 border-indigo-500/30 text-indigo-400"
+                }"><i data-lucide="${state.wfArtifactsExpanded ? "x" : "maximize-2"}" class="w-3.5 h-3.5"></i> ${state.wfArtifactsExpanded ? "Close" : "Expand"}</button>
               </div>
             </div>
 
-            <div class="max-h-[calc(100vh-310px)] overflow-y-auto pr-1 space-y-3">
-            ${state.wfDetailTab === "logs" ? `
-              <pre id="wf-logs-pre" class="text-[11px] bg-slate-950 text-slate-200 rounded-xl p-4 max-h-[55vh] overflow-y-auto font-mono whitespace-pre-wrap">${(wf.logs || ["No live logs for completed archived production."]).join("\n")}</pre>
-            ` : `
-              <!-- Step Pills for Selected Stage -->
-              ${selStage ? `
-                <div class="flex flex-wrap gap-2">
+            ${state.wfDetailTab === "artifacts" && selStage ? (() => {
+              const sceneSteps = selStage.steps.filter((st) => /^Scene\s+\d+/i.test(String(st.name || "")));
+              const hasSceneSteps = sceneSteps.length > 0;
+              const doneCnt = sceneSteps.filter((s) => s.status === "completed").length;
+              const actCnt = sceneSteps.filter((s) => s.status === "in_progress").length;
+              const qCnt = sceneSteps.filter((s) => s.status === "not_started").length;
+              const showHeatmap = !hasSceneSteps || sceneSteps.length <= 24 || state.wfPillsExpanded;
+              return `
+              <div class="shrink-0 space-y-2 pb-2 border-b border-slate-800/50">
+                ${hasSceneSteps ? `
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div class="flex flex-wrap items-center gap-1.5 text-[11px]">
+                      ${[
+                        ["all", `All (${sceneSteps.length})`],
+                        ["in_progress", `⟳ Active (${actCnt})`],
+                        ["completed", `✓ Done (${doneCnt})`],
+                        ["not_started", `⏳ Queued (${qCnt})`],
+                      ].map(([tid, lbl]) => `
+                        <button type="button" onclick="setWfStatusTab('${tid}')" class="px-2.5 py-1 rounded-full font-semibold border transition ${
+                          state.wfStatusTab === tid
+                            ? "bg-indigo-600 text-white border-transparent shadow-sm"
+                            : "bg-slate-900/70 border-slate-700/80 text-slate-300 hover:border-indigo-400"
+                        }">${lbl}</button>`).join("")}
+                    </div>
+                    <div class="flex flex-wrap items-center gap-1.5">
+                      ${actCnt > 0 ? `<button type="button" onclick="jumpToActiveWfScene()" class="px-2.5 py-1 rounded-full text-[11px] font-bold bg-indigo-500/15 border border-indigo-400/50 text-indigo-400 hover:bg-indigo-500/25 transition">⟳ Jump to Active</button>` : ""}
+                      <select onchange="if(this.value){scrollToWfScene(Number(this.value)); this.value='';}" class="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-[11px] text-white max-w-[230px] focus:outline-none focus:border-indigo-500">
+                        <option value="">Jump to Scene (${sceneSteps.length})...</option>
+                        ${sceneSteps.map((st) => {
+                          const mSc = String(st.name || "").match(/^Scene\s+(\d+)/i);
+                          const scN = mSc ? Number(mSc[1]) : "";
+                          const icon = st.status === "completed" ? "✓" : st.status === "in_progress" ? "⟳" : "⏳";
+                          return `<option value="${scN}">${icon} ${String(st.name || "").slice(0, 56)}</option>`;
+                        }).join("")}
+                      </select>
+                      ${sceneSteps.length > 24 ? `
+                        <button type="button" onclick="toggleWfPillsExpanded()" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-slate-900 border border-slate-700 text-slate-300 hover:text-white transition">
+                          ${state.wfPillsExpanded ? "Hide Map ▲" : "Heatmap ▾"}
+                        </button>` : ""}
+                    </div>
+                  </div>` : ""}
+                <div class="${showHeatmap ? "flex" : "hidden"} flex-wrap gap-1 max-h-24 overflow-y-auto pr-1">
                   ${wf.gpu_queued_for && selStage.id === "visual_assets" ? `
-                    <span class="px-3 py-1.5 rounded-full text-xs font-bold border bg-amber-500/15 border-amber-500/40 text-amber-500 animate-pulse">
+                    <span class="px-3 py-1 rounded-full text-xs font-bold border bg-amber-500/15 border-amber-500/40 text-amber-500 animate-pulse">
                       ⏳ Queued for GPU (waiting for "${wf.gpu_queued_for}")
                     </span>` : ""}
                   ${selStage.steps.map((st) => {
                     const mSc = String(st.name || "").match(/^Scene\s+(\d+)/i);
                     const scN = mSc ? Number(mSc[1]) : null;
-                    const vis = _matchesSceneQuery(state.wfSceneFilter, scN, st.name);
-                    const cls = `px-3 py-1.5 rounded-full text-xs font-semibold border transition ${
+                    const vis = _matchesSceneQuery(state.wfSceneFilter, scN, st.name) && (state.wfStatusTab === "all" || st.status === state.wfStatusTab);
+                    const escT = String(st.name || "").replace(/"/g, "&quot;");
+                    if (scN) {
+                      const chipCls = `px-2 py-0.5 rounded-md text-[11px] font-bold border transition cursor-pointer hover:ring-2 hover:ring-indigo-400 ${
+                        st.status === "completed" ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-500"
+                        : st.status === "in_progress" ? "bg-indigo-500/20 border-indigo-400 text-indigo-400 animate-pulse"
+                        : st.status === "skipped" ? "bg-slate-900 border-slate-800 text-slate-500 line-through"
+                        : "bg-slate-900/70 border-slate-700 text-slate-400"
+                      }`;
+                      const prefix = st.status === "completed" ? "✓ " : st.status === "in_progress" ? "⟳ " : "";
+                      const tip = `${escT}${st.expected_sec > 0 ? ` (~${fmtSec(st.expected_sec)})` : ""}`;
+                      return `<button type="button" data-wf-scene-pill="1" data-sc-num="${scN}" data-sc-text="${escT}" style="${vis ? "" : "display:none"}" onclick="scrollToWfScene(${scN})" title="${tip}" class="${chipCls}">${prefix}${scN}</button>`;
+                    }
+                    const cls = `px-2.5 py-1 rounded-full text-[11px] font-semibold border ${
                       st.status === "completed" ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-500"
                       : st.status === "in_progress" ? "bg-indigo-500/15 border-indigo-400 text-indigo-400 animate-pulse"
                       : st.status === "skipped" ? "bg-slate-900 border-slate-800 text-slate-500 line-through"
                       : "bg-slate-900 border-slate-700 text-slate-400"
-                    } ${scN ? "cursor-pointer hover:ring-2 hover:ring-indigo-400" : ""}`;
+                    }`;
                     const labelTxt = `${st.status === "completed" ? "✓ " : st.status === "in_progress" ? "⟳ " : ""}${st.name}${st.expected_sec > 0 ? ` (~${fmtSec(st.expected_sec)})` : ""}`;
-                    const escT = String(st.name || "").replace(/"/g, "&quot;");
-                    return scN
-                      ? `<button type="button" data-wf-scene-pill="1" data-sc-num="${scN}" data-sc-text="${escT}" style="${vis ? "" : "display:none"}" onclick="scrollToWfScene(${scN})" title="Jump to Scene ${scN}" class="${cls}">${labelTxt}</button>`
-                      : `<span class="${cls}">${labelTxt}</span>`;
+                    return `<span class="${cls}">${labelTxt}</span>`;
                   }).join("")}
-                </div>` : ""}
+                </div>
+              </div>`;
+            })() : ""}
+
+            <div id="wf-cards-scroll" class="${state.wfArtifactsExpanded ? "flex-1 min-h-0 overflow-y-auto pr-1 space-y-3" : "max-h-[calc(100vh-385px)] overflow-y-auto pr-1 space-y-3"}">
+            ${state.wfDetailTab === "logs" ? `
+              <pre id="wf-logs-pre" class="text-[11px] bg-slate-950 text-slate-200 rounded-xl p-4 max-h-[55vh] overflow-y-auto font-mono whitespace-pre-wrap">${(wf.logs || ["No live logs for completed archived production."]).join("\n")}</pre>
+            ` : `
+
+            ${wf.status === "failed" && (wf.error_message || wf.error) ? `
+              <div class="rounded-xl border border-rose-500/50 bg-rose-500/10 px-4 py-3 flex items-start gap-3">
+                <i data-lucide="alert-triangle" class="w-4 h-4 text-rose-500 shrink-0 mt-0.5"></i>
+                <div class="min-w-0 space-y-1">
+                  <div class="text-xs font-bold text-rose-500">Production Failed (${escapeHtml(selStage?.title || "Pre-Production")})</div>
+                  <div class="text-xs text-rose-400 break-words font-mono">${escapeHtml(wf.error_message || wf.error)}</div>
+                </div>
+              </div>` : ""}
 
               <!-- User Inputs Summary Card when Pre-Production is selected -->
               ${selStage?.id === "pre_production" && wf.user_inputs ? (() => {
@@ -1742,6 +2959,8 @@ function renderWorkflow() {
                   ui.webseries ? ["Web Series", ui.webseries] : null,
                   ui.location ? ["Location", ui.location] : null,
                   ui.suno ? ["Suno Music", "Enabled"] : null,
+                  ui.static_camera ? ["Camera", "📱 Static Smartphone (Real-Life Reel)"] : null,
+                  ui.has_custom_script ? ["Custom Script", ui.polish_script ? "✨ Polished (Production-Ready)" : "📝 Verbatim"] : null,
                   ui.create_short ? ["Auto 20s Short", "Enabled"] : null,
                 ].filter(Boolean);
                 return `
@@ -2045,8 +3264,17 @@ function renderWorkflow() {
                   return [];
                 };
                 const activeVidRes = String(wf.user_inputs?.resolution || (wf.user_inputs?.studio_mode === "test" ? "720p" : "1080p")).toLowerCase();
+                const rawVidModel = String(wf.user_inputs?.model || "ltx-2.5").toLowerCase();
+                const activeVidModelLbl = rawVidModel.includes("ltx") ? "LTX-2.5" : rawVidModel.includes("wan") ? "Wan 2.2" : rawVidModel.includes("veo") ? "Veo" : rawVidModel.toUpperCase();
                 const renderCard = (a, flatIdx, extraCls = "") => {
-                  const pills = modelsForArtifact(a).map(([mId, mLbl]) => {
+                  const imgModelUsed = String(a.model_used || "").toLowerCase();
+                  const imgResPill = (a.kind === "image" && a.res_label)
+                    ? `<span title="Actual image resolution: ${a.res_dim || a.res_label}" class="px-1.5 py-0.5 rounded-md bg-emerald-600 text-white text-[9px] font-bold shrink-0">✓ ${a.res_label}</span>`
+                    : "";
+                  const vidModelPill = (a.kind === "video" && !a.name.startsWith("map_") && !a.name.startsWith("final_story") && !a.name.startsWith("final_short"))
+                    ? `<span title="Video model: ${activeVidModelLbl} (Local GPU)" class="px-1.5 py-0.5 rounded-md bg-emerald-600 text-white text-[9px] font-bold shrink-0">✓ ${activeVidModelLbl}</span>`
+                    : "";
+                  const pills = imgResPill + vidModelPill + modelsForArtifact(a).map(([mId, mLbl]) => {
                     if (mId === "__upscale_4k__") {
                       return `<button onclick="upscaleArtifact4k('${wf.production_id}','${a.name}')" title="Upscale ${a.name} to crisp 4K ($0 GPU)" class="px-1.5 py-0.5 rounded-md bg-indigo-600/85 hover:bg-indigo-500 text-white text-[9px] font-bold transition">${mLbl}</button>`;
                     }
@@ -2056,6 +3284,13 @@ function renderWorkflow() {
                       return isCurrentRes
                         ? `<button onclick="regenerateArtifact('${wf.production_id}','${a.name}','${mId}')" title="Current resolution: ${resTag} (click to re-render ${resTag})" class="px-1.5 py-0.5 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-[9px] font-bold transition">✓ ${resTag}</button>`
                         : `<button onclick="regenerateArtifact('${wf.production_id}','${a.name}','${mId}')" title="Delete & regenerate ${a.name} in ${resTag}" class="px-1.5 py-0.5 rounded-md bg-slate-800 hover:bg-indigo-600 text-slate-300 hover:text-white text-[9px] font-semibold transition">↻ ${resTag}</button>`;
+                    }
+                    if (a.kind === "image" && ["gemini", "flux", "zimage", "qwen"].includes(mId)) {
+                      const isUsed = imgModelUsed === mId;
+                      const cleanName = mLbl.replace(/^[^\w]+/, "").trim();
+                      return isUsed
+                        ? `<button onclick="regenerateArtifact('${wf.production_id}','${a.name}','${mId}')" title="Generated with ${cleanName} (click to regenerate with ${cleanName})" class="px-1.5 py-0.5 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-[9px] font-bold transition">✓ ${cleanName}</button>`
+                        : `<button onclick="regenerateArtifact('${wf.production_id}','${a.name}','${mId}')" title="Delete & regenerate ${a.name} with ${cleanName}" class="px-1.5 py-0.5 rounded-md bg-slate-800 hover:bg-indigo-600 text-slate-300 hover:text-white text-[9px] font-semibold transition">↻ ${cleanName}</button>`;
                     }
                     return `<button onclick="regenerateArtifact('${wf.production_id}','${a.name}','${mId}')" title="Regenerate ${a.name} with ${mLbl}" class="px-1.5 py-0.5 rounded-md bg-slate-800 hover:bg-indigo-600 text-slate-300 hover:text-white text-[9px] font-semibold transition">${mLbl}</button>`;
                   }).join("");
@@ -2068,15 +3303,47 @@ function renderWorkflow() {
                   const timeBadge = (a.elapsed_sec !== null && a.elapsed_sec !== undefined && Number(a.elapsed_sec) > 0)
                     ? `<span title="Actual render time" class="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-500 border border-emerald-500/30 text-[10px] font-bold shrink-0">⏱ ${fmtSec(a.elapsed_sec)}</span>`
                     : "";
-                  const footerBar = `<div class="p-2 bg-slate-900 border-t border-slate-800 space-y-1.5"><div class="flex items-center justify-between gap-1"><div class="text-[11px] font-semibold truncate text-white" title="${a.name}">${a.name}</div><div class="flex items-center gap-1 shrink-0">${timeBadge}${openLbBtn}${deleteOnlyBtn}</div></div>${pills ? `<div class="flex flex-wrap gap-1">${pills}</div>` : ""}</div>`;
+                  // Lightweight poster lookup so 3-hour episodes (600+ clips) NEVER mount 600 <video> elements in DOM!
+                  const _visStage = (wf.stages || []).find((s) => s.id === "visual_assets");
+                  const _visArts = _visStage?.artifacts || [];
+                  const _findPosterUrl = (vidName) => {
+                    const mShot = vidName.match(/^(scene_\d+)_shot_(\d+)/i);
+                    if (mShot) {
+                      const shNum = Number(mShot[2]);
+                      const target = shNum === 1 ? `${mShot[1]}_keyframe.png` : `${mShot[1]}_shot_${mShot[2]}_keyframe.png`;
+                      const hit = _visArts.find((x) => x.name.toLowerCase() === target.toLowerCase());
+                      if (hit) return hit.url;
+                    }
+                    const mSc = vidName.match(/^(scene_\d+)/i);
+                    if (mSc) {
+                      const hit = _visArts.find((x) => x.name.toLowerCase() === `${mSc[1]}_keyframe.png`.toLowerCase());
+                      if (hit) return hit.url;
+                    }
+                    if (vidName.startsWith("final_story") || vidName.startsWith("final_short")) {
+                      const hit = _visArts.find((x) => x.name.toLowerCase() === "scene_01_keyframe.png")
+                        || _visArts.find((x) => x.name.toLowerCase().startsWith("thumbnail"))
+                        || _visArts[0];
+                      if (hit) return hit.url;
+                    }
+                    return "";
+                  };
+                  const isDense = state.wfViewMode === "filmstrip";
+                  const thumbH = isDense ? "h-28" : "h-40";
+                  const footerBar = isDense
+                    ? `<div class="px-1.5 py-1 bg-slate-900 border-t border-slate-800 flex items-center justify-between gap-1"><div class="text-[10px] font-semibold truncate text-white" title="${a.name}">${a.name.replace(/^scene_/i, "S").replace(/_keyframe\.png$/i, "").replace(/\.mp4$/i, "")}</div>${timeBadge}</div>`
+                    : `<div class="p-2 bg-slate-900 border-t border-slate-800 space-y-1.5"><div class="flex items-center justify-between gap-1"><div class="text-[11px] font-semibold truncate text-white" title="${a.name}">${a.name}</div><div class="flex items-center gap-1 shrink-0">${timeBadge}${openLbBtn}${deleteOnlyBtn}</div></div>${pills ? `<div class="flex flex-wrap gap-1">${pills}</div>` : ""}</div>`;
                   if (a.kind === "image") {
-                    return `<div class="rounded-xl overflow-hidden border border-slate-800 hover:border-indigo-400 flex flex-col ${extraCls}"><button onclick="openLightbox(${flatIdx})" class="block w-full text-left bg-slate-950/15"><img src="${a.url}" class="w-full h-56 object-contain cursor-zoom-in" /></button>${footerBar}</div>`;
+                    return `<div class="rounded-xl overflow-hidden border border-slate-800 hover:border-indigo-400 flex flex-col ${extraCls}"><button onclick="openLightbox(${flatIdx})" class="relative block w-full ${thumbH} bg-slate-900/90 overflow-hidden flex items-center justify-center"><img aria-hidden="true" loading="lazy" src="${a.url}" class="absolute inset-0 w-full h-full object-cover blur-md opacity-30 scale-110 pointer-events-none" /><img loading="lazy" src="${a.url}" class="relative z-10 w-full h-full object-contain cursor-zoom-in" /></button>${footerBar}</div>`;
                   }
                   if (a.kind === "audio") {
                     return `<div class="rounded-xl overflow-hidden border border-slate-800 bg-slate-900/60 flex flex-col ${extraCls}"><div class="p-2.5"><audio src="${a.url}" controls class="w-full h-8"></audio></div>${footerBar}</div>`;
                   }
                   if (a.kind === "video") {
-                    return `<div class="rounded-xl overflow-hidden border border-slate-800 hover:border-indigo-400 bg-slate-900/60 flex flex-col relative ${extraCls}"><div class="relative bg-slate-950/15"><video src="${a.url}" muted class="w-full h-56 object-contain cursor-pointer" onclick="openLightbox(${flatIdx})"></video><button onclick="openLightbox(${flatIdx})" title="Open Full Preview" class="absolute inset-0 flex items-center justify-center bg-black/20 hover:bg-black/35 transition"><span class="w-10 h-10 rounded-full bg-black/70 text-white flex items-center justify-center text-sm shadow-lg">&#9654;</span></button></div>${footerBar}</div>`;
+                    const posterUrl = _findPosterUrl(a.name);
+                    const mediaEl = posterUrl
+                      ? `<img aria-hidden="true" loading="lazy" src="${posterUrl}" class="absolute inset-0 w-full h-full object-cover blur-md opacity-30 scale-110 pointer-events-none" /><img loading="lazy" src="${posterUrl}" class="relative z-10 w-full h-full object-contain cursor-pointer" onclick="openLightbox(${flatIdx})" />`
+                      : `<video preload="metadata" src="${a.url}" muted class="relative z-10 w-full h-full object-contain cursor-pointer" onclick="openLightbox(${flatIdx})"></video>`;
+                    return `<div class="rounded-xl overflow-hidden border border-slate-800 hover:border-indigo-400 bg-slate-900/60 flex flex-col relative ${extraCls}"><div class="relative w-full ${thumbH} bg-slate-900/90 overflow-hidden flex items-center justify-center">${mediaEl}<button onclick="openLightbox(${flatIdx})" title="Open Full Preview" class="absolute inset-0 z-20 flex items-center justify-center bg-black/15 hover:bg-black/35 transition"><span class="${isDense ? "w-7 h-7 text-xs" : "w-9 h-9 text-sm"} rounded-full bg-black/70 text-white flex items-center justify-center shadow-lg">&#9654;</span></button></div>${footerBar}</div>`;
                   }
                   return `<div class="p-3 rounded-xl border border-slate-800 hover:border-indigo-400 flex items-center gap-2 text-xs font-semibold ${extraCls}"><a href="${a.url}" target="_blank" class="flex items-center gap-2 min-w-0"><i data-lucide="file-code" class="w-4 h-4 text-indigo-400 shrink-0"></i><span class="truncate">${a.name}</span></a></div>`;
                 };
@@ -2124,38 +3391,99 @@ function renderWorkflow() {
                       ensureGroup("other", "Other Assets").items.push({ item: a, flatIdx });
                     }
                   });
-                  const matchSceneFilter = (scNum, textBlob) => {
-                    const raw = (state.wfSceneFilter || "").trim().toLowerCase();
-                    if (!raw) return true;
-                    const clean = raw.replace(/^scene\s*/i, "");
-                    if (/^[\d,\-\s]+$/.test(clean)) {
-                      const allowed = new Set();
-                      clean.split(",").forEach((part) => {
-                        const p = part.trim();
-                        const mR = p.match(/^(\d+)\s*-\s*(\d+)$/);
-                        if (mR) {
-                          for (let k = Number(mR[1]); k <= Number(mR[2]); k++) allowed.add(k);
-                        } else if (/^\d+$/.test(p)) {
-                          allowed.add(Number(p));
-                        }
-                      });
-                      return scNum !== null && allowed.has(Number(scNum));
-                    }
-                    return String(textBlob || "").toLowerCase().includes(raw);
-                  };
                   const visibleGroups = groups;
+
+                  // TABLE VIEW (Ideal for 3-hour episodes with 150-300 scenes, with clickable sorting on every column!)
+                  if (state.wfViewMode === "table") {
+                    const statusRank = { in_progress: 1, not_started: 2, completed: 3 };
+                    const rowsData = visibleGroups.map((g) => {
+                      const scText = `${g.label} ${g.items.map((x) => x.item.name).join(" ")}`;
+                      const st = g.sceneNum ? (sceneStepStatus[g.sceneNum] || (g.items.length ? "completed" : "not_started")) : "completed";
+                      const sumSec = g.items.reduce((acc, x) => acc + (Number(x.item.elapsed_sec) || 0), 0);
+                      const cleanTitle = g.label.replace(/^Scene\s+\d+:\s*/i, "");
+                      return { g, scText, st, sumSec, cleanTitle };
+                    });
+                    const sKey = state.wfTableSortKey || "scene";
+                    const sMul = state.wfTableSortDir === "desc" ? -1 : 1;
+                    rowsData.sort((a, b) => {
+                      if (sKey === "scene") return ((a.g.sceneNum || 9999) - (b.g.sceneNum || 9999)) * sMul;
+                      if (sKey === "title") return a.cleanTitle.localeCompare(b.cleanTitle) * sMul;
+                      if (sKey === "status") return ((statusRank[a.st] || 9) - (statusRank[b.st] || 9)) * sMul;
+                      if (sKey === "files") return (a.g.items.length - b.g.items.length) * sMul;
+                      if (sKey === "time") return (a.sumSec - b.sumSec) * sMul;
+                      return 0;
+                    });
+                    const sortArrow = (k) => sKey === k ? (state.wfTableSortDir === "asc" ? " ▲" : " ▼") : " ⇅";
+                    const thBtn = (k, lbl, align = "left") => `<button type="button" onclick="setWfTableSort('${k}')" class="inline-flex items-center gap-0.5 hover:text-indigo-400 transition uppercase font-bold tracking-wider ${sKey === k ? "text-indigo-400" : "text-slate-400"} ${align === "right" ? "justify-end w-full" : ""}">${lbl}<span class="text-[9px] opacity-80">${sortArrow(k)}</span></button>`;
+                    return `
+                      <div class="overflow-x-auto">
+                        <table class="w-full text-left border-collapse text-xs">
+                          <thead>
+                            <tr class="border-b border-slate-800 text-[10px]">
+                              <th class="py-2 px-2.5 w-20">${thBtn("scene", "Scene")}</th>
+                              <th class="py-2 px-2.5">${thBtn("title", "Title")}</th>
+                              <th class="py-2 px-2.5 w-28">${thBtn("status", "Status")}</th>
+                              <th class="py-2 px-2.5 w-24 text-right">${thBtn("files", "Files", "right")}</th>
+                              <th class="py-2 px-2.5 w-28 text-right">${thBtn("time", "Time", "right")}</th>
+                              <th class="py-2 px-2.5 text-right text-slate-400 uppercase font-bold tracking-wider">Actions</th>
+                            </tr>
+                          </thead>
+                          <tbody class="divide-y divide-slate-800/60">
+                            ${rowsData.map(({ g, scText, st, sumSec, cleanTitle }) => {
+                              const scVis = _matchesSceneQuery(state.wfSceneFilter, g.sceneNum, scText) && (state.wfStatusTab === "all" || st === state.wfStatusTab);
+                              const escScT = String(scText || "").replace(/"/g, "&quot;");
+                              const stBadge = st === "completed"
+                                ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-500">✓ Done</span>`
+                                : st === "in_progress"
+                                  ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-500/20 text-indigo-400 animate-pulse">⟳ Active</span>`
+                                  : `<span class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-800 text-slate-400">⏳ Queued</span>`;
+                              const firstIdx = g.items.length ? g.items[0].flatIdx : -1;
+                              return `
+                                <tr data-wf-scene-card="1" data-sc-num="${g.sceneNum || ""}" data-sc-status="${st}" data-sc-text="${escScT}" style="${scVis ? "" : "display:none"}" ${g.sceneNum ? `id="wf-scene-card-${g.sceneNum}"` : ""} class="hover:bg-slate-800/30 transition">
+                                  <td class="py-2 px-2.5 font-bold text-indigo-400">${g.sceneNum ? `#${g.sceneNum}` : "-"}</td>
+                                  <td class="py-2 px-2.5 font-semibold text-white truncate max-w-md">${cleanTitle}</td>
+                                  <td class="py-2 px-2.5">${stBadge}</td>
+                                  <td class="py-2 px-2.5 text-right text-slate-300 font-semibold">${g.items.length}</td>
+                                  <td class="py-2 px-2.5 text-right font-mono text-[11px] text-emerald-500">${sumSec > 0 ? fmtSec(sumSec) : "-"}</td>
+                                  <td class="py-2 px-2.5 text-right space-x-1">
+                                    ${firstIdx >= 0 ? `<button onclick="openLightbox(${firstIdx})" class="px-2 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[10px] font-bold">▶ Preview</button>` : `<span class="text-[10px] text-slate-500">Waiting</span>`}
+                                  </td>
+                                </tr>`;
+                            }).join("")}
+                          </tbody>
+                        </table>
+                      </div>`;
+                  }
+
+                  // DENSE FILMSTRIP WALL (30-48 tiles on a single screen!)
+                  if (state.wfViewMode === "filmstrip") {
+                    const flatVisible = [];
+                    visibleGroups.forEach((g) => {
+                      const scText = `${g.label} ${g.items.map((x) => x.item.name).join(" ")}`;
+                      const st = g.sceneNum ? (sceneStepStatus[g.sceneNum] || (g.items.length ? "completed" : "not_started")) : "completed";
+                      const scVis = _matchesSceneQuery(state.wfSceneFilter, g.sceneNum, scText) && (state.wfStatusTab === "all" || st === state.wfStatusTab);
+                      const escScT = String(scText || "").replace(/"/g, "&quot;");
+                      g.items.forEach(({ item, flatIdx }) => {
+                        flatVisible.push(`<div data-wf-scene-card="1" data-sc-num="${g.sceneNum || ""}" data-sc-status="${st}" data-sc-text="${escScT}" style="${scVis ? "" : "display:none"}">${renderCard(item, flatIdx)}</div>`);
+                      });
+                    });
+                    return flatVisible.length
+                      ? `<div class="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 xl:grid-cols-8 gap-2">${flatVisible.join("")}</div>`
+                      : `<div class="text-xs text-slate-400 py-6 text-center">No matching tiles in this filter.</div>`;
+                  }
+
                   const anyMulti = visibleGroups.some((g) => g.items.length > 1);
-                  const outerGrid = anyMulti
-                    ? "grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3 items-stretch"
-                    : "grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-3 items-stretch";
+                  const outerGrid = state.wfProdListCollapsed
+                    ? (anyMulti ? "grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3 items-stretch" : "grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-6 gap-3 items-stretch")
+                    : (anyMulti ? "grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3 items-stretch" : "grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-3 items-stretch");
                   return visibleGroups.length ? `
                     <div class="${outerGrid}">
                       ${visibleGroups.map((g) => {
                         const scText = `${g.label} ${g.items.map((x) => x.item.name).join(" ")}`;
-                        const scVis = _matchesSceneQuery(state.wfSceneFilter, g.sceneNum, scText);
+                        const st = g.sceneNum ? (sceneStepStatus[g.sceneNum] || (g.items.length ? "completed" : "not_started")) : "completed";
+                        const scVis = _matchesSceneQuery(state.wfSceneFilter, g.sceneNum, scText) && (state.wfStatusTab === "all" || st === state.wfStatusTab);
                         const escScT = String(scText || "").replace(/"/g, "&quot;");
                         const multi = g.items.length > 1;
-                        const st = g.sceneNum ? (sceneStepStatus[g.sceneNum] || "not_started") : "completed";
                         const isRendering = g.items.length === 0 && (st === "in_progress" || (selStage.status === "in_progress" && g.sceneNum === (groups.find((x) => x.sceneNum && x.items.length === 0)?.sceneNum)));
                         const borderCls = isRendering ? "border-indigo-500 bg-indigo-500/5" : "border-indigo-400/40 bg-slate-900/15";
                         const _shotKind = selStage.id === "video_render" ? "video" : "image";
@@ -2175,7 +3503,7 @@ function renderWorkflow() {
                               <div class="text-xs font-semibold text-slate-400">Queued — Waiting</div>
                             </div>`;
                         return `
-                          <fieldset data-wf-scene-card="1" data-sc-num="${g.sceneNum || ""}" data-sc-text="${escScT}" style="${scVis ? "" : "display:none"}" ${g.sceneNum ? `id="wf-scene-card-${g.sceneNum}"` : ""} class="rounded-2xl border ${borderCls} px-3 pb-3 pt-2 min-w-0 transition-all duration-300">
+                          <fieldset data-wf-scene-card="1" data-sc-num="${g.sceneNum || ""}" data-sc-status="${st}" data-sc-text="${escScT}" style="${scVis ? "" : "display:none"}" ${g.sceneNum ? `id="wf-scene-card-${g.sceneNum}"` : ""} class="rounded-2xl border ${borderCls} px-3 pb-3 pt-2 min-w-0 transition-all duration-300">
                             <legend class="px-2 text-[11px] font-bold ${isRendering ? "text-indigo-400" : "text-indigo-500"} tracking-tight truncate max-w-full">${g.label}${multi ? ` <span class="text-[10px] font-semibold text-slate-400">(${g.items.length} shots)</span>` : ""}${isRendering ? ` <span class="text-[10px] font-semibold text-indigo-400">• In Progress</span>` : ""}</legend>
                             <div class="grid ${multi ? "grid-cols-2" : "grid-cols-1"} gap-2.5">
                               ${g.items.length ? g.items.map(({ item, flatIdx }) => renderCard(item, flatIdx)).join("") : placeholderHtml}
@@ -2225,28 +3553,432 @@ async function loadTimeline(prodId) {
   }
 }
 
+function _getContinuousMasterUrl() {
+  const finals = state.timelineData?.finals || [];
+  const bgmFinal = finals.find((f) => f.name === "final_story_with_bgm.mp4");
+  return (bgmFinal || finals[0])?.url || "";
+}
+
+function _isContinuousMasterMode() {
+  return Boolean(_getContinuousMasterUrl() && !state.tlDirty);
+}
+
+function _highlightActiveClipInPlace(newIdx) {
+  state.selectedClipIdx = newIdx;
+  document.querySelectorAll("[data-tl-clip-wave]").forEach((el) => {
+    const i = parseInt(el.getAttribute("data-tl-clip-wave"), 10);
+    el.classList.toggle("bg-indigo-500/10", i === newIdx);
+  });
+  document.querySelectorAll("[data-tl-clip-strip]").forEach((el) => {
+    const i = parseInt(el.getAttribute("data-tl-clip-strip"), 10);
+    el.classList.toggle("border-indigo-400", i === newIdx);
+    el.classList.toggle("ring-2", i === newIdx);
+    el.classList.toggle("ring-inset", i === newIdx);
+    el.classList.toggle("ring-indigo-400", i === newIdx);
+    el.classList.toggle("border-slate-700", i !== newIdx);
+  });
+  const c = state.timelineData?.clips?.[newIdx];
+  const hdr = document.getElementById("tl-active-clip-sub");
+  if (hdr && c) {
+    hdr.textContent = `Clip ${newIdx + 1}/${state.timelineData.clips.length}: ${c.label || c.name} • ${(state.timelineData.format || "").toUpperCase()} • Continuous Master`;
+  }
+}
+
+function _pushTlUndo() {
+  if (!state.timelineData?.clips) return;
+  state.tlDirty = true;
+  state.tlUndoStack.push(JSON.parse(JSON.stringify(state.timelineData.clips)));
+  if (state.tlUndoStack.length > 30) state.tlUndoStack.shift();
+  state.tlRedoStack = [];
+}
+window.tlUndo = () => {
+  if (!state.tlUndoStack.length || !state.timelineData) return;
+  state.tlRedoStack.push(JSON.parse(JSON.stringify(state.timelineData.clips)));
+  state.timelineData.clips = state.tlUndoStack.pop();
+  state.selectedClipIdx = Math.min(state.selectedClipIdx, Math.max(0, state.timelineData.clips.length - 1));
+  render();
+};
+window.tlRedo = () => {
+  if (!state.tlRedoStack.length || !state.timelineData) return;
+  state.tlUndoStack.push(JSON.parse(JSON.stringify(state.timelineData.clips)));
+  state.timelineData.clips = state.tlRedoStack.pop();
+  state.selectedClipIdx = Math.min(state.selectedClipIdx, Math.max(0, state.timelineData.clips.length - 1));
+  render();
+};
+window.setTlZoom = (val) => {
+  state.tlZoom = Math.max(24, Math.min(140, parseInt(val, 10) || 55));
+  render();
+};
+window.stepTlZoom = (delta) => setTlZoom((state.tlZoom || 55) + delta);
+
+function _fmtTc(sec) {
+  const s = Math.max(0, Number(sec) || 0);
+  const m = Math.floor(s / 60);
+  const rem = s - m * 60;
+  return `${String(m).padStart(2, "0")}:${rem.toFixed(1).padStart(4, "0")}`;
+}
+
+function _getTlClipOffsets() {
+  const clips = state.timelineData?.clips || [];
+  let cur = 0;
+  return clips.map((c, idx) => {
+    const eff = Math.max(0.2, ((c.trim_end || c.duration) - (c.trim_start || 0)) / (c.speed || 1));
+    const out = { idx, start: cur, end: cur + eff, eff, clip: c };
+    cur += eff;
+    return out;
+  });
+}
+
+let _tlDragging = false;
+function _scrubTimelineToClientX(clientX) {
+  const track = document.getElementById("tl-ruler-tracks");
+  if (!track || !state.timelineData?.clips?.length) return;
+  const rect = track.getBoundingClientRect();
+  const x = Math.max(0, clientX - rect.left);
+  const spans = _getTlClipOffsets();
+  const maxDur = spans.length ? spans[spans.length - 1].end : 10;
+  const targetSec = Math.min(maxDur, Math.max(0, x / (state.tlZoom || 55)));
+  state.tlPlayheadSec = targetSec;
+  const hit = spans.find((s) => targetSec >= s.start && targetSec <= s.end) || spans[spans.length - 1];
+  if (!hit) return;
+  _syncPlayheadVisual();
+  const v = document.getElementById("tl-player");
+  if (_isContinuousMasterMode()) {
+    // Seamless YouTube-Studio scrubbing on the single continuous master MP4 — ZERO reload, ZERO flicker!
+    if (v && Number.isFinite(targetSec)) v.currentTime = Math.min(v.duration || maxDur, targetSec);
+    if (state.selectedClipIdx !== hit.idx) _highlightActiveClipInPlace(hit.idx);
+    return;
+  }
+  const localTime = Math.min(hit.clip.duration || 10, Math.max(0, (hit.clip.trim_start || 0) + (targetSec - hit.start) * (hit.clip.speed || 1)));
+  if (state.selectedClipIdx !== hit.idx) {
+    _highlightActiveClipInPlace(hit.idx);
+    if (v) {
+      const wasPlaying = !v.paused;
+      v.src = hit.clip.url;
+      v.onloadedmetadata = () => {
+        v.currentTime = localTime;
+        if (wasPlaying) v.play().catch(() => {});
+      };
+    }
+  } else if (v) {
+    v.currentTime = localTime;
+  }
+}
+
+window.startTimelineScrub = (ev) => {
+  if (ev.button !== 0) return;
+  _tlDragging = true;
+  _scrubTimelineToClientX(ev.clientX);
+  const onMove = (me) => {
+    if (!_tlDragging) return;
+    _scrubTimelineToClientX(me.clientX);
+  };
+  const onUp = () => {
+    if (!_tlDragging) return;
+    _tlDragging = false;
+    window.removeEventListener("mousemove", onMove);
+    window.removeEventListener("mouseup", onUp);
+    // In continuous master mode, NEVER tear down/re-render the video player on mouseup!
+    if (_isContinuousMasterMode()) {
+      _highlightActiveClipInPlace(state.selectedClipIdx);
+      return;
+    }
+    render();
+    setTimeout(() => {
+      const spans = _getTlClipOffsets();
+      const hit = spans[state.selectedClipIdx];
+      const v = document.getElementById("tl-player");
+      if (hit && v) {
+        const lt = Math.min(hit.clip.duration || 10, Math.max(0, (hit.clip.trim_start || 0) + ((state.tlPlayheadSec || 0) - hit.start) * (hit.clip.speed || 1)));
+        v.currentTime = lt;
+      }
+      _syncPlayheadVisual();
+    }, 30);
+  };
+  window.addEventListener("mousemove", onMove);
+  window.addEventListener("mouseup", onUp);
+};
+window.scrubTimelineAtEvent = (ev) => _scrubTimelineToClientX(ev.clientX);
+
+function _syncPlayheadVisual() {
+  const px = Math.round((state.tlPlayheadSec || 0) * (state.tlZoom || 55));
+  const ph = document.getElementById("tl-playhead-line");
+  if (ph) ph.style.left = `${px}px`;
+  const tc = document.getElementById("tl-timecode-live");
+  if (tc) tc.textContent = _fmtTc(state.tlPlayheadSec || 0);
+  const scroller = document.getElementById("tl-tracks-scroll");
+  if (scroller && state.tlSeqPlaying) {
+    if (px > scroller.scrollLeft + scroller.clientWidth - 60) {
+      scroller.scrollLeft = Math.max(0, px - 120);
+    } else if (px < scroller.scrollLeft) {
+      scroller.scrollLeft = Math.max(0, px - 40);
+    }
+  }
+}
+
+let _tlRafId = null;
+function _startTlPlayheadRaf() {
+  if (_tlRafId) cancelAnimationFrame(_tlRafId);
+  const tick = () => {
+    const v = document.getElementById("tl-player");
+    if (!v || v.paused || state.view !== "timeline") {
+      _tlRafId = null;
+      return;
+    }
+    const spans = _getTlClipOffsets();
+    if (_isContinuousMasterMode()) {
+      state.tlPlayheadSec = v.currentTime || 0;
+      _syncPlayheadVisual();
+      const hit = spans.find((s) => state.tlPlayheadSec >= s.start && state.tlPlayheadSec <= s.end);
+      if (hit && hit.idx !== state.selectedClipIdx) _highlightActiveClipInPlace(hit.idx);
+      _tlRafId = requestAnimationFrame(tick);
+      return;
+    }
+    const sp = spans[state.selectedClipIdx];
+    if (sp) {
+      const c = sp.clip;
+      state.tlPlayheadSec = sp.start + Math.max(0, (v.currentTime - (c.trim_start || 0)) / (c.speed || 1));
+      _syncPlayheadVisual();
+      if (state.tlSeqPlaying && v.currentTime >= (c.trim_end || c.duration) - 0.04) {
+        if (state.selectedClipIdx + 1 < state.timelineData.clips.length) {
+          playTimelineSequence(state.selectedClipIdx + 1);
+          return;
+        } else {
+          state.tlSeqPlaying = false;
+          v.pause();
+          render();
+          return;
+        }
+      }
+    }
+    _tlRafId = requestAnimationFrame(tick);
+  };
+  _tlRafId = requestAnimationFrame(tick);
+}
+
+window.trimClipToPlayhead = (edge) => {
+  const c = state.timelineData?.clips?.[state.selectedClipIdx];
+  const v = document.getElementById("tl-player");
+  if (!c || !v) return;
+  const cur = Number((v.currentTime || 0).toFixed(2));
+  _pushTlUndo();
+  if (edge === "start") {
+    c.trim_start = Math.max(0, Math.min((c.trim_end || c.duration) - 0.3, cur));
+  } else {
+    c.trim_end = Math.min(c.duration, Math.max((c.trim_start || 0) + 0.3, cur));
+  }
+  render();
+};
+
+window.uploadTimelineMedia = async (inputEl, kind) => {
+  const file = inputEl?.files?.[0];
+  if (!file || !state.timelineData?.id) return;
+  const fd = new FormData();
+  fd.append("file", file);
+  fd.append("kind", kind);
+  try {
+    const r = await fetch(`/api/timeline-upload/${state.timelineData.id}`, { method: "POST", body: fd });
+    const d = await r.json();
+    if (r.ok && d.ok) {
+      if (kind === "audio" && d.track) {
+        state.timelineData.audio_tracks = state.timelineData.audio_tracks || [];
+        state.timelineData.audio_tracks.push(d.track);
+      } else if (d.clip) {
+        _pushTlUndo();
+        state.timelineData.clips.push(d.clip);
+        state.selectedClipIdx = state.timelineData.clips.length - 1;
+      }
+      render();
+    } else {
+      alert(`Upload failed: ${d.detail || "Unknown error"}`);
+    }
+  } finally {
+    inputEl.value = "";
+  }
+};
+
+async function _drawAllTimelineWaveforms() {
+  const clips = state.timelineData?.clips || [];
+  if (!clips.length) return;
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  if (!AudioCtx) return;
+  for (let idx = 0; idx < clips.length; idx++) {
+    const c = clips[idx];
+    const canvas = document.getElementById(`tl-wave-${idx}`);
+    if (!canvas) continue;
+    let peaks = state.tlWaveCache[c.url];
+    if (!peaks) {
+      try {
+        const resp = await fetch(c.url);
+        const buf = await resp.arrayBuffer();
+        const actx = new AudioCtx();
+        const audioBuf = await actx.decodeAudioData(buf);
+        const raw = audioBuf.getChannelData(0);
+        const buckets = 160;
+        const step = Math.max(1, Math.floor(raw.length / buckets));
+        peaks = [];
+        for (let b = 0; b < buckets; b++) {
+          let maxV = 0;
+          const start = b * step;
+          const end = Math.min(raw.length, start + step);
+          for (let j = start; j < end; j += 4) {
+            const av = Math.abs(raw[j]);
+            if (av > maxV) maxV = av;
+          }
+          peaks.push(maxV);
+        }
+        state.tlWaveCache[c.url] = peaks;
+        actx.close().catch(() => {});
+      } catch {
+        peaks = Array.from({ length: 80 }, (_, k) => 0.15 + 0.35 * Math.abs(Math.sin(k * 0.45)));
+      }
+    }
+    const ctx = canvas.getContext("2d");
+    const w = canvas.width;
+    const h = canvas.height;
+    ctx.clearRect(0, 0, w, h);
+    const barW = Math.max(2, w / peaks.length);
+    const mid = h / 2;
+    ctx.fillStyle = c.muted ? "#475569" : (idx === state.selectedClipIdx ? "#6366f1" : "#94a3b8");
+    const shiftPx = Math.round(((c.audio_offset_ms || 0) / 1000) * (state.tlZoom || 55));
+    for (let i = 0; i < peaks.length; i++) {
+      const amp = Math.max(2, peaks[i] * (h * 0.88));
+      const x = i * barW + shiftPx;
+      if (x + barW < 0 || x > w) continue;
+      ctx.fillRect(x, mid - amp / 2, Math.max(1.5, barW - 1), amp);
+    }
+  }
+}
+
 window.searchTimelineProds = (q) => { state.timelineSearch = q.toLowerCase(); render(); };
-window.pickTimelineProd = (id) => { state.timelineProdId = id; loadTimeline(id); };
-window.selectTimelineClip = (idx) => { state.selectedClipIdx = idx; render(); };
+window.pickTimelineProd = (id) => { state.timelineProdId = id; state.tlSeqPlaying = false; state.tlDirty = false; state.tlUndoStack = []; state.tlRedoStack = []; state.tlPlayheadSec = 0; loadTimeline(id); };
+window.selectTimelineClip = (idx) => {
+  state.selectedClipIdx = idx;
+  state.tlSeqPlaying = false;
+  const spans = _getTlClipOffsets();
+  if (spans[idx]) state.tlPlayheadSec = spans[idx].start;
+  render();
+};
 window.moveClip = (idx, dir) => {
   const clips = state.timelineData?.clips;
   if (!clips) return;
   const nxt = idx + dir;
   if (nxt < 0 || nxt >= clips.length) return;
+  _pushTlUndo();
   [clips[idx], clips[nxt]] = [clips[nxt], clips[idx]];
   state.selectedClipIdx = nxt;
+  render();
+};
+window.duplicateClip = (idx) => {
+  const clips = state.timelineData?.clips;
+  if (!clips || !clips[idx]) return;
+  _pushTlUndo();
+  const copy = { ...clips[idx], id: `clip_${Date.now()}` };
+  clips.splice(idx + 1, 0, copy);
+  state.selectedClipIdx = idx + 1;
+  render();
+};
+window.splitClipAtPlayhead = () => {
+  const clips = state.timelineData?.clips;
+  const idx = state.selectedClipIdx;
+  const c = clips?.[idx];
+  const vid = document.getElementById("tl-player");
+  if (!c || !vid) return;
+  _pushTlUndo();
+  const cur = Number(vid.currentTime || 0);
+  const splitPt = Math.max(c.trim_start + 0.3, Math.min(c.trim_end - 0.3, cur > c.trim_start + 0.25 && cur < c.trim_end - 0.25 ? cur : (c.trim_start + c.trim_end) / 2));
+  const left = { ...c, trim_end: Number(splitPt.toFixed(2)) };
+  const right = { ...c, id: `clip_${Date.now()}`, trim_start: Number(splitPt.toFixed(2)) };
+  clips.splice(idx, 1, left, right);
+  state.selectedClipIdx = idx + 1;
+  render();
+};
+window.toggleClipMute = (idx) => {
+  const c = state.timelineData?.clips?.[idx];
+  if (!c) return;
+  _pushTlUndo();
+  c.muted = !c.muted;
   render();
 };
 window.deleteClip = (idx) => {
   const clips = state.timelineData?.clips;
   if (!clips || clips.length <= 1) return;
+  _pushTlUndo();
   clips.splice(idx, 1);
   state.selectedClipIdx = Math.max(0, idx - 1);
   render();
 };
 window.updateClipProp = (prop, val) => {
   const c = state.timelineData?.clips?.[state.selectedClipIdx];
-  if (c) c[prop] = parseFloat(val);
+  if (!c) return;
+  if (prop === "overlay_text") c[prop] = String(val || "");
+  else if (prop === "audio_offset_ms") {
+    c[prop] = parseInt(val, 10) || 0;
+    const lbl = document.getElementById("tl-offset-readout");
+    if (lbl) lbl.textContent = `${c[prop] > 0 ? "+" : ""}${c[prop]} ms`;
+    _drawAllTimelineWaveforms();
+  } else {
+    _pushTlUndo();
+    c[prop] = parseFloat(val);
+  }
+};
+window.playTimelineSequence = (startIdx = 0) => {
+  const clips = state.timelineData?.clips;
+  if (!clips?.length) return;
+  if (_isContinuousMasterMode()) {
+    const v = document.getElementById("tl-player");
+    if (v) {
+      state.tlSeqPlaying = true;
+      if (startIdx === 0 && v.currentTime >= (v.duration || 1) - 0.2) v.currentTime = 0;
+      v.play().then(() => _startTlPlayheadRaf()).catch(() => {});
+    }
+    return;
+  }
+  state.tlSeqPlaying = true;
+  state.selectedClipIdx = Math.max(0, Math.min(clips.length - 1, startIdx));
+  render();
+  setTimeout(() => {
+    const v = document.getElementById("tl-player");
+    const c = state.timelineData?.clips?.[state.selectedClipIdx];
+    if (!v || !c) return;
+    v.currentTime = c.trim_start || 0;
+    v.playbackRate = c.speed || 1.0;
+    v.muted = Boolean(c.muted);
+    v.play().then(() => _startTlPlayheadRaf()).catch(() => {});
+    v.ontimeupdate = () => {
+      const spans = _getTlClipOffsets();
+      const sp = spans[state.selectedClipIdx];
+      if (sp) {
+        state.tlPlayheadSec = sp.start + Math.max(0, (v.currentTime - (c.trim_start || 0)) / (c.speed || 1));
+        _syncPlayheadVisual();
+      }
+      if (!state.tlSeqPlaying) return;
+      if (v.currentTime >= (c.trim_end || c.duration) - 0.05) {
+        if (state.selectedClipIdx + 1 < state.timelineData.clips.length) {
+          playTimelineSequence(state.selectedClipIdx + 1);
+        } else {
+          state.tlSeqPlaying = false;
+          v.pause();
+          render();
+        }
+      }
+    };
+    v.onended = () => {
+      if (!state.tlSeqPlaying) return;
+      if (state.selectedClipIdx + 1 < state.timelineData.clips.length) {
+        playTimelineSequence(state.selectedClipIdx + 1);
+      } else {
+        state.tlSeqPlaying = false;
+        render();
+      }
+    };
+  }, 60);
+};
+window.stopTimelineSequence = () => {
+  state.tlSeqPlaying = false;
+  const v = document.getElementById("tl-player");
+  if (v) v.pause();
+  render();
 };
 
 window.exportTimeline = async () => {
@@ -2255,7 +3987,7 @@ window.exportTimeline = async () => {
   render();
   try {
     const bgmFile = document.getElementById("tl-bgm-select")?.value || "";
-    const bgmVol = parseFloat(document.getElementById("tl-bgm-vol")?.value || "0.15");
+    const bgmVol = parseFloat(document.getElementById("tl-bgm-vol")?.value || "0.12");
     const outName = document.getElementById("tl-out-name")?.value || "final_story_edited.mp4";
     const r = await fetch(`/api/timeline/${state.timelineData.id}/export`, {
       method: "POST",
@@ -2265,7 +3997,7 @@ window.exportTimeline = async () => {
     const res = await r.json();
     if (res.ok) {
       await loadTimeline(state.timelineData.id);
-      alert(`Exported successfully: ${res.file}`);
+      alert(`Exported cleanly: ${res.file}`);
     } else {
       alert(`Export failed: ${res.detail || "Unknown error"}`);
     }
@@ -2281,7 +4013,8 @@ function renderTimeline() {
   const tl = state.timelineData;
   const selClip = tl?.clips?.[state.selectedClipIdx];
   const bgms = (tl?.audio_tracks || []).filter((a) => a.kind === "bgm" || a.kind === "song");
-  const narrs = (tl?.audio_tracks || []).filter((a) => a.kind === "narration");
+  const voices = (tl?.audio_tracks || []).filter((a) => a.kind === "narration" || a.kind === "dialogue");
+  const totalEditedDur = (tl?.clips || []).reduce((acc, c) => acc + Math.max(0.2, ((c.trim_end || c.duration) - (c.trim_start || 0)) / (c.speed || 1)), 0);
 
   return `
     <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
@@ -2291,8 +4024,8 @@ function renderTimeline() {
         <input value="${state.timelineSearch}" oninput="searchTimelineProds(this.value)" placeholder="${t("search_production")}" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-indigo-500" />
         <div class="flex-1 overflow-y-auto space-y-1.5 pr-1">
           ${filtered.map((p) => `
-            <button onclick="pickTimelineProd('${p.id}')" class="w-full text-left p-2.5 rounded-xl border transition flex items-center gap-2.5 ${state.timelineProdId === p.id ? "bg-indigo-600/25 border-indigo-400" : "bg-slate-900/60 border-slate-800 hover:border-slate-700"}">
-              ${p.thumbnail_url ? `<img src="${p.thumbnail_url}" class="w-10 h-10 rounded-lg object-cover shrink-0" />` : `<div class="w-10 h-10 rounded-lg bg-slate-800 shrink-0"></div>`}
+            <button onclick="pickTimelineProd('${p.id}')" class="w-full text-left p-2 rounded-xl border transition flex items-center gap-2 ${state.timelineProdId === p.id ? "bg-indigo-600/25 border-indigo-400" : "bg-slate-900/60 border-slate-800 hover:border-slate-700"}">
+              ${p.thumbnail_url ? `<img src="${p.thumbnail_url}" class="w-9 h-9 rounded-lg object-cover shrink-0" />` : `<div class="w-9 h-9 rounded-lg bg-slate-800 shrink-0"></div>`}
               <div class="min-w-0">
                 <div class="text-xs font-semibold text-white truncate">${p.title}</div>
                 <div class="text-[10px] text-slate-400">${p.rendered_scenes} scenes • ${p.languages.join(", ")}</div>
@@ -2306,114 +4039,247 @@ function renderTimeline() {
         ${!tl ? `<div class="glass rounded-2xl p-16 text-center text-slate-400">Select a production on the left to open its multi-track Timeline Studio.</div>` : `
           <!-- Preview + Inspector Row -->
           <div class="grid grid-cols-1 md:grid-cols-12 gap-4">
-            <div class="md:col-span-7 glass rounded-2xl p-4 flex flex-col items-center justify-center bg-slate-950/70">
-              <div class="w-full flex items-center justify-between mb-2">
-                <span class="text-xs font-bold text-white">${tl.title} — ${selClip ? selClip.name : "Preview"}</span>
-                <span class="text-[11px] text-slate-400">${tl.format.toUpperCase()} • ${fmtSec(tl.total_duration)}</span>
+            <div class="md:col-span-7 glass rounded-2xl p-4 flex flex-col items-center justify-between bg-slate-950/70 gap-3">
+              <div class="w-full flex flex-wrap items-center justify-between gap-2">
+                <div class="min-w-0">
+                  <div class="text-xs font-extrabold text-white truncate">${tl.title}</div>
+                  <div id="tl-active-clip-sub" class="text-[10px] text-indigo-400">${selClip ? `Clip ${state.selectedClipIdx + 1}/${tl.clips.length}: ${selClip.label || selClip.name}` : "Preview"} • ${tl.format.toUpperCase()} • ${totalEditedDur.toFixed(1)}s${_isContinuousMasterMode() ? " • Continuous Master" : " • Edited Sequence"}</div>
+                </div>
+                <div class="flex items-center gap-1.5">
+                  ${state.tlSeqPlaying
+                    ? `<button onclick="stopTimelineSequence()" class="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold">⏹ Stop Sequence</button>`
+                    : `<button onclick="playTimelineSequence(0)" class="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold">▶ Play Full Sequence</button>`}
+                  <button onclick="splitClipAtPlayhead()" title="Split selected clip at current video playhead" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-semibold">✂️ Split</button>
+                </div>
               </div>
-              <video id="tl-player" src="${selClip ? selClip.url : (tl.finals[0]?.url || "")}" controls class="rounded-xl max-h-[360px] bg-black shadow-2xl"></video>
+              <div class="relative w-full flex items-center justify-center bg-black rounded-xl overflow-hidden min-h-[260px]">
+                <video id="tl-player" src="${_isContinuousMasterMode() ? _getContinuousMasterUrl() : (selClip ? selClip.url : (tl.finals[0]?.url || ""))}" controls class="max-h-[360px] max-w-full bg-black"></video>
+                ${selClip?.overlay_text ? `<div class="pointer-events-none absolute bottom-10 left-4 right-4 px-3 py-1.5 rounded-lg bg-black/70 text-white text-center text-xs font-bold">${selClip.overlay_text}</div>` : ""}
+              </div>
+              ${tl.finals?.length ? `
+                <div class="w-full flex flex-wrap items-center gap-1.5 pt-1 border-t border-slate-800/80">
+                  <span class="text-[10px] font-bold uppercase text-slate-400">Exported Finals:</span>
+                  ${tl.finals.map((f) => `<a href="${f.url}" target="_blank" class="px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 text-[10px] font-semibold hover:bg-emerald-500/25">🎬 ${f.name} (${f.duration}s)</a>`).join("")}
+                </div>` : ""}
             </div>
 
             <!-- Clip & Export Inspector -->
-            <div class="md:col-span-5 glass rounded-2xl p-4 space-y-4">
-              <div class="text-xs font-bold uppercase tracking-wider text-indigo-300">Clip Inspector</div>
+            <div class="md:col-span-5 glass rounded-2xl p-4 space-y-3.5">
+              <div class="flex items-center justify-between">
+                <div class="text-xs font-extrabold uppercase tracking-wider text-indigo-400">Clip Inspector</div>
+                ${selClip ? `<span class="text-[10px] text-slate-400">Clip ${state.selectedClipIdx + 1} of ${tl.clips.length}</span>` : ""}
+              </div>
               ${selClip ? `
-                <div class="space-y-3 text-xs">
-                  <div class="font-semibold text-white truncate">${selClip.name}</div>
+                <div class="space-y-2.5 text-xs">
+                  <div class="font-bold text-white truncate">${selClip.label || selClip.name}</div>
                   <div class="grid grid-cols-2 gap-2">
                     <div>
-                      <label class="text-slate-400 block mb-1">Trim Start (s)</label>
-                      <input type="number" step="0.1" min="0" max="${selClip.duration}" value="${selClip.trim_start}" onchange="updateClipProp('trim_start', this.value)" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5" />
+                      <label class="text-[10px] text-slate-400 block mb-0.5">Trim Start (s)</label>
+                      <input type="number" step="0.1" min="0" max="${selClip.duration}" value="${selClip.trim_start}" onchange="updateClipProp('trim_start', this.value); render();" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-white" />
                     </div>
                     <div>
-                      <label class="text-slate-400 block mb-1">Trim End (s)</label>
-                      <input type="number" step="0.1" min="0.2" max="${selClip.duration}" value="${selClip.trim_end}" onchange="updateClipProp('trim_end', this.value)" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5" />
+                      <label class="text-[10px] text-slate-400 block mb-0.5">Trim End (s)</label>
+                      <input type="number" step="0.1" min="0.2" max="${selClip.duration}" value="${selClip.trim_end}" onchange="updateClipProp('trim_end', this.value); render();" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-white" />
                     </div>
+                  </div>
+                  <div class="p-2.5 rounded-xl bg-slate-900/70 border border-slate-800 space-y-1">
+                    <div class="flex items-center justify-between text-[11px]">
+                      <span class="font-semibold text-indigo-300">🎯 Lip-Sync Audio Offset</span>
+                      <span id="tl-offset-readout" class="font-mono font-bold text-white">${(selClip.audio_offset_ms || 0) > 0 ? "+" : ""}${selClip.audio_offset_ms || 0} ms</span>
+                    </div>
+                    <input type="range" min="-500" max="500" step="20" value="${selClip.audio_offset_ms || 0}" oninput="updateClipProp('audio_offset_ms', this.value)" class="w-full accent-indigo-500" />
+                    <div class="flex justify-between text-[9px] text-slate-500"><span>-500ms (Earlier)</span><span>0ms</span><span>+500ms (Later)</span></div>
                   </div>
                   <div class="grid grid-cols-2 gap-2">
                     <div>
-                      <label class="text-slate-400 block mb-1">Speed (0.5x – 2.0x)</label>
-                      <input type="number" step="0.05" min="0.5" max="2.0" value="${selClip.speed}" onchange="updateClipProp('speed', this.value)" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5" />
+                      <label class="text-[10px] text-slate-400 block mb-0.5">Speed (0.5x – 2.0x)</label>
+                      <input type="number" step="0.05" min="0.5" max="2.0" value="${selClip.speed}" onchange="updateClipProp('speed', this.value); render();" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-white" />
                     </div>
                     <div>
-                      <label class="text-slate-400 block mb-1">Clip Volume (0 – 2)</label>
-                      <input type="number" step="0.1" min="0" max="2" value="${selClip.volume}" onchange="updateClipProp('volume', this.value)" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5" />
+                      <label class="text-[10px] text-slate-400 block mb-0.5">Clip Volume (0 – 2)</label>
+                      <input type="number" step="0.1" min="0" max="2" value="${selClip.volume}" onchange="updateClipProp('volume', this.value)" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-white" />
                     </div>
                   </div>
-                  <div class="flex gap-2">
-                    <button onclick="moveClip(${state.selectedClipIdx}, -1)" class="flex-1 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 font-semibold">&larr; Move Left</button>
-                    <button onclick="moveClip(${state.selectedClipIdx}, 1)" class="flex-1 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 font-semibold">Move Right &rarr;</button>
-                    <button onclick="deleteClip(${state.selectedClipIdx})" class="px-3 py-1.5 rounded-lg bg-rose-500/20 text-rose-300 hover:bg-rose-500/30 font-semibold"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
+                  <div>
+                    <label class="text-[10px] text-slate-400 block mb-0.5">📝 Text Overlay / Lower-Third (Optional)</label>
+                    <input type="text" value="${String(selClip.overlay_text || "").replace(/"/g, "&quot;")}" oninput="updateClipProp('overlay_text', this.value)" placeholder="e.g. Hyderabad Arena • Live" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-white" />
+                  </div>
+                  <div class="grid grid-cols-5 gap-1.5 pt-1">
+                    <button onclick="moveClip(${state.selectedClipIdx}, -1)" title="Move Left" class="py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 font-bold text-white">&larr;</button>
+                    <button onclick="moveClip(${state.selectedClipIdx}, 1)" title="Move Right" class="py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 font-bold text-white">&rarr;</button>
+                    <button onclick="toggleClipMute(${state.selectedClipIdx})" title="Mute/Unmute Clip" class="py-1.5 rounded-lg ${selClip.muted ? "bg-amber-600 text-white" : "bg-slate-800 hover:bg-slate-700 text-slate-200"} font-bold">${selClip.muted ? "🔇" : "🔊"}</button>
+                    <button onclick="duplicateClip(${state.selectedClipIdx})" title="Duplicate Clip" class="py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold">📄</button>
+                    <button onclick="deleteClip(${state.selectedClipIdx})" title="Delete Clip" class="py-1.5 rounded-lg bg-rose-500/20 text-rose-400 hover:bg-rose-500/30 font-bold">🗑</button>
                   </div>
                 </div>` : ""}
 
-              <div class="border-t border-slate-800 pt-3 space-y-2.5 text-xs">
-                <div class="font-bold uppercase tracking-wider text-amber-300">Audio & Export</div>
+              <div class="border-t border-slate-800 pt-3 space-y-2 text-xs">
+                <div class="font-bold uppercase tracking-wider text-amber-400 text-[11px]">Audio Mix &amp; Frame-Accurate Export</div>
                 <div class="grid grid-cols-2 gap-2">
                   <div>
-                    <label class="text-slate-400 block mb-1">BGM Track</label>
-                    <select id="tl-bgm-select" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5">
+                    <label class="text-[10px] text-slate-400 block mb-0.5">Background Music</label>
+                    <select id="tl-bgm-select" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-white">
                       <option value="">No Extra BGM</option>
                       ${bgms.map((b) => `<option value="${b.name}" selected>${b.name}</option>`).join("")}
                     </select>
                   </div>
                   <div>
-                    <label class="text-slate-400 block mb-1">BGM Volume</label>
-                    <input id="tl-bgm-vol" type="range" min="0" max="0.5" step="0.02" value="0.15" class="w-full accent-indigo-500 mt-1.5" />
+                    <label class="text-[10px] text-slate-400 block mb-0.5">BGM Volume</label>
+                    <input id="tl-bgm-vol" type="range" min="0" max="0.5" step="0.02" value="0.10" class="w-full accent-indigo-500 mt-1.5" />
                   </div>
                 </div>
-                <input id="tl-out-name" value="final_story_edited.mp4" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5" />
-                <button onclick="exportTimeline()" ${state.exporting ? "disabled" : ""} class="w-full py-2.5 rounded-xl lumina-grad font-bold text-white shadow-lg flex items-center justify-center gap-2">
-                  <i data-lucide="download" class="w-4 h-4"></i> ${state.exporting ? "Exporting MP4..." : t("export_mp4")}
+                <input id="tl-out-name" value="final_story_edited.mp4" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-white" />
+                <button onclick="exportTimeline()" ${state.exporting ? "disabled" : ""} class="w-full py-2 rounded-xl lumina-grad font-bold text-white shadow-lg flex items-center justify-center gap-2">
+                  <i data-lucide="download" class="w-4 h-4"></i> ${state.exporting ? "Exporting A/V-Locked MP4..." : t("export_mp4")}
                 </button>
               </div>
             </div>
           </div>
 
-          <!-- Multi-Track Visual Timeline -->
-          <div class="glass rounded-2xl p-4 space-y-3">
-            <div class="flex items-center justify-between">
-              <span class="text-xs font-bold uppercase tracking-wider text-slate-400">Multi-Track Timeline</span>
-              <span class="text-xs text-slate-400">${tl.clips.length} video/map clips • ${narrs.length} narration tracks • ${bgms.length} BGM tracks</span>
-            </div>
-
-            <!-- Track 1: Video & Animated GPS Map Clips -->
-            <div class="space-y-1">
-              <div class="text-[10px] font-bold uppercase text-indigo-300">Track 1 — Video & GPS Maps</div>
-              <div class="flex gap-2 overflow-x-auto pb-2">
-                ${tl.clips.map((c, idx) => `
-                  <button onclick="selectTimelineClip(${idx})" class="shrink-0 text-left px-3 py-2.5 rounded-xl border transition min-w-[140px] ${
-                    idx === state.selectedClipIdx
-                      ? "bg-indigo-600/30 border-indigo-400 text-white"
-                      : c.kind === "map"
-                        ? "bg-amber-500/15 border-amber-500/40 text-amber-200"
-                        : "bg-slate-900 border-slate-700/80 text-slate-200"
-                  }">
-                    <div class="text-[10px] uppercase font-bold opacity-75">${c.kind === "map" ? "GPS Map" : `Clip ${idx + 1}`}</div>
-                    <div class="text-xs font-semibold truncate max-w-[150px]">${c.name}</div>
-                    <div class="text-[10px] opacity-70 mt-0.5">${(c.trim_end - c.trim_start).toFixed(1)}s • ${c.speed}x</div>
-                  </button>`).join("")}
+          <!-- YouTube / CapCut-Style NLE Timeline (Timecode Ruler + Live Playhead + Audio Waveform + Continuous Filmstrip) -->
+          ${(() => {
+            const pps = state.tlZoom || 55;
+            const spans = _getTlClipOffsets();
+            const totalW = Math.max(680, Math.round(totalEditedDur * pps) + 24);
+            const tickStep = pps >= 75 ? 1 : (pps >= 40 ? 2 : 5);
+            const ticks = [];
+            for (let s = 0; s <= Math.ceil(totalEditedDur); s += tickStep) {
+              ticks.push({ s, left: Math.round(s * pps), lbl: `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}` });
+            }
+            const phLeft = Math.round((state.tlPlayheadSec || 0) * pps);
+            setTimeout(() => {
+              _drawAllTimelineWaveforms();
+              const v = document.getElementById("tl-player");
+              if (v && !v._tlBound) {
+                v._tlBound = true;
+                v.addEventListener("play", () => {
+                  state.tlSeqPlaying = true;
+                  _startTlPlayheadRaf();
+                });
+                v.addEventListener("pause", () => {
+                  if (!v.ended) state.tlSeqPlaying = false;
+                });
+                v.addEventListener("ended", () => {
+                  if (_isContinuousMasterMode()) {
+                    state.tlSeqPlaying = false;
+                    return;
+                  }
+                  if (state.selectedClipIdx + 1 < (state.timelineData?.clips?.length || 0)) {
+                    playTimelineSequence(state.selectedClipIdx + 1);
+                  } else {
+                    state.tlSeqPlaying = false;
+                    render();
+                  }
+                });
+                v.addEventListener("timeupdate", () => {
+                  if (_isContinuousMasterMode()) {
+                    state.tlPlayheadSec = v.currentTime || 0;
+                    _syncPlayheadVisual();
+                    return;
+                  }
+                  const sp2 = _getTlClipOffsets()[state.selectedClipIdx];
+                  if (sp2 && !state.tlSeqPlaying) {
+                    state.tlPlayheadSec = sp2.start + Math.max(0, (v.currentTime - (sp2.clip.trim_start || 0)) / (sp2.clip.speed || 1));
+                    _syncPlayheadVisual();
+                  }
+                });
+              }
+            }, 30);
+            return `
+            <div class="glass rounded-2xl p-3.5 space-y-2.5">
+              <!-- NLE Toolbar: Play All, Timecode, Trim/Split/Cut, Add Clip, Add Sound, Undo/Redo, Zoom -->
+              <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-800/80">
+                <div class="flex flex-wrap items-center gap-1.5">
+                  ${state.tlSeqPlaying
+                    ? `<button onclick="stopTimelineSequence()" class="px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold">⏸ Pause</button>`
+                    : `<button onclick="playTimelineSequence(0)" class="px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold">▶ Play All</button>`}
+                  <span id="tl-timecode-live" class="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 font-mono text-xs font-bold text-white">${_fmtTc(state.tlPlayheadSec || 0)}</span>
+                  <span class="text-[11px] text-slate-400 mr-1">/ ${_fmtTc(totalEditedDur)}</span>
+                  <button onclick="splitClipAtPlayhead()" title="Split clip at current playhead" class="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-xs font-semibold text-slate-200 hover:bg-slate-800">✂️ Split</button>
+                  <button onclick="trimClipToPlayhead('start')" title="Trim clip start to current playhead" class="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-xs font-semibold text-slate-200 hover:bg-slate-800">◧ Trim In</button>
+                  <button onclick="trimClipToPlayhead('end')" title="Trim clip end to current playhead" class="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-xs font-semibold text-slate-200 hover:bg-slate-800">◨ Trim Out</button>
+                  <button onclick="deleteClip(${state.selectedClipIdx})" title="Cut / remove selected clip" class="px-2 py-1 rounded-lg bg-rose-500/15 border border-rose-500/30 text-xs font-semibold text-rose-400 hover:bg-rose-500/25">🗑 Cut</button>
+                  <label class="px-2 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-xs font-semibold text-emerald-400 hover:bg-emerald-500/25 cursor-pointer">
+                    + Add Clip<input type="file" accept="video/mp4,video/webm,video/quicktime" onchange="uploadTimelineMedia(this, 'clip')" class="hidden" />
+                  </label>
+                  <label class="px-2 py-1 rounded-lg bg-violet-500/15 border border-violet-500/30 text-xs font-semibold text-violet-300 hover:bg-violet-500/25 cursor-pointer">
+                    + Add Sound<input type="file" accept="audio/mpeg,audio/wav,audio/mp3,audio/*" onchange="uploadTimelineMedia(this, 'audio')" class="hidden" />
+                  </label>
+                  <button onclick="tlUndo()" ${state.tlUndoStack.length ? "" : "disabled"} class="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-xs font-semibold text-slate-200 hover:bg-slate-800 disabled:opacity-40">↩</button>
+                  <button onclick="tlRedo()" ${state.tlRedoStack.length ? "" : "disabled"} class="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-xs font-semibold text-slate-200 hover:bg-slate-800 disabled:opacity-40">↪</button>
+                </div>
+                <div class="flex items-center gap-1.5 text-xs text-slate-400">
+                  <button onclick="stepTlZoom(-15)" class="w-6 h-6 rounded-md bg-slate-900 border border-slate-700 hover:bg-slate-800 text-white font-bold">−</button>
+                  <input type="range" min="24" max="140" step="5" value="${pps}" oninput="setTlZoom(this.value)" class="w-24 accent-indigo-500" />
+                  <button onclick="stepTlZoom(15)" class="w-6 h-6 rounded-md bg-slate-900 border border-slate-700 hover:bg-slate-800 text-white font-bold">+</button>
+                </div>
               </div>
-            </div>
 
-            <!-- Track 2: Narration Audio -->
-            ${narrs.length ? `
-              <div class="space-y-1">
-                <div class="text-[10px] font-bold uppercase text-emerald-300">Track 2 — Studio Edge-TTS Narration</div>
-                <div class="flex gap-2 overflow-x-auto pb-1">
-                  ${narrs.map((n) => `<div class="shrink-0 px-3 py-1.5 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-[11px] text-emerald-200">${n.name} (${n.duration}s)</div>`).join("")}
+              <!-- Multi-Track Scrollable NLE Surface -->
+              <div class="flex rounded-xl border border-slate-800/90 bg-slate-950/80 overflow-hidden">
+                <!-- Left Track Icons Column -->
+                <div class="w-11 shrink-0 border-r border-slate-800 bg-slate-900/70 flex flex-col">
+                  <div class="h-7 border-b border-slate-800"></div>
+                  <div class="h-14 border-b border-slate-800 flex items-center justify-center text-indigo-400" title="Audio Waveform Track"><i data-lucide="music" class="w-4 h-4"></i></div>
+                  <div class="h-16 flex items-center justify-center text-emerald-400" title="Video Filmstrip Track"><i data-lucide="video" class="w-4 h-4"></i></div>
                 </div>
-              </div>` : ""}
+                <!-- Right Time-Scaled Tracks -->
+                <div id="tl-tracks-scroll" class="flex-1 overflow-x-auto">
+                  <div id="tl-ruler-tracks" onmousedown="startTimelineScrub(event)" style="width:${totalW}px" class="relative select-none cursor-ew-resize">
+                    <!-- Vertical Playhead Line -->
+                    <div id="tl-playhead-line" style="left:${phLeft}px" class="pointer-events-none absolute top-0 bottom-0 z-30 w-0.5 bg-indigo-500 shadow-[0_0_8px_rgba(99,102,241,0.9)]">
+                      <div class="w-3 h-3 -ml-[5px] rounded-full bg-indigo-500 border-2 border-white shadow -mt-1"></div>
+                    </div>
 
-            <!-- Track 3: Suno BGM -->
-            ${bgms.length ? `
-              <div class="space-y-1">
-                <div class="text-[10px] font-bold uppercase text-violet-300">Track 3 — Suno Music / BGM</div>
-                <div class="flex gap-2">
-                  ${bgms.map((b) => `<div class="px-3 py-1.5 rounded-lg bg-violet-500/15 border border-violet-500/30 text-[11px] text-violet-200 flex items-center gap-2"><i data-lucide="music" class="w-3.5 h-3.5"></i> ${b.name} (${b.duration}s)</div>`).join("")}
+                    <!-- Timecode Ruler -->
+                    <div class="h-7 border-b border-slate-800 relative bg-slate-900/50">
+                      ${ticks.map((tk) => `
+                        <div style="left:${tk.left}px" class="absolute top-0 bottom-0 border-l border-slate-700/70 pl-1 text-[10px] font-mono text-slate-400 leading-7">${tk.lbl}</div>
+                      `).join("")}
+                    </div>
+
+                    <!-- Track 1: Real Audio Waveform Row -->
+                    <div class="h-14 border-b border-slate-800 flex items-center bg-slate-950/60">
+                      ${spans.map((sp) => {
+                        const w = Math.max(24, Math.round(sp.eff * pps));
+                        return `
+                        <div data-tl-clip-wave="${sp.idx}" style="width:${w}px" class="h-full shrink-0 border-r border-slate-800/90 relative overflow-hidden ${sp.idx === state.selectedClipIdx ? "bg-indigo-500/10" : ""}">
+                          <canvas id="tl-wave-${sp.idx}" width="${w}" height="52" class="w-full h-full block"></canvas>
+                          ${sp.clip.audio_offset_ms ? `<span class="absolute top-0.5 right-1 px-1 rounded bg-indigo-600/80 text-white text-[9px] font-mono">${sp.clip.audio_offset_ms > 0 ? "+" : ""}${sp.clip.audio_offset_ms}ms</span>` : ""}
+                        </div>`;
+                      }).join("")}
+                    </div>
+
+                    <!-- Track 2: Continuous Video Filmstrip Row -->
+                    <div class="h-16 flex items-center bg-black">
+                      ${spans.map((sp) => {
+                        const w = Math.max(24, Math.round(sp.eff * pps));
+                        const stripBg = sp.clip.filmstrip_url || sp.clip.thumb_url || "";
+                        return `
+                        <div data-tl-clip-strip="${sp.idx}" style="width:${w}px; ${stripBg ? `background-image:url('${stripBg}'); background-size:auto 100%; background-repeat:repeat-x;` : ""}" class="h-full shrink-0 border-r-2 relative overflow-hidden transition ${
+                          sp.idx === state.selectedClipIdx
+                            ? "border-indigo-400 ring-2 ring-inset ring-indigo-400"
+                            : "border-slate-700 opacity-90 hover:opacity-100"
+                        }">
+                          <div class="absolute top-0.5 left-1 px-1.5 py-0.5 rounded bg-black/75 text-white text-[9px] font-bold truncate max-w-[90%]">#${sp.idx + 1} ${sp.clip.label || sp.clip.name}</div>
+                          <div class="absolute bottom-0.5 right-1 px-1 rounded bg-black/75 text-white text-[9px] font-mono">${sp.eff.toFixed(1)}s</div>
+                          ${sp.clip.muted ? `<span class="absolute bottom-0.5 left-1 px-1 rounded bg-amber-600 text-white text-[9px]">🔇</span>` : ""}
+                          ${sp.clip.overlay_text ? `<span class="absolute top-0.5 right-1 px-1 rounded bg-emerald-600 text-white text-[9px] font-bold">T</span>` : ""}
+                        </div>`;
+                      }).join("")}
+                    </div>
+                  </div>
                 </div>
-              </div>` : ""}
-          </div>
+              </div>
+
+              <!-- Individual Audio Track Chips (Voice & BGM) -->
+              ${(voices.length || bgms.length) ? `
+                <div class="flex flex-wrap items-center gap-2 pt-1">
+                  ${voices.map((n) => `<div class="px-2 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-[10px] text-emerald-300 flex items-center gap-1.5"><span>🎙 ${n.name} (${n.duration}s)</span><audio controls src="${n.url}" class="h-5 w-28"></audio></div>`).join("")}
+                  ${bgms.map((b) => `<div class="px-2 py-1 rounded-lg bg-violet-500/10 border border-violet-500/30 text-[10px] text-violet-300 flex items-center gap-1.5"><span>🎵 ${b.name} (${b.duration}s)</span><audio controls src="${b.url}" class="h-5 w-32"></audio></div>`).join("")}
+                </div>` : ""}
+            </div>`;
+          })()}
         `}
       </div>
     </div>`;
@@ -3797,6 +5663,9 @@ function renderDubbingStudio() {
 
 function render() {
   const root = document.getElementById("app-root");
+  const prevWfScroll = document.getElementById("wf-cards-scroll")?.scrollTop || 0;
+  const activeId = document.activeElement?.id || "";
+  const activeSelStart = typeof document.activeElement?.selectionStart === "number" ? document.activeElement.selectionStart : null;
   if (!state.dashboard || state.dashboard.auth_required || !state.dashboard.user) {
     root.innerHTML = renderSignInGate();
     lucide.createIcons();
@@ -3813,7 +5682,17 @@ function render() {
   else if (state.view === "channels") root.innerHTML = renderChannels();
   else if (state.view === "status") root.innerHTML = renderStatus();
   else if (state.view === "benchmarks") root.innerHTML = renderBenchmarks();
+  else if (state.view === "trash") root.innerHTML = renderTrash();
   lucide.createIcons();
+  const nextWfScroll = document.getElementById("wf-cards-scroll");
+  if (nextWfScroll && prevWfScroll > 0) nextWfScroll.scrollTop = prevWfScroll;
+  if (activeId === "wf-scene-search-input") {
+    const inp = document.getElementById(activeId);
+    if (inp) {
+      inp.focus();
+      if (activeSelStart !== null) inp.setSelectionRange(activeSelStart, activeSelStart);
+    }
+  }
 }
 
 const VALID_THEMES = ["light", "warm_paper", "davinci", "midnight", "obsidian"];
@@ -3927,12 +5806,18 @@ function renderLightboxContent() {
     host.innerHTML = `
       <div id="lb-img-wrap" class="relative inline-flex items-center justify-center max-h-[66vh] max-w-full group">
         <img id="lb-active-media" src="${mediaUrl}" ondblclick="lightboxFullscreen()" title="Double-click or press Maximize for full screen" class="max-h-[66vh] max-w-full rounded-xl object-contain shadow-2xl cursor-zoom-in" />
-        <button onclick="lightboxFullscreen()" title="Maximize Full Screen" class="absolute bottom-3 right-3 px-2.5 py-1.5 rounded-lg bg-black/75 hover:bg-indigo-600 border border-white/25 text-white text-xs font-bold flex items-center gap-1.5 shadow-lg transition">
-          <span>&#x26F6;</span> Maximize
+        <button onclick="lightboxFullscreen()" title="Maximize Full Screen" style="background:rgba(15,23,42,0.9);color:#ffffff !important" class="absolute bottom-3 right-3 px-2.5 py-1.5 rounded-lg hover:bg-indigo-600 border border-white/30 text-xs font-bold flex items-center gap-1.5 shadow-lg transition">
+          <span style="color:#ffffff !important">&#x26F6;</span> Maximize
         </button>
       </div>`;
   } else if (item.kind === "video") {
-    host.innerHTML = `<video id="lb-active-media" src="${mediaUrl}" controls autoplay playsinline preload="auto" class="max-h-[68vh] max-w-full rounded-xl shadow-2xl bg-black"></video>`;
+    host.innerHTML = `
+      <div id="lb-img-wrap" class="relative inline-flex items-center justify-center max-h-[68vh] max-w-full group">
+        <video id="lb-active-media" src="${mediaUrl}" controls autoplay playsinline preload="auto" ondblclick="lightboxFullscreen()" class="max-h-[68vh] max-w-full rounded-xl shadow-2xl bg-black"></video>
+        <button onclick="lightboxFullscreen()" title="Maximize Full Screen (with Prev/Next arrows)" style="background:rgba(15,23,42,0.88);color:#ffffff !important" class="absolute bottom-14 right-3 px-2.5 py-1 rounded-lg hover:bg-indigo-600 border border-white/30 text-[11px] font-bold flex items-center gap-1.5 shadow-lg transition">
+          <span style="color:#ffffff !important">&#x26F6;</span> Maximize
+        </button>
+      </div>`;
     const vid = document.getElementById("lb-active-media");
     if (vid) vid.play().catch(() => {});
   } else {
@@ -3968,7 +5853,7 @@ window.lightboxFullscreen = () => {
     document.exitFullscreen().catch(() => {});
     return;
   }
-  const el = document.getElementById("lb-active-media") || document.getElementById("lb-img-wrap");
+  const el = document.getElementById("lb-stage-wrap") || document.getElementById("lb-active-media");
   if (el && el.requestFullscreen) el.requestFullscreen().catch(() => {});
 };
 
@@ -4023,6 +5908,126 @@ async function loadBenchmarks() {
     state.benchmarksData = { error: e.message };
   }
   if (state.view === "benchmarks") render();
+}
+
+async function loadTrash() {
+  try {
+    const r = await fetch("/api/trash");
+    state.trashData = await r.json();
+  } catch (e) {
+    state.trashData = { error: e.message };
+  }
+  if (state.view === "trash") render();
+}
+
+window.refreshTrash = () => loadTrash();
+
+window.restoreTrashItem = async (trashId, title = "") => {
+  const r = await fetch(`/api/trash/${encodeURIComponent(trashId)}/restore`, { method: "POST" });
+  if (!r.ok) {
+    const d = await r.json().catch(() => ({}));
+    showToast(d.detail || "Failed to restore production.", "error");
+    return;
+  }
+  showToast(`Restored "${title || trashId}" back to Productions!`, "success");
+  await Promise.all([loadTrash(), loadDashboard()]);
+};
+
+window.purgeTrashItem = async (trashId, title = "") => {
+  const ok = await showConfirmModal({
+    title: "Delete Forever?",
+    message: `Permanently delete "${title || trashId}" from disk?\n\nThis frees disk space immediately and cannot be undone.`,
+    confirmText: "Delete Forever",
+    danger: true,
+  });
+  if (!ok) return;
+  const r = await fetch(`/api/trash/${encodeURIComponent(trashId)}`, { method: "DELETE" });
+  if (!r.ok) {
+    showToast("Failed to permanently delete item.", "error");
+    return;
+  }
+  showToast(`Permanently deleted "${title || trashId}"`, "success");
+  await loadTrash();
+};
+
+window.emptyTrash = async () => {
+  const ok = await showConfirmModal({
+    title: "Empty Deleted Items?",
+    message: "Permanently delete ALL items currently in Trash? This cannot be undone.",
+    confirmText: "Empty Trash",
+    danger: true,
+  });
+  if (!ok) return;
+  const r = await fetch("/api/trash", { method: "DELETE" });
+  if (!r.ok) {
+    showToast("Failed to empty trash.", "error");
+    return;
+  }
+  showToast("Trash emptied permanently.", "success");
+  await loadTrash();
+};
+
+function renderTrash() {
+  const td = state.trashData;
+  if (!td) return `<div class="glass rounded-2xl p-12 text-center text-slate-400">Loading Deleted Items...</div>`;
+  if (td.error) return `<div class="glass rounded-2xl p-8 text-center text-rose-500 font-bold">${td.error}</div>`;
+  const items = td.items || [];
+  return `
+    <div class="space-y-5">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 class="text-xl font-black tracking-tight flex items-center gap-2"><i data-lucide="trash-2" class="w-5 h-5 text-rose-500"></i> Deleted Items</h2>
+          <p class="text-xs text-slate-500 mt-0.5">Soft-deleted productions are kept for <strong>${td.retention_days || 7} days</strong> before automatic permanent purge. Total size: <strong>${td.total_mb || 0} MB</strong></p>
+        </div>
+        <div class="flex items-center gap-2">
+          <button onclick="refreshTrash()" class="px-3 py-1.5 rounded-xl bg-slate-800/40 hover:bg-slate-800/70 border border-slate-700/60 text-xs font-semibold flex items-center gap-1.5"><i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i> Refresh</button>
+          ${items.length ? `<button onclick="emptyTrash()" class="px-3 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/30 text-rose-500 border border-rose-500/30 text-xs font-bold flex items-center gap-1.5"><i data-lucide="flame" class="w-3.5 h-3.5"></i> Empty Trash (${items.length})</button>` : ""}
+        </div>
+      </div>
+      ${!items.length ? `
+        <div class="glass rounded-2xl p-14 text-center space-y-2">
+          <div class="w-12 h-12 mx-auto rounded-2xl bg-slate-800/40 flex items-center justify-center text-slate-400"><i data-lucide="check-circle-2" class="w-6 h-6"></i></div>
+          <div class="text-sm font-bold">Trash is empty</div>
+          <div class="text-xs text-slate-500">Deleted productions will appear here for 7 days so you can restore them anytime.</div>
+        </div>
+      ` : `
+        <div class="glass rounded-2xl overflow-hidden border border-slate-700/40">
+          <table class="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr class="border-b border-slate-700/40 text-[11px] uppercase tracking-wider text-slate-400">
+                <th class="px-4 py-3 font-bold">Production</th>
+                <th class="px-4 py-3 font-bold">Type</th>
+                <th class="px-4 py-3 font-bold">Artifacts / Size</th>
+                <th class="px-4 py-3 font-bold">Auto-Purge</th>
+                <th class="px-4 py-3 font-bold text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-700/30">
+              ${items.map((it) => {
+                const safeTitle = String(it.title || it.trash_id).replace(/'/g, "\\'");
+                const badgeCls = it.days_left <= 1 ? "bg-rose-500/15 text-rose-500 border-rose-500/30" : "bg-amber-500/15 text-amber-500 border-amber-500/30";
+                return `
+                  <tr class="hover:bg-slate-800/20 transition">
+                    <td class="px-4 py-3">
+                      <div class="font-bold text-sm">${escapeHtml(it.title || it.original_rel_id)}</div>
+                      <div class="text-[11px] text-slate-500 font-mono">${escapeHtml(it.original_rel_id)}</div>
+                    </td>
+                    <td class="px-4 py-3 capitalize font-medium text-slate-400">${escapeHtml(it.video_type || "documentary")}</td>
+                    <td class="px-4 py-3 text-slate-400">${it.file_count || 0} files &middot; <strong>${it.size_mb || 0} MB</strong></td>
+                    <td class="px-4 py-3"><span class="px-2 py-0.5 rounded-full border text-[11px] font-bold ${badgeCls}">${it.days_left}d left</span></td>
+                    <td class="px-4 py-3 text-right">
+                      <div class="inline-flex items-center gap-2">
+                        <button onclick="restoreTrashItem('${it.trash_id}', '${safeTitle}')" class="px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/30 text-emerald-500 border border-emerald-500/30 font-bold flex items-center gap-1"><i data-lucide="rotate-ccw" class="w-3.5 h-3.5"></i> Restore</button>
+                        <button onclick="purgeTrashItem('${it.trash_id}', '${safeTitle}')" class="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/30 text-rose-500 border border-rose-500/30 font-bold flex items-center gap-1"><i data-lucide="x-circle" class="w-3.5 h-3.5"></i> Delete Forever</button>
+                      </div>
+                    </td>
+                  </tr>`;
+              }).join("")}
+            </tbody>
+          </table>
+        </div>
+      `}
+    </div>`;
 }
 
 window.refreshBenchmarks = () => loadBenchmarks();
@@ -4151,7 +6156,7 @@ function renderBenchmarks() {
 // ============================================================================
 const SETTINGS_DEFAULT_DRAFT = {
   image_backend: "fal_zimage",
-  edit_backend_image: "flux",
+  edit_backend_image: "gemini",
   style: "realistic",
   resolution: "1080p",
   upscale: "none",
@@ -4182,7 +6187,7 @@ window.openSettingsModal = (mode = "create") => {
     draft = {
       ...SETTINGS_DEFAULT_DRAFT,
       image_backend: ui.image_backend || "",
-      edit_backend_image: ui.edit_backend_image || "flux",
+      edit_backend_image: ui.edit_backend_image || "gemini",
       style: ui.style || "realistic",
       resolution: ui.resolution || "1080p",
       upscale: ui.upscale || "none",
@@ -4320,8 +6325,8 @@ function renderSettingsModal() {
         </select>`),
       propRow("Image Edit Backend", "Model used for reference-preserving scene edits",
         `<select onchange="updateSettingsDraft('edit_backend_image', this.value)" class="${selCls}">
-          <option value="flux" ${(d.edit_backend_image || "flux") === "flux" ? "selected" : ""}>FLUX (Default Local GPU)</option>
-          <option value="gemini" ${d.edit_backend_image === "gemini" ? "selected" : ""}>Gemini Image Edit (Cloud)</option>
+          <option value="gemini" ${(d.edit_backend_image || "gemini") === "gemini" ? "selected" : ""}>Gemini 3.1 Flash Edit (Default — Best Action & Props)</option>
+          <option value="flux" ${d.edit_backend_image === "flux" ? "selected" : ""}>FLUX (Local GPU)</option>
         </select>`),
       propRow("Visual Style", "Artistic & cinematic rendering style",
         `<select onchange="updateSettingsDraft('style', this.value)" class="${selCls}">
@@ -4421,7 +6426,212 @@ document.addEventListener("keydown", (e) => {
   else if (e.key === "Escape") closeLightbox();
 });
 
+function _formatAskLuminaMarkdown(md) {
+  const blocks = [];
+  let safe = String(md || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  safe = safe.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (_, lang, code) => {
+    const idx = blocks.length;
+    blocks.push({ lang: (lang || "").toLowerCase(), code: code.trim() });
+    return `@@CODEBLOCK_${idx}@@`;
+  });
+  safe = safe
+    .replace(/\*\*(.+?)\*\*/g, '<strong class="font-bold">$1</strong>')
+    .replace(/`([^`]+)`/g, '<code class="px-1 py-0.5 rounded bg-indigo-500/15 text-indigo-400 text-[11px]">$1</code>')
+    .replace(/^#### (.+)$/gm, '<div class="text-[11px] font-extrabold text-indigo-400 mt-2 mb-0.5">$1</div>')
+    .replace(/^### (.+)$/gm, '<div class="text-xs font-extrabold text-indigo-400 mt-2.5 mb-1">$1</div>')
+    .replace(/^[-*] (.+)$/gm, '<div class="pl-3 relative"><span class="absolute left-0 text-indigo-400">•</span>$1</div>')
+    .replace(/^---$/gm, '<hr class="border-slate-700/50 my-2" />')
+    .replace(/\n/g, "<br>");
+  blocks.forEach((b, i) => {
+    const b64 = btoa(unescape(encodeURIComponent(b.code)));
+    const isScript = b.lang.includes("script") || b.lang.includes("lyric");
+    const html = `
+      <div class="my-2 rounded-xl border border-indigo-500/40 overflow-hidden" style="background:#0f172a">
+        <div class="px-2.5 py-1.5 border-b border-slate-800 flex items-center justify-between gap-1.5" style="background:#1e293b">
+          <span class="text-[10px] font-bold uppercase" style="color:#a5b4fc">${b.lang || "prompt"}</span>
+          <div class="flex items-center gap-1">
+            <button type="button" onclick="copyAskLuminaSnippet('${b64}', this)" class="px-2 py-0.5 rounded text-[10px] font-semibold" style="background:#334155;color:#f8fafc">📋 Copy</button>
+            <button type="button" onclick="applyAskLuminaSnippet('${b64}', 'theme', this)" class="px-2 py-0.5 rounded bg-indigo-600 hover:bg-indigo-500 text-[10px] font-bold" style="color:#ffffff">✨ To Theme</button>
+            <button type="button" onclick="applyAskLuminaSnippet('${b64}', 'script', this)" class="px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-[10px] font-bold" style="color:#ffffff">📝 To Script</button>
+          </div>
+        </div>
+        <pre class="p-2.5 text-[11px] whitespace-pre-wrap font-mono leading-relaxed" style="color:#f1f5f9">${b.code.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")}</pre>
+      </div>`;
+    safe = safe.replace(`@@CODEBLOCK_${i}@@`, html);
+  });
+  return safe;
+}
+
+window.copyAskLuminaSnippet = async (b64, btn) => {
+  try {
+    const txt = decodeURIComponent(escape(atob(b64)));
+    await navigator.clipboard.writeText(txt);
+    if (btn) { const old = btn.textContent; btn.textContent = "✓ Copied"; setTimeout(() => { btn.textContent = old; }, 1400); }
+  } catch {}
+};
+
+window.applyAskLuminaSnippet = (b64, target, btn = null) => {
+  try {
+    const txt = decodeURIComponent(escape(atob(b64))).trim();
+    if (!txt) return;
+    if (target === "script") {
+      state.createCustomScript = txt;
+      state.showCustomScript = true;
+    } else {
+      state.createTheme = txt;
+    }
+    if (btn) {
+      const old = btn.textContent;
+      btn.textContent = target === "script" ? "✓ Sent to Script" : "✓ Sent to Theme";
+      setTimeout(() => { btn.textContent = old; }, 1600);
+    }
+    if (state.view !== "create") {
+      navigate("create");
+    } else {
+      render();
+      setTimeout(() => {
+        const el = document.getElementById(target === "script" ? "prod-custom-script" : "prod-theme");
+        if (el) {
+          el.value = txt;
+          el.scrollIntoView({ behavior: "smooth", block: "center" });
+          el.classList.add("ring-2", "ring-emerald-500");
+          setTimeout(() => el.classList.remove("ring-2", "ring-emerald-500"), 1500);
+        }
+      }, 40);
+    }
+  } catch {}
+};
+
+function renderAskLuminaDrawer() {
+  const drawer = document.getElementById("ask-lumina-drawer");
+  if (!drawer) return;
+  if (!state.askLuminaOpen) {
+    drawer.classList.add("hidden");
+    return;
+  }
+  drawer.classList.remove("hidden");
+  const prodTitle = state.workflowData?.title || "";
+  const ctxEl = document.getElementById("ask-lumina-ctx-badge");
+  if (ctxEl) {
+    ctxEl.textContent = prodTitle && state.view === "workflow"
+      ? `Viewing: ${prodTitle}`
+      : `Screen: ${state.view} • Producer & Prompt AI`;
+  }
+  const chipsEl = document.getElementById("ask-lumina-chips");
+  if (chipsEl) {
+    const hasProd = Boolean((state.workflowData?.production_id || state.activeProductionId) && (state.view === "workflow" || state.view === "timeline"));
+    const chips = hasProd
+      ? [
+          ["🎬 Evaluate Video & Visuals", "Evaluate this production's visuals, continuity, props, pacing, and technical specs, and give me 2-3 specific improvements.", true],
+          ["🔍 Fact-Check Script", "Fact-check every factual claim, place, and detail in this production's storyboard script and flag anything inaccurate or hallucinated.", false],
+          ["🔥 Viral YouTube Titles", "Give me 5 high-CTR YouTube titles, a punchy description, and hashtags for this production.", false],
+          ["🛠️ Diagnose Issues", "Check the current production status and explain any issues or recommendations.", false],
+        ]
+      : [
+          ["✨ Write a Viral Reel Prompt", "Write a ready-to-use 30s comedy Reel prompt + Telugu dialogue script in ```script``` format.", false],
+          ["🎤 Write a Concert Prompt", "Write a ready-to-use 30s energetic indoor fusion concert prompt + bilingual lyrics.", false],
+          ["🌍 BBC Documentary Idea", "Suggest a fresh BBC-style country documentary angle with a ready-to-use prompt.", false],
+          ["💡 Platform Tips", "How do I get the sharpest lip-sync and best video quality in Lumina Studio?", false],
+        ];
+    chipsEl.innerHTML = chips.map(([lbl, promptTxt, vis]) => `
+      <button type="button" onclick="sendAskLumina(${JSON.stringify(promptTxt).replace(/"/g, "&quot;")}, ${vis})" class="px-2 py-1 rounded-lg bg-slate-800/90 hover:bg-indigo-600/30 border border-slate-700/80 hover:border-indigo-500/60 text-[10px] font-semibold text-slate-200 transition">${lbl}</button>
+    `).join("");
+  }
+  const msgEl = document.getElementById("ask-lumina-messages");
+  if (msgEl) {
+    if (!state.askLuminaMessages.length) {
+      msgEl.innerHTML = `
+        <div class="p-3.5 rounded-xl bg-indigo-500/10 border border-indigo-500/30 text-slate-300 space-y-1.5">
+          <div class="font-bold text-white">👋 Hi! I'm Ask Lumina.</div>
+          <div>I can see your current screen${prodTitle ? ` (<strong class="text-indigo-300">${prodTitle}</strong>)` : ""} and help you:</div>
+          <div class="text-[11px] text-slate-400">• Evaluate finished videos &amp; keyframes visually<br>• Fact-check documentary scripts<br>• Generate ready-to-paste Prompts, Scripts &amp; Lyrics<br>• Answer any question about Lumina Studio</div>
+        </div>`;
+    } else {
+      msgEl.innerHTML = state.askLuminaMessages.map((m) => {
+        const msgB64 = m.role === "assistant" ? btoa(unescape(encodeURIComponent(String(m.text || "").replace(/```[a-zA-Z0-9_-]*\n?|```/g, "").trim()))) : "";
+        return `
+        <div class="${m.role === "user" ? "ml-8 bg-indigo-600/25 border-indigo-500/40 text-white" : "mr-2 bg-slate-900/90 border-slate-800 text-slate-200"} p-3 rounded-xl border leading-relaxed">
+          <div class="text-[10px] font-bold uppercase mb-1 ${m.role === "user" ? "text-indigo-300" : "text-emerald-400"}">${m.role === "user" ? "You" : "✨ Ask Lumina"}${m.visual_note ? ` <span class="text-[9px] text-indigo-400 font-normal">• 👁 Visuals inspected</span>` : ""}</div>
+          <div>${m.role === "user" ? String(m.text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\n/g, "<br>") : _formatAskLuminaMarkdown(m.text)}</div>
+          ${m.role === "assistant" && !String(m.text || "").startsWith("⚠️") ? `
+            <div class="mt-2.5 pt-2 border-t border-slate-800/80 flex flex-wrap items-center gap-1.5">
+              <button type="button" onclick="copyAskLuminaSnippet('${msgB64}', this)" class="px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-[10px] font-semibold text-slate-200">📋 Copy All</button>
+              <button type="button" onclick="applyAskLuminaSnippet('${msgB64}', 'theme', this)" class="px-2 py-1 rounded-md bg-indigo-600/90 hover:bg-indigo-500 text-[10px] font-bold text-white">✨ Send to Theme</button>
+              <button type="button" onclick="applyAskLuminaSnippet('${msgB64}', 'script', this)" class="px-2 py-1 rounded-md bg-emerald-600/90 hover:bg-emerald-500 text-[10px] font-bold text-white">📝 Send to Script</button>
+            </div>` : ""}
+        </div>`;
+      }).join("") + (state.askLuminaLoading ? `<div class="p-3 rounded-xl bg-slate-900 border border-slate-800 text-indigo-400 flex items-center gap-2"><span class="w-3.5 h-3.5 rounded-full border-2 border-indigo-400 border-t-transparent animate-spin inline-block"></span><span>Lumina is thinking &amp; inspecting context...</span></div>` : "");
+      msgEl.scrollTop = msgEl.scrollHeight;
+    }
+  }
+  lucide.createIcons();
+}
+
+window.toggleAskLumina = (forceState = null) => {
+  state.askLuminaOpen = forceState !== null ? Boolean(forceState) : !state.askLuminaOpen;
+  renderAskLuminaDrawer();
+  if (state.askLuminaOpen) setTimeout(() => document.getElementById("ask-lumina-input")?.focus(), 50);
+};
+
+window.clearAskLumina = () => {
+  state.askLuminaMessages = [];
+  renderAskLuminaDrawer();
+};
+
+window.sendAskLumina = async (presetText = null, forceVisuals = null) => {
+  if (state.askLuminaLoading) return;
+  const inp = document.getElementById("ask-lumina-input");
+  const text = (presetText !== null ? String(presetText) : (inp?.value || "")).trim();
+  if (!text) return;
+  if (inp && presetText === null) inp.value = "";
+  const history = state.askLuminaMessages.slice(-8).map((m) => ({ role: m.role, text: m.text }));
+  state.askLuminaMessages.push({ role: "user", text });
+  state.askLuminaLoading = true;
+  renderAskLuminaDrawer();
+  try {
+    const include_visuals = forceVisuals !== null ? Boolean(forceVisuals) : Boolean(document.getElementById("ask-lumina-visuals")?.checked);
+    const r = await fetch("/api/ask-lumina", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        message: text,
+        history,
+        view: state.view,
+        production_id: state.workflowData?.production_id || state.activeProductionId || "",
+        include_visuals,
+      }),
+    });
+    const d = await r.json();
+    if (r.ok && d.reply) {
+      state.askLuminaMessages.push({ role: "assistant", text: d.reply, visual_note: d.inspected_visuals ? d.visual_note : "" });
+    } else {
+      state.askLuminaMessages.push({ role: "assistant", text: `⚠️ ${d.detail || "Could not reach Ask Lumina."}` });
+    }
+  } catch (err) {
+    state.askLuminaMessages.push({ role: "assistant", text: `⚠️ Network error: ${err.message}` });
+  } finally {
+    state.askLuminaLoading = false;
+    renderAskLuminaDrawer();
+  }
+};
+
 // Boot Lumina Studio (Light theme + collapsed icon-rail sidebar by default)
+fetch("/api/presets").then((r) => r.ok ? r.json() : null).then((d) => {
+  if (d && d.cultures) {
+    state.culturePresets = d;
+    if (state.view === "create") render();
+  }
+}).catch(() => {});
+fetch("/api/me/access").then((r) => r.ok ? r.json() : null).then((a) => {
+  if (a && a.role_code) {
+    state.userAccess = a;
+    if (a.selected_languages?.length && !a.selected_languages.includes(state.selectedLangs[0])) {
+      state.selectedLangs = [a.selected_languages[0]];
+    }
+    renderAuthArea();
+    if (state.view === "create" || state.view === "dashboard") render();
+  }
+}).catch(() => {});
 applyTheme(localStorage.getItem("lumina_theme") || "light");
 applySidebar(localStorage.getItem("lumina_sidebar_collapsed") !== "0");
 initLocaleSelector();

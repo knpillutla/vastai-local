@@ -138,6 +138,9 @@
         <button id="side-benchmarks" onclick="navigate('benchmarks')" title="Cost & ETA Benchmarks (PostgreSQL)" class="side-btn side-item w-full px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
           <i data-lucide="bar-chart-3" class="w-4 h-4 shrink-0"></i><span class="side-label">Cost &amp; Benchmarks</span>
         </button>
+        <button id="side-trash" onclick="navigate('trash')" title="Deleted Items (7-Day Trash)" class="side-btn side-item w-full px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
+          <i data-lucide="trash-2" class="w-4 h-4 shrink-0"></i><span class="side-label">Deleted Items</span>
+        </button>
       </div>
 
       <!-- Quick Production Studios -->
@@ -169,6 +172,13 @@
       <button onclick="openChannelModal()" title="Connect Channel" class="side-item w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs font-semibold flex items-center gap-2 hover:border-indigo-400 transition">
         <i data-lucide="plug" class="w-4 h-4 text-indigo-400 shrink-0"></i><span class="side-label" data-i18n="connect_channel">Connect Channel</span>
       </button>
+      <div id="autoscaler-pill" class="px-2.5 py-2 rounded-xl text-[11px] bg-slate-900/90 border border-slate-800 text-slate-300 space-y-1.5 side-label">
+        <div class="flex items-center justify-between gap-1.5">
+          <span id="autoscaler-label" class="font-semibold truncate">⚡ Autoscaler: Checking...</span>
+          <button id="autoscaler-btn" onclick="autoscalerAction('pause')" class="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-indigo-600 text-[10px] font-bold text-slate-200 transition shrink-0">Pause</button>
+        </div>
+        <div id="autoscaler-sub" class="hidden text-[10px] text-amber-400 flex items-center justify-between gap-1"></div>
+      </div>
       <div id="gpu-pill" title="GPU Status" class="flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-medium bg-slate-900 border border-slate-800 text-slate-400">
         <span id="gpu-dot" class="w-2.5 h-2.5 rounded-full bg-slate-500 shrink-0"></span>
         <span id="gpu-label" class="side-label truncate">Checking GPU...</span>
@@ -187,6 +197,14 @@
       </div>
 
       <div class="flex items-center gap-2.5">
+        <button id="ask-lumina-btn" onclick="toggleAskLumina()" title="Ask Lumina AI Producer, Visual Critic &amp; Prompt Assistant" class="px-3 py-1.5 rounded-lg lumina-grad hover:opacity-95 text-white text-xs font-bold flex items-center gap-1.5 shadow-md shadow-indigo-500/20 transition">
+          <i data-lucide="sparkles" class="w-3.5 h-3.5"></i>
+          <span>Ask Lumina</span>
+        </button>
+        <button id="top-refresh-btn" onclick="refreshCurrentView()" title="Refresh current view in place (keeps sidebar, scroll & filters)" class="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700/80 hover:border-indigo-500 text-slate-200 text-xs font-semibold flex items-center gap-1.5 transition">
+          <i data-lucide="refresh-cw" class="w-3.5 h-3.5 text-indigo-400"></i>
+          <span class="hidden sm:inline">Refresh</span>
+        </button>
         <!-- Pro Studio Theme Picker -->
         <select id="theme-select" onchange="setTheme(this.value)" title="Studio Theme" class="bg-slate-900 border border-slate-700/80 text-slate-200 text-xs rounded-lg px-2.5 py-1.5 focus:outline-none focus:border-indigo-500">
           <option value="light">☀️ Studio Daylight (Default)</option>
@@ -208,6 +226,38 @@
     <!-- Main Content Container (Full-Width Widescreen) -->
     <main id="app-root" class="flex-1 w-full px-4 py-3"></main>
   </div>
+
+  <!-- Ask Lumina Right-Side AI Copilot Drawer -->
+  <aside id="ask-lumina-drawer" class="hidden fixed top-0 right-0 bottom-0 z-50 w-full max-w-[430px] bg-slate-950 border-l border-slate-700/80 shadow-2xl flex flex-col">
+    <div class="px-4 py-3 border-b border-slate-800 flex items-center justify-between gap-2 bg-slate-900/80">
+      <div class="flex items-center gap-2">
+        <div class="w-7 h-7 rounded-lg lumina-grad flex items-center justify-center"><i data-lucide="sparkles" class="w-4 h-4 text-white"></i></div>
+        <div>
+          <div class="text-xs font-extrabold text-white">Ask Lumina AI</div>
+          <div id="ask-lumina-ctx-badge" class="text-[10px] text-indigo-400 truncate max-w-[240px]">Producer • Critic • Prompt Engineer</div>
+        </div>
+      </div>
+      <div class="flex items-center gap-1.5">
+        <button type="button" onclick="clearAskLumina()" title="Clear chat history" class="px-2 py-1 rounded-md text-[10px] font-semibold bg-slate-800 text-slate-300 hover:bg-slate-700">Clear</button>
+        <button type="button" onclick="toggleAskLumina(false)" title="Close Ask Lumina" class="p-1 rounded-md text-slate-400 hover:text-white"><i data-lucide="x" class="w-4 h-4"></i></button>
+      </div>
+    </div>
+    <div id="ask-lumina-chips" class="px-3.5 py-2 border-b border-slate-800/80 bg-slate-900/40 flex flex-wrap gap-1.5"></div>
+    <div id="ask-lumina-messages" class="flex-1 overflow-y-auto p-3.5 space-y-3 text-xs"></div>
+    <div class="p-3 border-t border-slate-800 bg-slate-900/70 space-y-2">
+      <div class="flex items-end gap-2">
+        <textarea id="ask-lumina-input" rows="2" onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();sendAskLumina();}" placeholder="Ask anything — evaluate this video, fact-check script, or generate a Reel/Concert/Doc prompt..." class="flex-1 bg-slate-950 border border-slate-700/80 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-indigo-500 resize-none"></textarea>
+        <button id="ask-lumina-send" type="button" onclick="sendAskLumina()" class="px-3.5 py-2 rounded-xl lumina-grad hover:opacity-95 text-white text-xs font-bold shrink-0">Send</button>
+      </div>
+      <div class="flex items-center justify-between text-[10px] text-slate-400">
+        <label class="flex items-center gap-1.5 cursor-pointer">
+          <input id="ask-lumina-visuals" type="checkbox" checked class="accent-indigo-500 w-3 h-3" />
+          <span>Auto-inspect video frames when evaluating</span>
+        </label>
+        <span>Gemini 2.5 Flash</span>
+      </div>
+    </div>
+  </aside>
 
   <!-- Auth Modal (Google Sign-In / Sign-Up) -->
   <div id="auth-modal" class="hidden fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
@@ -272,7 +322,13 @@
   </div>
 
   <!-- Artifact Lightbox Modal (Cinema Viewer with Prev/Next, Tweak, Model, Chain, Delete & Recreate) -->
-  <div id="lightbox-modal" class="hidden fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4">
+  <style>
+    #lb-stage-wrap:fullscreen { background: #000 !important; padding: 12px !important; }
+    #lb-stage-wrap:fullscreen #lb-media-host,
+    #lb-stage-wrap:fullscreen #lb-img-wrap,
+    #lb-stage-wrap:fullscreen #lb-active-media { max-height: 96vh !important; max-width: 96vw !important; }
+  </style>
+  <div id="lightbox-modal" class="hidden fixed inset-0 z-[60] bg-black/85 backdrop-blur-md flex items-center justify-center p-4">
     <div class="bg-[#0F131D] text-slate-100 rounded-2xl max-w-5xl w-full border border-slate-700/80 shadow-2xl overflow-hidden flex flex-col max-h-[94vh]">
       <!-- Top Header Controls -->
       <div class="px-5 py-3.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
@@ -301,10 +357,10 @@
       </div>
 
       <!-- Media Stage with Floating Left / Right Arrows -->
-      <div class="relative flex-1 bg-black/90 flex items-center justify-center p-4 min-h-[400px] overflow-hidden">
-        <button onclick="lightboxStep(-1)" title="Previous Artifact (Left Arrow)" class="absolute left-4 z-10 w-11 h-11 rounded-full bg-black/70 border border-slate-500/70 text-white hover:bg-indigo-600 flex items-center justify-center text-xl font-bold shadow-lg transition">&lsaquo;</button>
+      <div id="lb-stage-wrap" class="relative flex-1 bg-black/90 flex items-center justify-center p-4 min-h-[400px] overflow-hidden">
+        <button onclick="lightboxStep(-1)" title="Previous Artifact (Left Arrow)" style="background:rgba(15,23,42,0.88);color:#ffffff !important" class="absolute left-4 z-10 w-11 h-11 rounded-full border border-white/30 hover:bg-indigo-600 flex items-center justify-center text-xl font-bold shadow-lg transition">&lsaquo;</button>
         <div id="lb-media-host" class="w-full flex items-center justify-center max-h-[66vh]"></div>
-        <button onclick="lightboxStep(1)" title="Next Artifact (Right Arrow)" class="absolute right-4 z-10 w-11 h-11 rounded-full bg-black/70 border border-slate-500/70 text-white hover:bg-indigo-600 flex items-center justify-center text-xl font-bold shadow-lg transition">&rsaquo;</button>
+        <button onclick="lightboxStep(1)" title="Next Artifact (Right Arrow)" style="background:rgba(15,23,42,0.88);color:#ffffff !important" class="absolute right-4 z-10 w-11 h-11 rounded-full border border-white/30 hover:bg-indigo-600 flex items-center justify-center text-xl font-bold shadow-lg transition">&rsaquo;</button>
       </div>
       <!-- Prompt & Scene Reference Bar -->
       <div id="lb-prompt-bar" class="hidden px-5 py-2.5 border-t border-slate-800 bg-[#141926] text-xs text-slate-300 leading-relaxed max-h-28 overflow-y-auto"></div>
@@ -329,7 +385,7 @@
         <input id="rlb-tags" placeholder="Tags (comma-separated)" class="sm:col-span-4 bg-[#0B0E17] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white" />
         <button onclick="refLightboxSave()" class="sm:col-span-2 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs">Save Tags</button>
       </div>
-      <div class="relative flex-1 bg-black/90 flex items-center justify-center p-4 min-h-[400px] overflow-hidden">
+      <div id="lb-stage-wrap" class="relative flex-1 bg-black/90 flex items-center justify-center p-4 min-h-[400px] overflow-hidden">
         <button onclick="refLightboxStep(-1)" class="absolute left-4 z-10 w-10 h-10 rounded-full bg-black/70 border border-slate-500/70 text-white hover:bg-indigo-600 flex items-center justify-center text-xl font-bold">&lsaquo;</button>
         <img id="rlb-img" src="" class="max-h-[66vh] max-w-full rounded-xl object-contain shadow-2xl" />
         <button onclick="refLightboxStep(1)" class="absolute right-4 z-10 w-10 h-10 rounded-full bg-black/70 border border-slate-500/70 text-white hover:bg-indigo-600 flex items-center justify-center text-xl font-bold">&rsaquo;</button>
@@ -398,6 +454,6 @@
   <!-- Toast Notification Container -->
   <div id="app-toast-host" class="fixed bottom-5 right-5 z-[70] flex flex-col gap-2 pointer-events-none"></div>
 
-  <script type="module" src="/static/app.js?v=20261221ba"></script>
+  <script type="module" src="/static/app.js?v=20261221ca"></script>
 </body>
 </html>

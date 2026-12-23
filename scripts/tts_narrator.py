@@ -660,6 +660,188 @@ def mix_narration_onto_video(
     return False
 
 
+def apply_bbc_chapter_card(
+    video_path: Path,
+    chapter_number: int,
+    chapter_title: str,
+    subtitle: str = "",
+) -> bool:
+    """Burn a refined 3.6-second BBC / National Geographic broadcast chapter lower-third on a chapter opening shot.
+
+    Design: smoked obsidian translucent matte (58% opacity), razor-thin 3px warm champagne-gold vertical rule,
+    uppercase letter-spaced eyebrow (CHAPTER XX · LOCATION), crisp broadcast white title with subtle drop shadow,
+    auto-fitted width, smooth 0.5s fade-in and 0.6s fade-out. Strictly editorial chapter ID (NOT subtitles).
+    """
+    if not video_path.exists() or not chapter_title.strip():
+        return False
+    ffmpeg = _find_ffmpeg()
+    if not ffmpeg:
+        return False
+    bold_candidates = [
+        "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
+    ]
+    reg_candidates = [
+        "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSans-Medium.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
+    ]
+    font_bold = next((f for f in bold_candidates if Path(f).exists()), "")
+    font_reg = next((f for f in reg_candidates if Path(f).exists()), "") or font_bold
+    fb_arg = f":fontfile={font_bold}" if font_bold else ""
+    fr_arg = f":fontfile={font_reg}" if font_reg else ""
+
+    def _clean(s: str) -> str:
+        s = re.sub(r"[\r\n\t]+", " ", str(s or "")).strip()
+        return re.sub(r"^chapter\s+\d+\s*[:\-–—\.]\s*", "", s, flags=re.IGNORECASE).strip()
+
+    def _esc(s: str) -> str:
+        for ch, rep in (("\\", "\\\\"), (":", "\\:"), ("'", "\\'"), ("%", "\\%")):
+            s = s.replace(ch, rep)
+        return s
+
+    title_raw = _clean(chapter_title)[:54]
+    sub_raw = _clean(subtitle).upper()[:32]
+    eyebrow_raw = f"CHAPTER {int(chapter_number):02d}" + (f"   |   {sub_raw}" if sub_raw else "")
+    eyebrow = _esc(eyebrow_raw)
+    title_clean = _esc(title_raw)
+
+    # Dynamic compact card width (26%..54% of frame width) based on longest line
+    max_chars = max(len(title_raw), int(len(eyebrow_raw) * 0.70))
+    box_w_ratio = min(0.54, max(0.26, 0.08 + max_chars * 0.0115))
+
+    # Smooth broadcast fade: in 0.40s..0.90s, hold 0.90s..3.40s, out 3.40s..4.00s
+    alpha_expr = (
+        "if(lt(t,0.40),0,"
+        "if(lt(t,0.90),(t-0.40)/0.50,"
+        "if(lt(t,3.40),1,"
+        "if(lt(t,4.00),(4.00-t)/0.60,0))))"
+    )
+    box_enable = "between(t,0.40,4.00)"
+    vf = (
+        f"drawbox=x=iw*0.045:y=ih*0.805:w=iw*{box_w_ratio:.3f}:h=ih*0.118:color=0x0a0d12@0.58:t=fill:enable='{box_enable}',"
+        f"drawbox=x=iw*0.045:y=ih*0.805:w=3:h=ih*0.118:color=0xe5c16c@0.95:t=fill:enable='{box_enable}',"
+        f"drawtext=text='{eyebrow}'{fr_arg}:x=w*0.045+20:y=h*0.822:fontsize=h*0.019:"
+        f"fontcolor=0xe5c16c:shadowcolor=0x000000@0.55:shadowx=1:shadowy=1:alpha='{alpha_expr}',"
+        f"drawtext=text='{title_clean}'{fb_arg}:x=w*0.045+20:y=h*0.858:fontsize=h*0.032:"
+        f"fontcolor=0xf8fafc:shadowcolor=0x000000@0.65:shadowx=1:shadowy=2:alpha='{alpha_expr}'"
+    )
+    tmp_out = video_path.with_suffix(".chapter_card.mp4")
+    try:
+        res = subprocess.run(
+            [
+                ffmpeg, "-y", "-nostdin", "-loglevel", "error", "-i", str(video_path),
+                "-vf", vf,
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
+                "-c:a", "copy",
+                "-movflags", "+faststart",
+                str(tmp_out),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if res.returncode == 0 and tmp_out.exists() and tmp_out.stat().st_size > 0:
+            tmp_out.replace(video_path)
+            return True
+        if tmp_out.exists():
+            tmp_out.unlink(missing_ok=True)
+        return False
+    except Exception:
+        if tmp_out.exists():
+            tmp_out.unlink(missing_ok=True)
+        return False
+
+
+def apply_bbc_landmark_slug(
+    video_path: Path,
+    landmark_name: str,
+    region_subtitle: str = "",
+) -> bool:
+    """Burn an ultra-minimalist 3.5-second BBC / National Geographic Location/Landmark Slug (Tier 2).
+
+    Used on non-chapter-start documentary scenes to identify famous real-world landmarks without heavy boxes:
+    razor-thin 2px warm champagne-gold vertical bar + crisp uppercase landmark title + subtle region subtitle
+    with clean broadcast drop shadow, fading in 0.40s..0.85s and out 3.35s..3.90s.
+    """
+    if not video_path.exists() or not landmark_name.strip():
+        return False
+    ffmpeg = _find_ffmpeg()
+    if not ffmpeg:
+        return False
+    bold_candidates = [
+        "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    ]
+    reg_candidates = [
+        "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    ]
+    font_bold = next((f for f in bold_candidates if Path(f).exists()), "")
+    font_reg = next((f for f in reg_candidates if Path(f).exists()), "") or font_bold
+    fb_arg = f":fontfile={font_bold}" if font_bold else ""
+    fr_arg = f":fontfile={font_reg}" if font_reg else ""
+
+    def _esc(s: str) -> str:
+        s = re.sub(r"[\r\n\t]+", " ", str(s or "")).strip()
+        for ch, rep in (("\\", "\\\\"), (":", "\\:"), ("'", "\\'"), ("%", "\\%")):
+            s = s.replace(ch, rep)
+        return s
+
+    name_clean = _esc(landmark_name.strip().upper()[:48])
+    reg_clean = _esc(region_subtitle.strip()[:44])
+    alpha_expr = (
+        "if(lt(t,0.40),0,"
+        "if(lt(t,0.85),(t-0.40)/0.45,"
+        "if(lt(t,3.35),1,"
+        "if(lt(t,3.90),(3.90-t)/0.55,0))))"
+    )
+    bar_enable = "between(t,0.40,3.90)"
+    bar_h = "ih*0.072" if reg_clean else "ih*0.042"
+    parts = [
+        f"drawbox=x=iw*0.045:y=ih*0.845:w=2:h={bar_h}:color=0xe5c16c@0.92:t=fill:enable='{bar_enable}'",
+        f"drawtext=text='{name_clean}'{fb_arg}:x=w*0.045+14:y=h*0.848:fontsize=h*0.025:"
+        f"fontcolor=0xf8fafc:shadowcolor=0x000000@0.80:shadowx=1:shadowy=2:alpha='{alpha_expr}'",
+    ]
+    if reg_clean:
+        parts.append(
+            f"drawtext=text='{reg_clean}'{fr_arg}:x=w*0.045+14:y=h*0.882:fontsize=h*0.019:"
+            f"fontcolor=0xe2e8f0:shadowcolor=0x000000@0.80:shadowx=1:shadowy=1:alpha='{alpha_expr}'"
+        )
+    vf = ",".join(parts)
+    tmp_out = video_path.with_suffix(".landmark_slug.mp4")
+    try:
+        res = subprocess.run(
+            [
+                ffmpeg, "-y", "-nostdin", "-loglevel", "error", "-i", str(video_path),
+                "-vf", vf,
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
+                "-c:a", "copy",
+                "-movflags", "+faststart",
+                str(tmp_out),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if res.returncode == 0 and tmp_out.exists() and tmp_out.stat().st_size > 0:
+            tmp_out.replace(video_path)
+            return True
+        if tmp_out.exists():
+            tmp_out.unlink(missing_ok=True)
+        return False
+    except Exception:
+        if tmp_out.exists():
+            tmp_out.unlink(missing_ok=True)
+        return False
+
+
 def translate_doc_localization_gemini(
     gemini_key: str,
     *,
@@ -811,8 +993,8 @@ def extract_dialogue_turns(scene_dict: dict, characters: list[dict]) -> list[tup
     last_speaker = char_names[0] if char_names else "Speaker"
     for m in re.finditer(r"(?:^|[\s:(,])(['\"])([^'\"]{3,})\1", prompt):
         line_txt = m.group(2).strip()
-        # Look back up to 90 chars before the quote for a character name
-        prefix = prompt[max(0, m.start() - 90):m.start()]
+        # Search the entire prompt before this quote and pick the closest (rightmost) character name
+        prefix = prompt[:m.start()]
         matched_sp = ""
         best_pos = -1
         for cname in char_names:

@@ -87,7 +87,8 @@ def replace_video_audio(
             "-i", str(audio_path),
             "-map", "0:v:0", "-map", "1:a:0",
             "-c:v", "copy",
-            "-c:a", "aac", "-b:a", "256k",
+            "-af", "loudnorm=I=-14:TP=-1.5:LRA=7",
+            "-c:a", "aac", "-b:a", "256k", "-ar", "48000",
             "-shortest", "-movflags", "+faststart",
             str(output_path),
         ]
@@ -378,6 +379,99 @@ def generate_suno_track(
     if alt_path:
         print(f"  -> Alternate take also saved: {alt_path.name}", flush=True)
     return result
+
+
+def analyze_song_vocals_gemini(
+    api_key: str,
+    mp3_path: Path,
+    *,
+    target_duration: int | None = None,
+) -> dict:
+    """Use Gemini 2.5 Flash native audio understanding to map exact vocal vs instrumental timestamps in song.mp3.
+
+    Returns:
+      {
+        "best_start_sec": float,
+        "segments": [
+          {"start_sec": 0.0, "end_sec": 6.5, "is_singing": False, "singer": "instrumental", "lyrics": "", "energy": "intro"},
+          ...
+        ]
+      }
+    """
+    import base64
+    if not api_key or not mp3_path.exists() or mp3_path.stat().st_size < 1000:
+        return {}
+    ffmpeg = _find_ffmpeg()
+    sample_path = mp3_path
+    tmp_clip: Path | None = None
+    try:
+        # Trim to first 90s at 96kbps mono so payload stays small & fast (~1 MB)
+        if ffmpeg:
+            tmp_clip = mp3_path.with_suffix(".vocal_scan.mp3")
+            subprocess.run(
+                [ffmpeg, "-y", "-nostdin", "-loglevel", "error", "-i", str(mp3_path), "-t", "90", "-ac", "1", "-b:a", "96k", str(tmp_clip)],
+                check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20,
+            )
+            if tmp_clip.exists() and tmp_clip.stat().st_size > 1000:
+                sample_path = tmp_clip
+        b64_audio = base64.b64encode(sample_path.read_bytes()).decode("ascii")
+        win_note = (
+            f"Also choose `best_start_sec`: pick a timestamp **4.0 to 5.0 seconds BEFORE** the first strong vocal/verse enters "
+            f"(clamped >= 0.0) so a {target_duration}-second concert ALWAYS opens with 4–5 seconds of real instrumental beat/riff "
+            f"(for the singer to walk on stage, wave to the crowd, groove to the beat, and ready their mic) BEFORE singing begins, "
+            f"followed by the vocal verse & chorus!"
+            if target_duration and target_duration <= 65
+            else "Set `best_start_sec` to 0.0."
+        )
+        prompt = (
+            "Listen carefully to this music track and segment it chronologically with accurate timestamps (in seconds).\n"
+            "For EVERY segment, determine whether human vocals are ACTUALLY singing (`is_singing`: true/false), "
+            "who is singing (`singer`: 'instrumental' | 'male' | 'female' | 'duet'), the heard `lyrics` snippet (empty string if instrumental/crowd only), "
+            "and `energy` ('intro' | 'verse' | 'chorus' | 'instrumental_drop' | 'outro').\n"
+            "Be STRICT: guitar riffs, drum fills, synth drops, and crowd cheering with NO singing MUST have `is_singing: false` and `singer: 'instrumental'`.\n"
+            f"{win_note}\n"
+            'Return ONLY valid JSON: {"best_start_sec": 0.0, "segments": [{"start_sec": 0.0, "end_sec": 5.0, "is_singing": false, "singer": "instrumental", "lyrics": "", "energy": "intro"}]}'
+        )
+        body = {
+            "contents": [
+                {
+                    "parts": [
+                        {"text": prompt},
+                        {"inline_data": {"mime_type": "audio/mp3", "data": b64_audio}},
+                    ]
+                }
+            ],
+            "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2},
+        }
+        for model_name in ("gemini-2.5-flash", "gemini-flash-latest"):
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
+            req = urllib.request.Request(
+                url,
+                data=json.dumps(body).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=45) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                raw = data["candidates"][0]["content"]["parts"][0]["text"].strip()
+                if raw.startswith("```"):
+                    raw = re.sub(r"^```[a-zA-Z]*\s*", "", raw)
+                    raw = re.sub(r"\s*```$", "", raw).strip()
+                parsed = json.loads(raw)
+                if isinstance(parsed, dict) and isinstance(parsed.get("segments"), list):
+                    return parsed
+            except Exception:
+                continue
+    except Exception:
+        pass
+    finally:
+        if tmp_clip is not None:
+            try:
+                tmp_clip.unlink(missing_ok=True)
+            except Exception:
+                pass
+    return {}
 
 
 def parse_args() -> argparse.Namespace:

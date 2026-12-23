@@ -173,7 +173,7 @@ _IMAGE_CACHE_LOCK = threading.Lock()
 
 
 def _is_dedicated_image_box() -> bool:
-    """True on dedicated RTX 3090 image box (keeps both Z-Image & FLUX warm in RAM/VRAM permanently)."""
+    """True on dedicated image worker box (keeps both Z-Image & FLUX warm in RAM/VRAM permanently)."""
     env_flag = (os.environ.get("IMAGE_CACHE_PERSISTENT") or "").strip().lower()
     if env_flag in {"1", "true", "yes"}:
         return True
@@ -182,6 +182,17 @@ def _is_dedicated_image_box() -> bool:
     # Auto-detect: if no LTX-2.5 transformer weights exist on this machine, it is a dedicated image box!
     ltx_ckpt = Path("/workspace/models/ltx-2.5/diffusion_models/ltx-2.5-22b-distilled-transformer-bf16.safetensors")
     return not ltx_ckpt.exists()
+
+
+def _is_video_only_worker() -> bool:
+    """True on video RTX 5090 workers — blocks local image models (FLUX/Z-Image/Qwen) so LTX-2.5 stays warm in VRAM."""
+    if _is_dedicated_image_box():
+        return False
+    allow = (os.environ.get("ALLOW_IMAGE_MODELS") or "").strip().lower()
+    if allow in {"1", "true", "yes"}:
+        return False
+    role = (os.environ.get("WORKER_ROLE") or "video").strip().lower()
+    return role == "video"
 
 
 def _clear_image_pipe_cache() -> None:
@@ -518,51 +529,69 @@ def _execute_job(job_id: str, gpu_id: int = 0) -> None:
                     audio_path = str(stereo_wav)
             except Exception:
                 pass
-            cmd = [
-                "uv",
-                "run",
-                "python",
-                "-m",
-                "ltx_pipelines.a2vid_two_stage",
-                "--transformer-path",
-                str(model_dir / "diffusion_models/ltx-2.5-22b-distilled-transformer-bf16.safetensors"),
-                "--text-encoder-path",
-                str(model_dir / "text_encoders/gemma4-12b-with-proj-ltx-2.5-bf16.safetensors"),
-                "--video-vae-path",
-                str(model_dir / "vae/ltx-2.5-video-vae-bf16.safetensors"),
-                "--audio-vae-path",
-                str(model_dir / "vae/ltx-2.5-audio-vae-bf16.safetensors"),
-                "--spatial-upsampler-path",
-                str(model_dir / "latent_upscale_models/ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors"),
-                "--distilled-lora",
-                str(model_dir / "loras/ltx-2.5-22b-distilled-lora-450-bf16.safetensors"),
-                "--quantization",
-                "fp8-cast",
-                "--width",
-                str(width),
-                "--height",
-                str(height),
-                "--frame-rate",
-                "24",
-                "--audio-path",
-                str(audio_path),
-                "--audio-start-time",
-                str(record.get("audio_start_time", 0.0)),
-                "--audio-max-duration",
-                str(duration),
-                "--prompt",
-                styled_prompt,
-                "--negative-prompt",
-                neg_prompt,
-                "--seed",
-                str(seed),
-                "--output-path",
-                str(out_path),
-            ]
-            image_path = record.get("image_path")
-            if image_path and Path(image_path).exists():
-                cmd.extend(["--image", str(image_path), "0", "1.0"])
-            subprocess.run(cmd, check=True, cwd="/workspace/LTX-2", env=gpu_env, capture_output=True, text=True)
+            # Try persistent warm A2VidPipelineTwoStage inside ltx_daemon first (~85-95s/clip vs ~4m 15s cold CLI!)
+            warm_a2v_ok = _try_render_via_ltx_daemon(
+                {
+                    "prompt": styled_prompt,
+                    "negative_prompt": neg_prompt,
+                    "duration": duration,
+                    "fps": 24,
+                    "width": width,
+                    "height": height,
+                    "seed": seed,
+                    "output_path": str(out_path),
+                    "audio_path": str(audio_path),
+                    "audio_start_time": float(record.get("audio_start_time", 0.0)),
+                    "image_path": str(record.get("image_path") or ""),
+                    "image_strength": 1.0,
+                }
+            )
+            if not warm_a2v_ok:
+                cmd = [
+                    "uv",
+                    "run",
+                    "python",
+                    "-m",
+                    "ltx_pipelines.a2vid_two_stage",
+                    "--transformer-path",
+                    str(model_dir / "diffusion_models/ltx-2.5-22b-distilled-transformer-bf16.safetensors"),
+                    "--text-encoder-path",
+                    str(model_dir / "text_encoders/gemma4-12b-with-proj-ltx-2.5-bf16.safetensors"),
+                    "--video-vae-path",
+                    str(model_dir / "vae/ltx-2.5-video-vae-bf16.safetensors"),
+                    "--audio-vae-path",
+                    str(model_dir / "vae/ltx-2.5-audio-vae-bf16.safetensors"),
+                    "--spatial-upsampler-path",
+                    str(model_dir / "latent_upscale_models/ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors"),
+                    "--distilled-lora",
+                    str(model_dir / "loras/ltx-2.5-22b-distilled-lora-450-bf16.safetensors"),
+                    "--quantization",
+                    "fp8-cast",
+                    "--width",
+                    str(width),
+                    "--height",
+                    str(height),
+                    "--frame-rate",
+                    "24",
+                    "--audio-path",
+                    str(audio_path),
+                    "--audio-start-time",
+                    str(record.get("audio_start_time", 0.0)),
+                    "--audio-max-duration",
+                    str(duration),
+                    "--prompt",
+                    styled_prompt,
+                    "--negative-prompt",
+                    neg_prompt,
+                    "--seed",
+                    str(seed),
+                    "--output-path",
+                    str(out_path),
+                ]
+                image_path = record.get("image_path")
+                if image_path and Path(image_path).exists():
+                    cmd.extend(["--image", str(image_path), "0", "1.0"])
+                subprocess.run(cmd, check=True, cwd="/workspace/LTX-2", env=gpu_env, capture_output=True, text=True)
 
         elif model == "ltx-2.5-dev":
             # Guided LTX-2.5 dev pipeline (supports --negative-prompt)
@@ -702,6 +731,7 @@ def health() -> dict:
         "gpu_workers": GPU_COUNT,
         "queue_size": _job_queue.qsize(),
         "jobs_dir": str(JOBS_DIR),
+        "worker_role": "image" if _is_dedicated_image_box() else ("video" if _is_video_only_worker() else "any"),
         "persistent_image_cache": _is_dedicated_image_box(),
         "cached_image_models": sorted(_IMAGE_PIPE_CACHE.keys()),
         "ltx_daemon_warm": bool(ltx_h.get("loaded")),
@@ -1010,6 +1040,11 @@ async def generate_or_edit_image(
     images: list[UploadFile] | None = File(default=None, description="Optional reference image(s) for multi-ref editing."),
 ) -> FileResponse:
     """Generate or edit an image on local GPU using FLUX.2-klein-4B or Qwen-Image-Edit-2511."""
+    if _is_video_only_worker():
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Video-only worker: local image models (FLUX/Z-Image/Qwen) are restricted to dedicated image workers so LTX-2.5 stays permanently warm in VRAM. Use Gemini/fal.ai or provision a dedicated image worker.",
+        )
     img_job_id = f"img_{uuid.uuid4().hex[:10]}"
     tmp_dir = JOBS_DIR / img_job_id
     tmp_dir.mkdir(parents=True, exist_ok=True)

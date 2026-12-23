@@ -415,7 +415,7 @@ for p in pathlib.Path('/proc').iterdir():
         cmd = ' '.join(p.joinpath('cmdline').read_bytes().decode(errors='ignore').split(chr(0)))
     except Exception:
         continue
-    if 'uvicorn' in cmd and 'server:app' in cmd:
+    if ('uvicorn' in cmd and 'server:app' in cmd) or ('ltx_daemon.py' in cmd):
         pids.append(pid)
         try:
             os.kill(pid, signal.SIGTERM)
