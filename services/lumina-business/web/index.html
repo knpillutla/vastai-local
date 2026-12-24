@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="theme-color" content="#0f172a" />
+  <link rel="manifest" href="/manifest.json" />
+  <title>Lumina Business — Daily Promo &amp; Auto-Content Engine</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(()=>{});</script>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen font-sans pb-16">
+  <header class="sticky top-0 z-30 border-b border-slate-800/80 bg-slate-950/90 backdrop-blur">
+    <div class="max-w-5xl mx-auto px-5 py-3.5 flex items-center justify-between gap-2">
+      <div class="flex items-center gap-2.5">
+        <div class="w-10 h-10 rounded-2xl bg-gradient-to-br from-emerald-500 via-indigo-500 to-cyan-400 flex items-center justify-center text-xl shadow-lg">💼</div>
+        <div>
+          <h1 class="text-base font-black text-white leading-tight">Lumina Business Autopilot</h1>
+          <p class="text-[11px] text-slate-400">Snap a Photo or Paste a URL → Daily Promo, Team Briefing &amp; FAQ in 30s ($0 GPU)</p>
+        </div>
+      </div>
+      <div class="flex items-center gap-2">
+        <a href="http://127.0.0.1:8780/" class="px-3 py-1.5 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-xs font-bold">Enterprise Portal</a>
+        <a href="http://127.0.0.1:8765/" class="px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-slate-300 text-xs font-bold">Studio ↗</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="max-w-5xl mx-auto px-5 py-6 space-y-6">
+    <!-- 3 Business Everyday Tabs -->
+    <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+      <button onclick="setBTab('promo')" id="btab-promo" class="btab p-4 rounded-2xl bg-emerald-600/20 border-2 border-emerald-400 text-left transition">
+        <div class="text-2xl mb-1">📸</div>
+        <div class="text-sm font-black text-white">1-Tap Daily Promo Reel</div>
+        <div class="text-[11px] text-slate-300">Restaurants, Salons, Retail, Realtors</div>
+      </button>
+      <button onclick="setBTab('memo')" id="btab-memo" class="btab p-4 rounded-2xl bg-slate-900 border border-slate-800 text-left transition hover:border-slate-600">
+        <div class="text-2xl mb-1">📄</div>
+        <div class="text-sm font-black text-white">Memo / URL → 3-in-1 Pack</div>
+        <div class="text-[11px] text-slate-400">Social + Slack Briefing + FAQ</div>
+      </button>
+      <button onclick="setBTab('auto')" id="btab-auto" class="btab p-4 rounded-2xl bg-slate-900 border border-slate-800 text-left transition hover:border-slate-600">
+        <div class="text-2xl mb-1">📅</div>
+        <div class="text-sm font-black text-white">Weekly Autopilot</div>
+        <div class="text-[11px] text-slate-400">Set-it-and-forget-it cadence</div>
+      </button>
+    </div>
+
+    <section class="p-6 rounded-3xl bg-slate-900/70 border border-slate-800 space-y-4">
+      <div id="bpanel-promo" class="bpanel space-y-3">
+        <h2 class="text-lg font-black text-white">📸 Create Today's 9:16 Branded Promo Reel ($0 GPU)</h2>
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <input id="pr-biz" value="Golden Crust Bakery" placeholder="Business Name" class="px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white" />
+          <input id="pr-url" placeholder="Website / Shopify / Menu URL (Optional)" class="px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white" />
+          <select id="pr-lang" class="px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white">
+            <option>English</option><option>Telugu</option><option>Hindi</option><option>Tamil</option><option>Spanish</option><option>French</option><option>German</option><option>Japanese</option>
+          </select>
+        </div>
+        <textarea id="pr-offer" rows="2" class="w-full p-3 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white">20% off all fresh sourdough &amp; iced lattes this weekend! Walk in or order online before 6 PM.</textarea>
+        <div class="flex flex-wrap items-center gap-3">
+          <input id="pr-photo" type="file" accept="image/*" capture="environment" class="text-xs text-slate-300" />
+          <button onclick="runDailyPromo()" class="ml-auto px-6 py-3 rounded-2xl bg-gradient-to-r from-emerald-500 to-indigo-600 text-white text-sm font-black shadow-lg">🚀 Generate Daily Promo Video</button>
+        </div>
+      </div>
+
+      <div id="bpanel-memo" class="bpanel hidden space-y-3">
+        <h2 class="text-lg font-black text-white">📄 Turn Any Release Note, Blog URL, or Internal Memo into a 3-in-1 Video Pack</h2>
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <input id="mm-biz" value="Acme SaaS" placeholder="Company Name" class="px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white" />
+          <input id="mm-url" placeholder="Blog / Release Notes URL (Optional)" class="px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white" />
+          <select id="mm-lang" class="px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white">
+            <option>English</option><option>Telugu</option><option>Hindi</option><option>Spanish</option><option>French</option>
+          </select>
+        </div>
+        <textarea id="mm-text" rows="3" placeholder="Paste your product launch notes, weekly sales update, or policy memo..." class="w-full p-3 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white">We just shipped 2x faster checkout and automatic invoice PDFs for all Pro teams. Sales can now demo instant Stripe payouts to enterprise prospects starting Monday.</textarea>
+        <div class="flex flex-wrap items-center gap-3">
+          <input id="mm-photo" type="file" accept="image/*" class="text-xs text-slate-300" />
+          <button onclick="runMemoPack()" class="ml-auto px-6 py-3 rounded-2xl bg-gradient-to-r from-indigo-600 to-cyan-500 text-white text-sm font-black shadow-lg">✨ Generate 3-in-1 Briefing Pack</button>
+        </div>
+      </div>
+
+      <div id="bpanel-auto" class="bpanel hidden space-y-3">
+        <h2 class="text-lg font-black text-white">📅 Weekly Set-It-and-Forget-It Autopilot</h2>
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <input id="au-biz" value="Golden Crust Bakery" placeholder="Business Name" class="px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white" />
+          <input id="au-ind" value="Restaurant / Cafe" placeholder="Industry" class="px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white" />
+          <select id="au-cad" class="px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white">
+            <option>Daily (Mon–Sun)</option><option selected>Mon / Wed / Fri</option><option>Tue / Thu</option><option>Weekly Monday Briefing</option>
+          </select>
+        </div>
+        <input id="au-url" placeholder="https://yourbusiness.com" class="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white" />
+        <button onclick="saveAutopilot()" class="px-6 py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-black">💾 Activate Weekly Autopilot</button>
+      </div>
+
+      <div id="biz-busy" class="hidden p-3 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-xs font-bold text-emerald-300">⏳ Rendering your business video ($0 GPU)...</div>
+    </section>
+
+    <section class="space-y-3">
+      <h3 class="text-sm font-black uppercase tracking-wider text-slate-400">🚀 Recent Daily Business Videos</h3>
+      <div id="biz-list" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4"></div>
+    </section>
+  </main>
+
+  <script>
+    function setBTab(t) {
+      document.querySelectorAll(".bpanel").forEach((p) => p.classList.add("hidden"));
+      document.getElementById("bpanel-" + t).classList.remove("hidden");
+      document.querySelectorAll(".btab").forEach((b) => { b.className = "btab p-4 rounded-2xl bg-slate-900 border border-slate-800 text-left transition hover:border-slate-600"; });
+      document.getElementById("btab-" + t).className = "btab p-4 rounded-2xl bg-emerald-600/20 border-2 border-emerald-400 text-left transition";
+    }
+    async function loadBiz() {
+      const r = await fetch("/api/business/overview");
+      if (!r.ok) return;
+      const d = await r.json();
+      if (d.profile) {
+        document.getElementById("au-biz").value = d.profile.business_name || "";
+        document.getElementById("au-ind").value = d.profile.industry || "";
+        document.getElementById("au-url").value = d.profile.website_url || "";
+      }
+      document.getElementById("biz-list").innerHTML = (d.videos || []).map((v) => `
+        <div class="rounded-2xl bg-slate-900 border border-slate-800 overflow-hidden flex flex-col">
+          <video controls playsinline class="w-full h-44 bg-black" src="/api/business/media/${v.id}/${v.output_file}"></video>
+          <div class="p-3 space-y-1.5 flex-1 flex flex-col justify-between">
+            <div>
+              <div class="text-xs font-black text-white">${v.title}</div>
+              <div class="text-[11px] text-slate-400 line-clamp-2 mt-0.5">${v.script_text || ""}</div>
+            </div>
+            <a href="/api/business/media/${v.id}/${v.output_file}" download class="block text-center py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] font-bold text-white">⬇️ Download &amp; Post</a>
+          </div>
+        </div>`).join("") || `<div class="col-span-3 p-10 text-center text-xs text-slate-500">No business videos yet — create your first Daily Promo or 3-in-1 Briefing Pack above!</div>`;
+    }
+    async function postBiz(url, fd) {
+      const b = document.getElementById("biz-busy");
+      b.classList.remove("hidden");
+      try {
+        const r = await fetch(url, { method: "POST", body: fd, headers: { "Idempotency-Key": "biz-" + Date.now() } });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.detail || "Failed");
+        await loadBiz();
+      } catch (e) {
+        alert("Error: " + e.message);
+      } finally {
+        b.classList.add("hidden");
+      }
+    }
+    function runDailyPromo() {
+      const fd = new FormData();
+      fd.append("business_name", document.getElementById("pr-biz").value);
+      fd.append("offer_text", document.getElementById("pr-offer").value);
+      fd.append("website_url", document.getElementById("pr-url").value);
+      fd.append("language", document.getElementById("pr-lang").value);
+      const f = document.getElementById("pr-photo").files?.[0];
+      if (f) fd.append("photo", f);
+      postBiz("/api/business/daily-promo", fd);
+    }
+    function runMemoPack() {
+      const fd = new FormData();
+      fd.append("business_name", document.getElementById("mm-biz").value);
+      fd.append("memo_text", document.getElementById("mm-text").value);
+      fd.append("source_url", document.getElementById("mm-url").value);
+      fd.append("language", document.getElementById("mm-lang").value);
+      const f = document.getElementById("mm-photo").files?.[0];
+      if (f) fd.append("photo", f);
+      postBiz("/api/business/memo-to-video", fd);
+    }
+    async function saveAutopilot() {
+      const r = await fetch("/api/business/autopilot", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Idempotency-Key": "auto-" + Date.now() },
+        body: JSON.stringify({
+          business_name: document.getElementById("au-biz").value,
+          industry: document.getElementById("au-ind").value,
+          website_url: document.getElementById("au-url").value,
+          cadence: document.getElementById("au-cad").value,
+        }),
+      });
+      if (r.ok) alert("✅ Weekly Business Autopilot saved & active!");
+    }
+    loadBiz();
+  </script>
+</body>
+</html>

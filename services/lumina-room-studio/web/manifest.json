@@ -1,0 +1,9 @@
+{
+  "name": "Lumina Room AI Decorator",
+  "short_name": "Lumina Room",
+  "start_url": "/mobile",
+  "display": "standalone",
+  "background_color": "#020617",
+  "theme_color": "#0f172a",
+  "description": "Snap any room, set your strict budget, compare AI redesigns, and buy the entire room bundle in 1 click on Amazon."
+}

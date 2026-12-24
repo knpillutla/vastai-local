@@ -1,0 +1,9 @@
+{
+  "name": "Lumina Business — Daily Promo & Video Autopilot",
+  "short_name": "Lumina Biz",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#020617",
+  "theme_color": "#0f172a",
+  "description": "Snap a photo or paste a link to generate daily branded social promos, Slack/Teams video briefings & customer FAQs in 30 seconds."
+}

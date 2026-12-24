@@ -1,0 +1,9 @@
+{
+  "name": "Lumina Mobile — AI Video Quick-Capture",
+  "short_name": "Lumina Mobile",
+  "start_url": "/mobile",
+  "display": "standalone",
+  "background_color": "#020617",
+  "theme_color": "#0f172a",
+  "description": "Snap photos or videos, apply 1-tap AI enhancements, and publish directly to YouTube Shorts, Instagram Reels & TikTok."
+}

@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="theme-color" content="#0f172a" />
+  <link rel="manifest" href="/manifest.json" />
+  <title>Lumina Family — Living Memories, Bedtime Stories &amp; Everyday AI</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(()=>{});</script>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen font-sans pb-16">
+  <header class="sticky top-0 z-30 border-b border-slate-800/80 bg-slate-950/90 backdrop-blur">
+    <div class="max-w-5xl mx-auto px-5 py-3.5 flex items-center justify-between gap-2">
+      <div class="flex items-center gap-2.5">
+        <div class="w-10 h-10 rounded-2xl bg-gradient-to-br from-rose-500 via-amber-400 to-indigo-500 flex items-center justify-center text-xl shadow-lg">🏡</div>
+        <div>
+          <h1 class="text-base font-black text-white leading-tight">Lumina Family</h1>
+          <p class="text-[11px] text-slate-400">Zero-Effort Living Memories, Bedtime Stories &amp; Wishes for Everyone</p>
+        </div>
+      </div>
+      <div class="flex items-center gap-2">
+        <a href="http://127.0.0.1:8791/mobile" class="px-3 py-1.5 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-300 text-xs font-bold">🛋️ Room AI</a>
+        <a href="http://127.0.0.1:8765/" class="px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-slate-300 text-xs font-bold">Pro Studio ↗</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="max-w-5xl mx-auto px-5 py-6 space-y-6">
+    <!-- 4 Big Everyday Family Tiles -->
+    <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
+      <button onclick="setTab('bedtime')" id="tab-bedtime" class="ftab p-4 rounded-2xl bg-indigo-600/25 border-2 border-indigo-400 text-left transition">
+        <div class="text-2xl mb-1">🌙</div>
+        <div class="text-sm font-black text-white">Bedtime Story</div>
+        <div class="text-[11px] text-slate-300">Starring your own kids</div>
+      </button>
+      <button onclick="setTab('living')" id="tab-living" class="ftab p-4 rounded-2xl bg-slate-900 border border-slate-800 text-left transition hover:border-slate-600">
+        <div class="text-2xl mb-1">👴</div>
+        <div class="text-sm font-black text-white">Living Old Photo</div>
+        <div class="text-[11px] text-slate-400">Restore + grandparent voice</div>
+      </button>
+      <button onclick="setTab('movie')" id="tab-movie" class="ftab p-4 rounded-2xl bg-slate-900 border border-slate-800 text-left transition hover:border-slate-600">
+        <div class="text-2xl mb-1">🎉</div>
+        <div class="text-sm font-black text-white">Memory Movie</div>
+        <div class="text-[11px] text-slate-400">1-tap weekend/trip film</div>
+      </button>
+      <button onclick="setTab('card')" id="tab-card" class="ftab p-4 rounded-2xl bg-slate-900 border border-slate-800 text-left transition hover:border-slate-600">
+        <div class="text-2xl mb-1">🎂</div>
+        <div class="text-sm font-black text-white">Video Greeting</div>
+        <div class="text-[11px] text-slate-400">Birthdays, Diwali, Xmas</div>
+      </button>
+    </div>
+
+    <!-- Active Builder -->
+    <section class="p-6 rounded-3xl bg-slate-900/70 border border-slate-800 space-y-4">
+      <div id="panel-bedtime" class="fpanel space-y-3">
+        <h2 class="text-lg font-black text-white">🌙 Create a Magical Bedtime Story Starring Your Child</h2>
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <input id="bt-name" value="Maya" placeholder="Child's Name" class="px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white" />
+          <select id="bt-lang" class="px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white">
+            <option>English</option><option>Telugu</option><option>Hindi</option><option>Tamil</option><option>Kannada</option><option>Malayalam</option><option>Spanish</option><option>French</option><option>Japanese</option>
+          </select>
+          <input id="bt-photo" type="file" accept="image/*" class="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-slate-300" />
+        </div>
+        <textarea id="bt-theme" rows="2" class="w-full p-3 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white">Maya and her puppy Max fly to the glowing moon and learn the magic of kindness and sharing.</textarea>
+        <button onclick="submitBedtime()" class="px-6 py-3 rounded-2xl bg-gradient-to-r from-indigo-600 to-fuchsia-600 text-white text-sm font-black shadow-lg">✨ Create Bedtime Story Video</button>
+      </div>
+
+      <div id="panel-living" class="fpanel hidden space-y-3">
+        <h2 class="text-lg font-black text-white">👴 Restore &amp; Bring an Old Family Photo to Life</h2>
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <input id="lv-title" value="Grandma &amp; Grandpa 1978" placeholder="Memory Title" class="px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white" />
+          <div>
+            <label class="text-[10px] font-bold uppercase text-slate-400 block mb-1">Old Photo (JPG/PNG)</label>
+            <input id="lv-photo" type="file" accept="image/*" capture="environment" class="w-full text-xs text-slate-300" />
+          </div>
+          <div>
+            <label class="text-[10px] font-bold uppercase text-slate-400 block mb-1">Optional Grandparent Voice Story</label>
+            <input id="lv-voice" type="file" accept="audio/*" class="w-full text-xs text-slate-300" />
+          </div>
+        </div>
+        <button onclick="submitLiving()" class="px-6 py-3 rounded-2xl bg-gradient-to-r from-amber-500 to-rose-500 text-white text-sm font-black shadow-lg">✨ Restore &amp; Animate Photo ($0 GPU)</button>
+      </div>
+
+      <div id="panel-movie" class="fpanel hidden space-y-3">
+        <h2 class="text-lg font-black text-white">🎉 1-Tap Family Memory Movie (Ready for WhatsApp / iMessage)</h2>
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <input id="mv-title" value="Our Family Weekend" placeholder="Movie Title" class="px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white" />
+          <div>
+            <label class="text-[10px] font-bold uppercase text-slate-400 block mb-1">Pick 2–10 Family Photos</label>
+            <input id="mv-photos" type="file" accept="image/*" multiple class="w-full text-xs text-slate-300" />
+          </div>
+          <div>
+            <label class="text-[10px] font-bold uppercase text-slate-400 block mb-1">Optional Music (.mp3)</label>
+            <input id="mv-bgm" type="file" accept="audio/*" class="w-full text-xs text-slate-300" />
+          </div>
+        </div>
+        <button onclick="submitMovie()" class="px-6 py-3 rounded-2xl bg-gradient-to-r from-emerald-500 to-indigo-600 text-white text-sm font-black shadow-lg">🎬 Create Family Memory Movie ($0 GPU)</button>
+      </div>
+
+      <div id="panel-card" class="fpanel hidden space-y-3">
+        <h2 class="text-lg font-black text-white">🎂 Instant Personalized Video Greeting Card</h2>
+        <div class="grid grid-cols-1 md:grid-cols-4 gap-3">
+          <select id="gc-occ" class="px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white">
+            <option>Happy Birthday</option><option>Happy Anniversary</option><option>Happy Diwali</option><option>Merry Christmas</option><option>Happy Mother's Day</option><option>Happy Father's Day</option><option>Congratulations</option>
+          </select>
+          <input id="gc-rec" value="Mom" placeholder="Recipient Name" class="px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white" />
+          <select id="gc-lang" class="px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white">
+            <option>English</option><option>Telugu</option><option>Hindi</option><option>Tamil</option><option>Spanish</option><option>French</option>
+          </select>
+          <input id="gc-photo" type="file" accept="image/*" class="px-2 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-slate-300" />
+        </div>
+        <textarea id="gc-msg" rows="2" class="w-full p-3 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white">Wishing you endless happiness, health, and wonderful memories this year!</textarea>
+        <button onclick="submitCard()" class="px-6 py-3 rounded-2xl bg-gradient-to-r from-pink-500 to-amber-500 text-white text-sm font-black shadow-lg">🎂 Create Video Greeting Card</button>
+      </div>
+
+      <div id="fam-busy" class="hidden p-3 rounded-xl bg-indigo-500/15 border border-indigo-500/40 text-xs font-bold text-indigo-300">⏳ Creating your family memory...</div>
+    </section>
+
+    <!-- Family Vault Gallery -->
+    <section class="space-y-3">
+      <h3 class="text-sm font-black uppercase tracking-wider text-slate-400">❤️ Your Family Memory Vault</h3>
+      <div id="fam-vault" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4"></div>
+    </section>
+  </main>
+
+  <script>
+    function setTab(t) {
+      document.querySelectorAll(".fpanel").forEach((p) => p.classList.add("hidden"));
+      document.getElementById("panel-" + t).classList.remove("hidden");
+      document.querySelectorAll(".ftab").forEach((b) => { b.className = "ftab p-4 rounded-2xl bg-slate-900 border border-slate-800 text-left transition hover:border-slate-600"; });
+      document.getElementById("tab-" + t).className = "ftab p-4 rounded-2xl bg-indigo-600/25 border-2 border-indigo-400 text-left transition";
+    }
+    async function loadVault() {
+      const r = await fetch("/api/family/memories");
+      if (!r.ok) return;
+      const d = await r.json();
+      const box = document.getElementById("fam-vault");
+      box.innerHTML = (d.memories || []).map((m) => `
+        <div class="rounded-2xl bg-slate-900 border border-slate-800 overflow-hidden flex flex-col">
+          <video controls playsinline class="w-full h-44 bg-black" src="/api/family/media/${m.id}/${m.output_file}"></video>
+          <div class="p-3 space-y-1.5 flex-1 flex flex-col justify-between">
+            <div>
+              <div class="text-xs font-black text-white">${m.title}</div>
+              <div class="text-[11px] text-slate-400 line-clamp-2 mt-0.5">${m.story_text || ""}</div>
+            </div>
+            <a href="/api/family/media/${m.id}/${m.output_file}" download class="inline-block text-center py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] font-bold text-white">⬇️ Save / Share to WhatsApp</a>
+          </div>
+        </div>`).join("") || `<div class="col-span-3 p-10 text-center text-xs text-slate-500">Your family vault is empty — create your first Bedtime Story, Living Photo, or Greeting Card above!</div>`;
+    }
+    async function postFamily(url, fd) {
+      const b = document.getElementById("fam-busy");
+      b.classList.remove("hidden");
+      try {
+        const r = await fetch(url, { method: "POST", body: fd, headers: { "Idempotency-Key": "fam-" + Date.now() } });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.detail || "Failed");
+        await loadVault();
+      } catch (e) {
+        alert("Error: " + e.message);
+      } finally {
+        b.classList.add("hidden");
+      }
+    }
+    function submitBedtime() {
+      const fd = new FormData();
+      fd.append("child_name", document.getElementById("bt-name").value);
+      fd.append("language", document.getElementById("bt-lang").value);
+      fd.append("theme", document.getElementById("bt-theme").value);
+      const f = document.getElementById("bt-photo").files?.[0];
+      if (f) fd.append("photo", f);
+      postFamily("/api/family/bedtime-story", fd);
+    }
+    function submitLiving() {
+      const f = document.getElementById("lv-photo").files?.[0];
+      if (!f) return alert("Please pick an old family photo first!");
+      const fd = new FormData();
+      fd.append("title", document.getElementById("lv-title").value);
+      fd.append("photo", f);
+      const v = document.getElementById("lv-voice").files?.[0];
+      if (v) fd.append("voice_memo", v);
+      postFamily("/api/family/living-photo", fd);
+    }
+    function submitMovie() {
+      const files = document.getElementById("mv-photos").files;
+      if (!files || !files.length) return alert("Pick at least 1 family photo!");
+      const fd = new FormData();
+      fd.append("title", document.getElementById("mv-title").value);
+      Array.from(files).forEach((f) => fd.append("photos", f));
+      const bgm = document.getElementById("mv-bgm").files?.[0];
+      if (bgm) fd.append("bgm", bgm);
+      postFamily("/api/family/memory-movie", fd);
+    }
+    function submitCard() {
+      const fd = new FormData();
+      fd.append("occasion", document.getElementById("gc-occ").value);
+      fd.append("recipient", document.getElementById("gc-rec").value);
+      fd.append("language", document.getElementById("gc-lang").value);
+      fd.append("message", document.getElementById("gc-msg").value);
+      const f = document.getElementById("gc-photo").files?.[0];
+      if (f) fd.append("photo", f);
+      postFamily("/api/family/greeting-card", fd);
+    }
+    loadVault();
+  </script>
+</body>
+</html>

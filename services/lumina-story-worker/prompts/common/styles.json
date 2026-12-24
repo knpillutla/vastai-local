@@ -1,0 +1,82 @@
+{
+  "anime": {
+    "sheet": "2D Japanese anime character turnaround sheet (Makoto Shinkai / Ufotable theatrical anime film quality), crisp hand-drawn cel-shaded linework, vibrant expressive anime eyes, clean flat studio lighting, NOT 3D CGI, NOT photorealistic",
+    "frame": "theatrical 2D Japanese anime film still (Makoto Shinkai / Ufotable quality), rich cel-shaded hand-drawn linework, luminous atmospheric lighting, expressive anime faces, NOT 3D CGI, NOT live-action"
+  },
+  "3d_pixar": {
+    "sheet": "3D Pixar/Disney animated feature film character turnaround sheet, appealing stylized character proportions, soft global illumination, crisp studio render, NOT live-action",
+    "frame": "3D Pixar/Disney animated feature film still, lush cinematic global illumination, expressive stylized characters, rich filmic depth of field"
+  },
+  "cartoon": {
+    "sheet": "modern 2D hand-drawn cartoon character model sheet, bold clean ink outlines, vibrant flat cel colors, expressive animation design",
+    "frame": "vibrant 2D hand-drawn animated cartoon still frame, clean ink outlines, expressive poses, rich painted background"
+  },
+  "claymation": {
+    "sheet": "stop-motion claymation character turnaround sheet, handcrafted sculpting clay texture with tiny fingerprints, miniature studio lighting",
+    "frame": "stop-motion claymation miniature film still, tactile sculpted clay characters and sets, warm miniature practical lighting"
+  },
+  "watercolor": {
+    "sheet": "delicate hand-painted watercolor storybook character sheet, visible watercolor pigment washes and textured paper grain, gentle ink lines",
+    "frame": "lush hand-painted watercolor cinema illustration still, translucent pigment washes, textured cold-press paper grain, painterly atmospheric light"
+  },
+  "mythological_realism": {
+    "sheet": "epic live-action mythological cinema character turnaround sheet, IMAX 65mm photography, photorealistic natural skin texture, noble commanding physique and presence, subtle film grain, NOT plastic or video-game CGI",
+    "frame": "epic live-action mythological IMAX 65mm cinema still (Baahubali / Dune production scale), photorealistic natural skin texture, monumental ancient stone architecture, volumetric god-rays, dramatic fire/ash/mist atmosphere, commanding posture, rich film grain, NOT plastic or video-game CGI"
+  },
+  "cyberpunk_scifi": {
+    "sheet": "cinematic live-action cyberpunk sci-fi character turnaround sheet, 35mm anamorphic photography, sharp natural skin texture, subtle film grain, NOT plastic or CGI",
+    "frame": "cinematic live-action cyberpunk sci-fi IMAX film still, 35mm anamorphic lens, rich neon reflections, rain-slicked futuristic streets, atmospheric haze, sharp natural skin texture, subtle film grain, NOT plastic"
+  },
+  "psytrance_concert": {
+    "sheet": "cinematic live-action festival performer character turnaround sheet, 35mm photography, sharp natural skin texture, vibrant UV neon rim light, subtle film grain, NOT plastic or CGI",
+    "frame": "epic live psytrance music festival concert film still, 35mm anamorphic lens, colossal neon laser beams, volumetric stage haze, holographic geometric visuals, glowing crowd silhouettes, sharp natural skin texture, subtle film grain, NOT plastic"
+  },
+  "noir": {
+    "sheet": "classic black-and-white 35mm film noir character turnaround sheet, crisp natural skin texture, monochrome contrast, subtle film grain",
+    "frame": "classic black-and-white 35mm film noir cinema still, dramatic chiaroscuro lighting, crisp monochrome film grain"
+  },
+  "ghibli_anime": {
+    "sheet": "hand-painted Studio Ghibli style anime character turnaround sheet, warm pastoral gouache colors, gentle expressive hand-drawn linework, soft natural light",
+    "frame": "lush hand-painted Studio Ghibli theatrical film still, painterly gouache clouds and sunlit nature, nostalgic warmth, delicate hand-drawn cel characters"
+  },
+  "storybook": {
+    "sheet": "classic children's picture book illustration character sheet, soft colored pencil and gouache texture, charming expressive proportions, warm cozy lighting",
+    "frame": "enchanting hand-illustrated storybook spread, warm gouache and colored-pencil texture, whimsical atmospheric lighting, rich illustrated depth"
+  },
+  "comic_book": {
+    "sheet": "bold modern graphic novel comic book character turnaround sheet, crisp black ink linework, halftone shading, dynamic cel colors",
+    "frame": "cinematic graphic novel comic book panel still, dramatic ink linework, halftone dot texture, vibrant punchy color palette, expressive framing"
+  },
+  "oil_painting": {
+    "sheet": "museum-grade classical oil painting character study sheet, visible impasto brushwork on woven canvas, rich chiaroscuro gallery lighting",
+    "frame": "masterpiece classical oil painting cinema still, rich impasto brushstrokes on textured canvas, golden museum gallery lighting, painterly atmospheric depth"
+  },
+  "vintage_35mm": {
+    "sheet": "authentic 1970s Kodak 35mm film character portrait sheet, warm nostalgic film grain, subtle halation, natural candid skin texture",
+    "frame": "authentic 1970s vintage 35mm Kodak celluloid cinema still, warm nostalgic color palette, organic film grain, soft lens halation, timeless documentary realism"
+  },
+  "miniature_diorama": {
+    "sheet": "handcrafted miniature tilt-shift 3D diorama character figurine sheet, tactile matte resin and fabric textures, soft studio macro lighting",
+    "frame": "intricate handcrafted tilt-shift 3D miniature diorama film still, shallow macro depth of field, cozy warm practical miniature lighting, tactile craft materials"
+  },
+  "ink_wash": {
+    "sheet": "traditional East Asian sumi-e ink wash painting character sheet on handmade rice paper, expressive calligraphy brushwork, subtle mineral accents",
+    "frame": "poetic traditional sumi-e ink wash cinema still on textured handmade rice paper, flowing black ink gradients, misty negative space, delicate vermilion accents"
+  },
+  "neon_synthwave": {
+    "sheet": "retro-futuristic 1980s synthwave neon character turnaround sheet, magenta and cyan rim lighting, glossy analog film glow",
+    "frame": "retro-futuristic 1980s synthwave cinema still, glowing magenta-cyan neon horizons, chrome reflections, atmospheric night mist, analog VHS film warmth"
+  },
+  "papercraft": {
+    "sheet": "layered 3D cut-paper craft character turnaround sheet, crisp matte cardstock edges, soft cast paper shadows, tactile craft studio light",
+    "frame": "intricate multi-layered 3D cut-paper craft diorama still, sculpted cardstock layers with warm backlit depth and delicate paper shadows"
+  },
+  "renaissance_fresco": {
+    "sheet": "classical Italian Renaissance fresco character study sheet, warm mineral pigments on aged plaster, timeless noble drapery and soft natural light",
+    "frame": "monumental classical Renaissance fresco and heritage mural still, rich ochre, lapis lazuli and gold leaf tones on fine plaster texture, serene museum light"
+  },
+  "default": {
+    "sheet": "raw candid 35mm DSLR photograph, natural skin pores and texture, subtle film grain, NOT airbrushed or 3D CGI",
+    "frame": "raw candid 35mm cinema still photograph shot on a 50mm eye-level lens, natural skin pores, accurate realistic human head-to-shoulder proportions (NO oversized heads or wide-angle distortion), subtle film grain, NOT plastic or CGI"
+  }
+}

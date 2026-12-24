@@ -1,0 +1,22 @@
+# Lumina Studio Platform — Production Automatic HTTPS Reverse Proxy (Caddy)
+# Replace yourdomain.com with your real domain; Caddy automatically provisions & renews Let's Encrypt TLS certificates.
+
+studio.yourdomain.com {
+    encode gzip zstd
+    reverse_proxy lumina-ui:8765
+}
+
+room.yourdomain.com {
+    encode gzip zstd
+    reverse_proxy lumina-room-studio:8791
+}
+
+portal.yourdomain.com {
+    encode gzip zstd
+    reverse_proxy lumina-enterprise-portal:8780
+}
+
+api.yourdomain.com {
+    encode gzip zstd
+    reverse_proxy lumina-gateway:8080
+}

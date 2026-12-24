@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lumina Enterprise Portal — Multi-Org Governance &amp; FinOps</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen font-sans">
+  <header class="sticky top-0 z-30 bg-slate-900/90 backdrop-blur border-b border-slate-800 px-6 py-3 flex flex-wrap items-center justify-between gap-3">
+    <div class="flex items-center gap-3">
+      <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-500 to-violet-600 flex items-center justify-center font-extrabold text-white shadow">LE</div>
+      <div>
+        <div class="text-sm font-extrabold text-white">Lumina Enterprise Portal</div>
+        <div class="text-[11px] text-slate-400">Multi-Org Consolidated Billing, Usage Analytics, Cloud Storage &amp; Audit</div>
+      </div>
+    </div>
+    <div class="flex items-center gap-2.5">
+      <select id="ent-select" onchange="loadSummary(this.value)" class="bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-xs font-bold text-white"></select>
+      <button onclick="openNewEnterprisePrompt()" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200">+ New Enterprise</button>
+      <a href="http://127.0.0.1:8765" target="_blank" class="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white">Open Creator Studio &rarr;</a>
+    </div>
+  </header>
+
+  <main id="root" class="max-w-7xl mx-auto p-6 space-y-6">
+    <div class="text-center text-slate-400 py-16">Loading Enterprise Portal...</div>
+  </main>
+
+  <script>
+    let curEntId = "ent_lumina_default";
+    let enterprises = [];
+
+    async function boot() {
+      const r = await fetch("/api/enterprises");
+      const d = await r.json();
+      enterprises = d.enterprises || [];
+      const sel = document.getElementById("ent-select");
+      sel.innerHTML = enterprises.map(e => `<option value="${e.id}">${e.name} (${e.org_count} orgs)</option>`).join("");
+      if (enterprises.length) {
+        curEntId = enterprises[0].id;
+        sel.value = curEntId;
+        await loadSummary(curEntId);
+      }
+    }
+
+    async function loadSummary(entId) {
+      curEntId = entId;
+      const r = await fetch(`/api/enterprises/${encodeURIComponent(entId)}/summary`);
+      const d = await r.json();
+      const t = d.totals || {};
+      const orgs = d.orgs || [];
+      const bt = d.usage_by_type || [];
+      const txs = d.transactions || [];
+      const aud = d.audit_logs || [];
+
+      document.getElementById("root").innerHTML = `
+        <!-- Consolidated Enterprise KPIs -->
+        <div class="grid grid-cols-2 lg:grid-cols-5 gap-4">
+          <div class="p-4 rounded-2xl bg-slate-900/80 border border-emerald-500/30">
+            <div class="text-[11px] uppercase font-bold text-slate-400">Enterprise Balance</div>
+            <div class="text-2xl font-extrabold text-emerald-400 mt-1">$${Number(t.balance_usd || 0).toFixed(2)}</div>
+            <div class="text-[11px] text-indigo-400 font-bold">${Number(t.ai_credits || 0).toLocaleString()} AI Credits</div>
+          </div>
+          <div class="p-4 rounded-2xl bg-slate-900/80 border border-amber-500/30">
+            <div class="text-[11px] uppercase font-bold text-slate-400">Consolidated Spend</div>
+            <div class="text-2xl font-extrabold text-amber-400 mt-1">$${Number(t.used_usd || 0).toFixed(2)}</div>
+            <div class="text-[11px] text-slate-400">${Number(t.used_credits || 0).toLocaleString()} credits used</div>
+          </div>
+          <div class="p-4 rounded-2xl bg-slate-900/80 border border-slate-800">
+            <div class="text-[11px] uppercase font-bold text-slate-400">Organizations</div>
+            <div class="text-2xl font-extrabold text-white mt-1">${t.org_count || 0}</div>
+            <div class="text-[11px] text-slate-400">${t.user_count || 0} total users</div>
+          </div>
+          <div class="p-4 rounded-2xl bg-slate-900/80 border border-slate-800">
+            <div class="text-[11px] uppercase font-bold text-slate-400">Total Productions</div>
+            <div class="text-2xl font-extrabold text-white mt-1">${t.production_count || 0}</div>
+            <div class="text-[11px] text-slate-400">${Number(t.gpu_mins || 0).toFixed(1)} GPU mins</div>
+          </div>
+          <div class="p-4 rounded-2xl bg-slate-900/80 border border-slate-800">
+            <div class="text-[11px] uppercase font-bold text-slate-400">Live GPU Burn</div>
+            <div class="text-2xl font-extrabold ${t.live_hourly_usd > 0 ? "text-amber-400" : "text-slate-300"} mt-1">$${Number(t.live_hourly_usd || 0).toFixed(2)}/hr</div>
+            <div class="text-[11px] text-slate-400">Across all clouds</div>
+          </div>
+        </div>
+
+        <!-- Organizations Under This Enterprise -->
+        <div class="p-5 rounded-2xl bg-slate-900/70 border border-slate-800 space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 class="text-base font-extrabold text-white">🏢 Organizations in ${d.enterprise.name}</h2>
+              <p class="text-xs text-slate-400">Each org has isolated users, roles, wallet balance, and cloud storage backend (R2 / AWS S3 / Azure Blob).</p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <input id="new-org-name" placeholder="New Org Name (e.g. Acme India Studio)" class="bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-white" />
+              <input id="new-org-domain" placeholder="SSO Domain (optional)" class="bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-white w-40" />
+              <select id="new-org-storage" class="bg-slate-950 border border-slate-700 rounded-xl px-2.5 py-1.5 text-xs text-white">
+                <option value="r2">Cloudflare R2</option>
+                <option value="aws_s3">AWS S3</option>
+                <option value="azure_blob">Azure Blob</option>
+                <option value="local">Local Disk</option>
+              </select>
+              <button onclick="addOrg()" class="px-3.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white">+ Add Org</button>
+            </div>
+          </div>
+          <div class="overflow-x-auto rounded-xl border border-slate-800">
+            <table class="w-full text-left text-xs">
+              <thead class="bg-slate-950 text-[10px] uppercase text-slate-400 border-b border-slate-800">
+                <tr>
+                  <th class="px-3 py-2.5">Organization</th>
+                  <th class="px-3 py-2.5">Plan &amp; SSO</th>
+                  <th class="px-3 py-2.5">Cloud Storage</th>
+                  <th class="px-3 py-2.5 text-right">Users</th>
+                  <th class="px-3 py-2.5 text-right">Productions</th>
+                  <th class="px-3 py-2.5 text-right">Available</th>
+                  <th class="px-3 py-2.5 text-right">Used Spend</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-slate-800">
+                ${orgs.map(o => `
+                  <tr class="hover:bg-slate-800/40">
+                    <td class="px-3 py-2.5 font-bold text-white">${o.name} <div class="text-[10px] text-slate-500 font-mono">${o.id}</div></td>
+                    <td class="px-3 py-2.5"><span class="px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-400 text-[10px] font-bold uppercase">${o.plan}</span> <span class="text-slate-400 ml-1">${o.domain || "—"}</span></td>
+                    <td class="px-3 py-2.5">
+                      <select onchange="changeOrgStorage('${o.id}', this.value)" class="bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-[11px] text-white">
+                        ${["r2", "aws_s3", "azure_blob", "local"].map(p => `<option value="${p}" ${o.storage_provider === p ? "selected" : ""}>${p.toUpperCase()}</option>`).join("")}
+                      </select>
+                    </td>
+                    <td class="px-3 py-2.5 text-right text-slate-300">${o.user_count}</td>
+                    <td class="px-3 py-2.5 text-right text-slate-300">${o.production_count}</td>
+                    <td class="px-3 py-2.5 text-right font-bold text-emerald-400">$${Number(o.balance_usd).toFixed(2)} <span class="text-[10px] text-indigo-400">(${o.ai_credits.toLocaleString()} cr)</span></td>
+                    <td class="px-3 py-2.5 text-right font-bold text-amber-400">$${Number(o.used_usd).toFixed(2)}</td>
+                  </tr>`).join("")}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Nested Divisions & Sub-Divisions Tree (Bottom-Up Rollup to Org & Enterprise) -->
+        <div class="p-5 rounded-2xl bg-slate-900/70 border border-slate-800 space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 class="text-base font-extrabold text-white">🌳 Divisions &amp; Nested Child Divisions (Rollup Hierarchy)</h2>
+              <p class="text-xs text-slate-400">Create unlimited nested divisions under any organization. Spend, users, and budgets roll up automatically: Child Division &rarr; Parent Division &rarr; Org &rarr; Enterprise.</p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <select id="div-org-sel" class="bg-slate-950 border border-slate-700 rounded-xl px-2.5 py-1.5 text-xs text-white">
+                ${orgs.map(o => `<option value="${o.id}">${o.name}</option>`).join("")}
+              </select>
+              <input id="div-name-inp" placeholder="Division name (e.g. South India)" class="bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-white" />
+              <input id="div-cap-inp" type="number" value="100" placeholder="Budget ($)" class="bg-slate-950 border border-slate-700 rounded-xl px-2.5 py-1.5 text-xs text-white w-24" />
+              <button onclick="addTopDivision()" class="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white">+ Add Division</button>
+            </div>
+          </div>
+          <div class="space-y-3">
+            ${orgs.map(o => `
+              <div class="p-3.5 rounded-xl bg-slate-950/60 border border-slate-800 space-y-2">
+                <div class="flex items-center justify-between text-xs">
+                  <div class="font-extrabold text-indigo-400">🏢 ${o.name} <span class="text-slate-500 font-normal ml-1">(${o.storage_provider.toUpperCase()} • $${Number(o.used_usd).toFixed(2)} org spend)</span></div>
+                  <span class="text-[10px] text-slate-400">${(o.divisions || []).length} top-level division(s)</span>
+                </div>
+                ${(o.divisions || []).length ? renderDivNodes(o.divisions, 0) : `<div class="text-[11px] text-slate-500 pl-3">No divisions created under this org yet.</div>`}
+              </div>`).join("")}
+          </div>
+        </div>
+
+        <!-- Cross-Org Usage Breakdown & Enterprise Audit Trail -->
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <div class="p-5 rounded-2xl bg-slate-900/70 border border-slate-800 space-y-3">
+            <h3 class="text-sm font-extrabold text-white uppercase">📊 Cross-Org Model Spend Breakdown</h3>
+            ${bt.length ? bt.map(r => `
+              <div class="flex items-center justify-between text-xs py-2 border-b border-slate-800 last:border-0">
+                <div><span class="px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-400 text-[10px] font-bold uppercase">${r.model_type}</span> <span class="text-slate-400 ml-2">${r.artifacts} artifacts • ${Number(r.gpu_mins || 0).toFixed(1)}m GPU</span></div>
+                <div class="font-bold text-emerald-400">$${Number(r.cost_usd || 0).toFixed(3)} <span class="text-indigo-400 text-[10px]">(${r.ai_credits} cr)</span></div>
+              </div>`).join("") : `<div class="text-xs text-slate-500 py-4 text-center">No metered model usage yet.</div>`}
+          </div>
+          <div class="p-5 rounded-2xl bg-slate-900/70 border border-slate-800 space-y-3">
+            <h3 class="text-sm font-extrabold text-white uppercase">📜 Enterprise Audit Logs</h3>
+            ${aud.length ? aud.slice(0, 10).map(l => `
+              <div class="text-xs py-1.5 border-b border-slate-800 last:border-0 flex items-center justify-between gap-2">
+                <div><strong class="text-indigo-400">${l.action}</strong> <span class="text-slate-300">${l.resource}</span> <span class="text-slate-500">by ${l.actor_email || "system"}</span></div>
+                <span class="text-[10px] text-slate-500">${l.org_id}</span>
+              </div>`).join("") : `<div class="text-xs text-slate-500 py-4 text-center">No audit logs recorded yet.</div>`}
+          </div>
+        </div>`;
+    }
+
+    function renderDivNodes(nodes, depth) {
+      return (nodes || []).map(n => `
+        <div style="margin-left:${depth * 22}px" class="mt-1.5 p-2.5 rounded-xl bg-slate-900/90 border ${depth === 0 ? "border-indigo-500/30" : "border-slate-800"} flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div>
+            <div class="font-bold text-white">${depth > 0 ? "↳ " : "📂 "}${n.name} <span class="text-[10px] text-slate-500 font-mono ml-1">${n.storage_prefix || ""}</span></div>
+            <div class="text-[10px] text-slate-400 mt-0.5">
+              Budget Cap: <strong class="text-emerald-400">$${Number(n.rollup_budget_cap_usd).toFixed(0)}</strong> •
+              Rollup Spend: <strong class="text-amber-400">$${Number(n.rollup_used_usd).toFixed(2)}</strong> •
+              Users: <strong>${n.rollup_users}</strong> • Productions: <strong>${n.rollup_prods}</strong>
+            </div>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <button onclick="addChildDivision('${n.org_id}','${n.id}','${n.name.replace(/'/g, "")}')" class="px-2 py-1 rounded-lg bg-indigo-600/80 hover:bg-indigo-500 text-white text-[10px] font-bold">+ Child Division</button>
+            <button onclick="deleteDivision('${n.id}')" class="px-2 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/30 text-rose-400 text-[10px] font-bold">Delete</button>
+          </div>
+        </div>
+        ${(n.children || []).length ? renderDivNodes(n.children, depth + 1) : ""}
+      `).join("");
+    }
+
+    async function addTopDivision() {
+      const oid = document.getElementById("div-org-sel")?.value;
+      const name = document.getElementById("div-name-inp")?.value?.trim();
+      const cap = Number(document.getElementById("div-cap-inp")?.value || 50);
+      if (!oid || !name) return;
+      await fetch(`/api/orgs/${encodeURIComponent(oid)}/divisions`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, budget_cap_usd: cap }) });
+      await loadSummary(curEntId);
+    }
+
+    async function addChildDivision(orgId, parentId, parentName) {
+      const name = prompt(`New Child Division under "${parentName}" (e.g. Telugu Reels):`);
+      if (!name) return;
+      const cap = Number(prompt("Monthly Budget Cap (USD):", "50") || 50);
+      await fetch(`/api/orgs/${encodeURIComponent(orgId)}/divisions`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, parent_division_id: parentId, budget_cap_usd: cap }) });
+      await loadSummary(curEntId);
+    }
+
+    async function deleteDivision(divId) {
+      if (!confirm("Delete this division? Any child divisions will be promoted up one level.")) return;
+      await fetch(`/api/divisions/${encodeURIComponent(divId)}`, { method: "DELETE" });
+      await loadSummary(curEntId);
+    }
+
+    async function openNewEnterprisePrompt() {
+      const name = prompt("Enterprise Name (e.g. Acme Media Group):");
+      if (!name) return;
+      const r = await fetch("/api/enterprises", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }) });
+      if (r.ok) await boot();
+    }
+
+    async function addOrg() {
+      const name = document.getElementById("new-org-name")?.value?.trim();
+      if (!name) return;
+      const body = {
+        name,
+        domain: document.getElementById("new-org-domain")?.value?.trim() || "",
+        storage_provider: document.getElementById("new-org-storage")?.value || "r2",
+      };
+      const r = await fetch(`/api/enterprises/${encodeURIComponent(curEntId)}/orgs`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      if (r.ok) { await boot(); await loadSummary(curEntId); }
+    }
+
+    async function changeOrgStorage(orgId, prov) {
+      await fetch(`/api/orgs/${encodeURIComponent(orgId)}/storage`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ active_provider: prov }) });
+      await loadSummary(curEntId);
+    }
+
+    boot();
+  </script>
+</body>
+</html>

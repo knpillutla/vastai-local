@@ -2,6 +2,11 @@
 setlocal enabledelayedexpansion
 
 set "SCRIPT_DIR=%~dp0"
+set "VAST_SCRIPTS=%SCRIPT_DIR%services\vast-gpu-provisioner\scripts"
+set "VAST_CONFIG=%SCRIPT_DIR%config.toml"
+set "PY_CMD=python"
+where python >nul 2>&1
+if errorlevel 1 set "PY_CMD=py -3"
 set "ENV=%~1"
 set "ROLE="
 set "PHASE=%~2"
@@ -91,12 +96,12 @@ REM ============================================================================
 echo ============================================================================
 if "%ROLE%"=="" (
     if /I "%ENV%"=="prod" (
-        echo [%ENV%] PHASE: PROVISION (Video-only default, 4 workers)
+        echo [%ENV%] PHASE: PROVISION ^(Video-only default, 4 workers^)
     ) else (
-        echo [%ENV%] PHASE: PROVISION (From custom Docker image)
+        echo [%ENV%] PHASE: PROVISION ^(From custom Docker image^)
     )
 ) else (
-    echo [%ENV% %ROLE%] PHASE: PROVISION (From custom Docker image, 4 workers default)
+    echo [%ENV% %ROLE%] PHASE: PROVISION ^(From custom Docker image, 4 workers default^)
 )
 echo ============================================================================
 set "PROV_ARGS="
@@ -112,9 +117,9 @@ goto :collect_prov_args
 if /I "%ENV%"=="prod" if /I "%ROLE%"=="image" (
     call "%SCRIPT_DIR%provision_instance.bat" --env image --download-models!PROV_ARGS!
 ) else if /I "%ENV%"=="prod" if /I "%ROLE%"=="video" (
-    python "%SCRIPT_DIR%scripts\orchestrate_prod.py" --env prod!PROV_ARGS!
+    %PY_CMD% "%VAST_SCRIPTS%\orchestrate_prod.py" --config "%VAST_CONFIG%" --env prod!PROV_ARGS!
 ) else if /I "%ENV%"=="prod" (
-    python "%SCRIPT_DIR%scripts\orchestrate_prod.py" --env prod!PROV_ARGS!
+    %PY_CMD% "%VAST_SCRIPTS%\orchestrate_prod.py" --config "%VAST_CONFIG%" --env prod!PROV_ARGS!
 ) else (
     call "%SCRIPT_DIR%provision_instance.bat" --env dev!PROV_ARGS!
 )
@@ -221,12 +226,7 @@ if /I "%~1"=="--once" (
 shift
 goto :collect_deploy_args
 :run_deploy_args
-where python >nul 2>&1
-if %ERRORLEVEL% equ 0 (
-    python "%SCRIPT_DIR%scripts\deploy_api.py" --env %TARGET_ENV% --max-workers 4 %WATCH_FLAG% %EXIT_FLAG%!DEPLOY_ARGS!
-) else (
-    py -3 "%SCRIPT_DIR%scripts\deploy_api.py" --env %TARGET_ENV% --max-workers 4 %WATCH_FLAG% %EXIT_FLAG%!DEPLOY_ARGS!
-)
+%PY_CMD% "%VAST_SCRIPTS%\deploy_api.py" --config "%VAST_CONFIG%" --env %TARGET_ENV% --max-workers 4 %WATCH_FLAG% %EXIT_FLAG%!DEPLOY_ARGS!
 exit /b %errorlevel%
 
 REM ============================================================================
@@ -267,4 +267,3 @@ echo   vast.bat prod deploy
 echo   vast.bat prod deploy --keep-watching
 echo   vast.bat prod deploy --once
 echo   vast.bat dev provision --workers 1
-exit /b 1

@@ -17,10 +17,50 @@ services:
       timeout: 5s
       retries: 5
 
+  vast-gpu-provisioner:
+    build:
+      context: ./services/vast-gpu-provisioner
+      dockerfile: Dockerfile
+    container_name: vast-gpu-provisioner
+    restart: unless-stopped
+    ports:
+      - "8768:8768"
+    environment:
+      - PROVISIONER_PORT=8768
+      - ENABLE_LOCAL_IDLE_REAPER=false
+      - STORY_WORKER_URL=http://lumina-story-worker:8766
+    volumes:
+      - "./config.toml:/app/config.toml:ro"
+      - "./.vast_instance_state.json:/app/.vast_instance_state.json"
+      - "${USERPROFILE}/.ssh:/host-ssh:ro"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  lumina-gpu-provisioner:
+    build:
+      context: ./services/lumina-gpu-provisioner
+      dockerfile: Dockerfile
+    container_name: lumina-gpu-provisioner
+    restart: unless-stopped
+    depends_on:
+      vast-gpu-provisioner:
+        condition: service_healthy
+    ports:
+      - "8767:8767"
+    environment:
+      - ORCHESTRATOR_PORT=8767
+      - GPU_PROVIDERS=vast=http://vast-gpu-provisioner:8768
+      - STORY_WORKER_URL=http://lumina-story-worker:8766
+      - CONFIG_PATH=/app/config.toml
+    volumes:
+      - "./config.toml:/app/config.toml:ro"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
   lumina-story-worker:
     build:
-      context: .
-      dockerfile: Dockerfile.story
+      context: ./services/lumina-story-worker
+      dockerfile: Dockerfile
     container_name: lumina-story-worker
     restart: unless-stopped
     depends_on:
@@ -31,20 +71,483 @@ services:
     environment:
       - STORY_WORKER_PORT=8766
       - LUMINA_BASE_DIR=/data/vast-stories
+      - GPU_PROVISIONER_URL=http://lumina-gpu-provisioner:8767
+      - BILLING_SERVICE_URL=http://lumina-billing:8769
+      - ANALYTICS_SERVICE_URL=http://lumina-analytics:8770
       - DATABASE_URL=postgresql://lumina:${LUMINA_PG_PASSWORD:-lumina_studio_dev}@lumina-postgres:5432/lumina_studio
     volumes:
       - "${LUMINA_DATA_DIR:-./data/vast-stories}:/data/vast-stories"
       - "./config.toml:/app/config.toml:ro"
       - "./.vast_instance_state.json:/app/.vast_instance_state.json"
-      - "./prompts:/app/prompts"
-      - "./studio/web:/app/studio/web:ro"
+      - "./services/lumina-story-worker/prompts:/app/prompts"
     extra_hosts:
       - "host.docker.internal:host-gateway"
 
+  stripe-payments:
+    build:
+      context: ./services/stripe-payments
+      dockerfile: Dockerfile
+    container_name: stripe-payments
+    restart: unless-stopped
+    ports:
+      - "8771:8771"
+    environment:
+      - PORT=8771
+      - STRIPE_SECRET_KEY=${STRIPE_SECRET_KEY:-}
+      - STRIPE_WEBHOOK_SECRET=${STRIPE_WEBHOOK_SECRET:-}
+
+  paypal-payments:
+    build:
+      context: ./services/paypal-payments
+      dockerfile: Dockerfile
+    container_name: paypal-payments
+    restart: unless-stopped
+    ports:
+      - "8772:8772"
+    environment:
+      - PORT=8772
+      - PAYPAL_CLIENT_ID=${PAYPAL_CLIENT_ID:-}
+      - PAYPAL_CLIENT_SECRET=${PAYPAL_CLIENT_SECRET:-}
+      - PAYPAL_ENV=${PAYPAL_ENV:-sandbox}
+
+  lumina-billing:
+    build:
+      context: ./services/lumina-billing
+      dockerfile: Dockerfile
+    container_name: lumina-billing
+    restart: unless-stopped
+    depends_on:
+      lumina-postgres:
+        condition: service_healthy
+      stripe-payments:
+        condition: service_healthy
+      paypal-payments:
+        condition: service_healthy
+    ports:
+      - "8769:8769"
+    environment:
+      - PORT=8769
+      - DATABASE_URL=postgresql://lumina:${LUMINA_PG_PASSWORD:-lumina_studio_dev}@lumina-postgres:5432/lumina_studio
+      - GPU_PROVISIONER_URL=http://lumina-gpu-provisioner:8767
+      - PAYMENT_PROVIDERS=stripe=http://stripe-payments:8771,paypal=http://paypal-payments:8772
+      - CONFIG_PATH=/app/config.toml
+    volumes:
+      - "./config.toml:/app/config.toml:ro"
+
+  lumina-analytics:
+    build:
+      context: ./services/lumina-analytics
+      dockerfile: Dockerfile
+    container_name: lumina-analytics
+    restart: unless-stopped
+    depends_on:
+      lumina-postgres:
+        condition: service_healthy
+    ports:
+      - "8770:8770"
+    environment:
+      - PORT=8770
+      - DATABASE_URL=postgresql://lumina:${LUMINA_PG_PASSWORD:-lumina_studio_dev}@lumina-postgres:5432/lumina_studio
+      - GPU_PROVISIONER_URL=http://lumina-gpu-provisioner:8767
+    volumes:
+      - "${LUMINA_DATA_DIR:-./data/vast-stories}:/data/vast-stories:ro"
+
+  lumina-brand-voice:
+    build:
+      context: ./services/lumina-brand-voice
+      dockerfile: Dockerfile
+    container_name: lumina-brand-voice
+    restart: unless-stopped
+    depends_on:
+      lumina-postgres:
+        condition: service_healthy
+    ports:
+      - "8773:8773"
+    environment:
+      - PORT=8773
+      - DATABASE_URL=postgresql://lumina:${LUMINA_PG_PASSWORD:-lumina_studio_dev}@lumina-postgres:5432/lumina_studio
+      - BRAND_MEDIA_DIR=/data/vast-stories/_brand_voice
+    volumes:
+      - "${LUMINA_DATA_DIR:-./data/vast-stories}:/data/vast-stories"
+
+  lumina-publishing:
+    build:
+      context: ./services/lumina-publishing
+      dockerfile: Dockerfile
+    container_name: lumina-publishing
+    restart: unless-stopped
+    depends_on:
+      lumina-postgres:
+        condition: service_healthy
+    ports:
+      - "8774:8774"
+    environment:
+      - PORT=8774
+      - DATABASE_URL=postgresql://lumina:${LUMINA_PG_PASSWORD:-lumina_studio_dev}@lumina-postgres:5432/lumina_studio
+
+  lumina-collab:
+    build:
+      context: ./services/lumina-collab
+      dockerfile: Dockerfile
+    container_name: lumina-collab
+    restart: unless-stopped
+    depends_on:
+      lumina-postgres:
+        condition: service_healthy
+    ports:
+      - "8775:8775"
+    environment:
+      - PORT=8775
+      - DATABASE_URL=postgresql://lumina:${LUMINA_PG_PASSWORD:-lumina_studio_dev}@lumina-postgres:5432/lumina_studio
+
+  r2-storage:
+    build:
+      context: ./services/r2-storage
+      dockerfile: Dockerfile
+    container_name: r2-storage
+    restart: unless-stopped
+    ports:
+      - "8777:8777"
+    environment:
+      - PORT=8777
+      - CONFIG_PATH=/app/config.toml
+      - R2_ACCOUNT_ID=${R2_ACCOUNT_ID:-}
+      - R2_ACCESS_KEY_ID=${R2_ACCESS_KEY_ID:-}
+      - R2_SECRET_ACCESS_KEY=${R2_SECRET_ACCESS_KEY:-}
+      - R2_BUCKET=${R2_BUCKET:-}
+    volumes:
+      - "./config.toml:/app/config.toml:ro"
+
+  aws-s3-storage:
+    build:
+      context: ./services/aws-s3-storage
+      dockerfile: Dockerfile
+    container_name: aws-s3-storage
+    restart: unless-stopped
+    ports:
+      - "8778:8778"
+    environment:
+      - PORT=8778
+      - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID:-}
+      - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY:-}
+      - AWS_REGION=${AWS_REGION:-us-east-1}
+      - AWS_S3_BUCKET=${AWS_S3_BUCKET:-}
+
+  azure-blob-storage:
+    build:
+      context: ./services/azure-blob-storage
+      dockerfile: Dockerfile
+    container_name: azure-blob-storage
+    restart: unless-stopped
+    ports:
+      - "8779:8779"
+    environment:
+      - PORT=8779
+      - AZURE_STORAGE_CONNECTION_STRING=${AZURE_STORAGE_CONNECTION_STRING:-}
+      - AZURE_STORAGE_CONTAINER=${AZURE_STORAGE_CONTAINER:-lumina-media}
+
+  lumina-storage:
+    build:
+      context: ./services/lumina-storage
+      dockerfile: Dockerfile
+    container_name: lumina-storage
+    restart: unless-stopped
+    depends_on:
+      lumina-postgres:
+        condition: service_healthy
+      r2-storage:
+        condition: service_healthy
+      aws-s3-storage:
+        condition: service_healthy
+      azure-blob-storage:
+        condition: service_healthy
+    ports:
+      - "8776:8776"
+    environment:
+      - PORT=8776
+      - DATABASE_URL=postgresql://lumina:${LUMINA_PG_PASSWORD:-lumina_studio_dev}@lumina-postgres:5432/lumina_studio
+      - STORAGE_PROVIDERS=r2=http://r2-storage:8777,aws_s3=http://aws-s3-storage:8778,azure_blob=http://azure-blob-storage:8779
+
+  lumina-enterprise-portal:
+    build:
+      context: ./services/lumina-enterprise-portal
+      dockerfile: Dockerfile
+    container_name: lumina-enterprise-portal
+    restart: unless-stopped
+    depends_on:
+      lumina-postgres:
+        condition: service_healthy
+      lumina-storage:
+        condition: service_healthy
+    ports:
+      - "8780:8780"
+    environment:
+      - PORT=8780
+      - DATABASE_URL=postgresql://lumina:${LUMINA_PG_PASSWORD:-lumina_studio_dev}@lumina-postgres:5432/lumina_studio
+      - STORAGE_SERVICE_URL=http://lumina-storage:8776
+      - GPU_PROVISIONER_URL=http://lumina-gpu-provisioner:8767
+
+  lumina-repurposer:
+    build:
+      context: ./services/lumina-repurposer
+      dockerfile: Dockerfile
+    container_name: lumina-repurposer
+    restart: unless-stopped
+    depends_on:
+      lumina-postgres:
+        condition: service_healthy
+    ports:
+      - "8781:8781"
+    environment:
+      - PORT=8781
+      - LUMINA_BASE_DIR=/data/vast-stories
+      - DATABASE_URL=postgresql://lumina:${LUMINA_PG_PASSWORD:-lumina_studio_dev}@lumina-postgres:5432/lumina_studio
+    volumes:
+      - "${LUMINA_DATA_DIR:-./data/vast-stories}:/data/vast-stories"
+
+  lumina-notifications:
+    build:
+      context: ./services/lumina-notifications
+      dockerfile: Dockerfile
+    container_name: lumina-notifications
+    restart: unless-stopped
+    depends_on:
+      lumina-postgres:
+        condition: service_healthy
+    ports:
+      - "8782:8782"
+    environment:
+      - PORT=8782
+      - DATABASE_URL=postgresql://lumina:${LUMINA_PG_PASSWORD:-lumina_studio_dev}@lumina-postgres:5432/lumina_studio
+
+  lumina-auth:
+    build:
+      context: ./services/lumina-auth
+      dockerfile: Dockerfile
+    container_name: lumina-auth
+    restart: unless-stopped
+    depends_on:
+      lumina-postgres:
+        condition: service_healthy
+    ports:
+      - "8783:8783"
+    environment:
+      - PORT=8783
+      - DATABASE_URL=postgresql://lumina:${LUMINA_PG_PASSWORD:-lumina_studio_dev}@lumina-postgres:5432/lumina_studio
+
+  lumina-ingest-dub:
+    build:
+      context: ./services/lumina-ingest-dub
+      dockerfile: Dockerfile
+    container_name: lumina-ingest-dub
+    restart: unless-stopped
+    depends_on:
+      lumina-postgres:
+        condition: service_healthy
+    ports:
+      - "8784:8784"
+    environment:
+      - PORT=8784
+      - INGEST_DATA_DIR=/data/vast-stories/_ingest_dub
+      - GPU_PROVISIONER_URL=http://lumina-gpu-provisioner:8767
+      - DATABASE_URL=postgresql://lumina:${LUMINA_PG_PASSWORD:-lumina_studio_dev}@lumina-postgres:5432/lumina_studio
+    volumes:
+      - "${LUMINA_DATA_DIR:-./data/vast-stories}:/data/vast-stories"
+      - "./config.toml:/app/config.toml:ro"
+
+  lumina-footage-enhancer:
+    build:
+      context: ./services/lumina-footage-enhancer
+      dockerfile: Dockerfile
+    container_name: lumina-footage-enhancer
+    restart: unless-stopped
+    depends_on:
+      lumina-postgres:
+        condition: service_healthy
+    ports:
+      - "8785:8785"
+    environment:
+      - PORT=8785
+      - ENHANCER_DATA_DIR=/data/vast-stories/_enhancer
+      - DATABASE_URL=postgresql://lumina:${LUMINA_PG_PASSWORD:-lumina_studio_dev}@lumina-postgres:5432/lumina_studio
+    volumes:
+      - "${LUMINA_DATA_DIR:-./data/vast-stories}:/data/vast-stories"
+
+  lumina-video-router:
+    build:
+      context: ./services/lumina-video-router
+      dockerfile: Dockerfile
+    container_name: lumina-video-router
+    restart: unless-stopped
+    depends_on:
+      lumina-postgres:
+        condition: service_healthy
+    ports:
+      - "8786:8786"
+    environment:
+      - PORT=8786
+      - DATABASE_URL=postgresql://lumina:${LUMINA_PG_PASSWORD:-lumina_studio_dev}@lumina-postgres:5432/lumina_studio
+
+  lumina-personalization:
+    build:
+      context: ./services/lumina-personalization
+      dockerfile: Dockerfile
+    container_name: lumina-personalization
+    restart: unless-stopped
+    depends_on:
+      lumina-postgres:
+        condition: service_healthy
+    ports:
+      - "8787:8787"
+    environment:
+      - PORT=8787
+      - PERSONALIZATION_DATA_DIR=/data/vast-stories/_personalization
+      - DATABASE_URL=postgresql://lumina:${LUMINA_PG_PASSWORD:-lumina_studio_dev}@lumina-postgres:5432/lumina_studio
+    volumes:
+      - "${LUMINA_DATA_DIR:-./data/vast-stories}:/data/vast-stories"
+
+  lumina-marketplace:
+    build:
+      context: ./services/lumina-marketplace
+      dockerfile: Dockerfile
+    container_name: lumina-marketplace
+    restart: unless-stopped
+    depends_on:
+      lumina-postgres:
+        condition: service_healthy
+    ports:
+      - "8788:8788"
+    environment:
+      - PORT=8788
+      - DATABASE_URL=postgresql://lumina:${LUMINA_PG_PASSWORD:-lumina_studio_dev}@lumina-postgres:5432/lumina_studio
+
+  lumina-governance:
+    build:
+      context: ./services/lumina-governance
+      dockerfile: Dockerfile
+    container_name: lumina-governance
+    restart: unless-stopped
+    depends_on:
+      lumina-postgres:
+        condition: service_healthy
+    ports:
+      - "8789:8789"
+    environment:
+      - PORT=8789
+      - DATABASE_URL=postgresql://lumina:${LUMINA_PG_PASSWORD:-lumina_studio_dev}@lumina-postgres:5432/lumina_studio
+
+  lumina-cloud-media:
+    build:
+      context: ./services/lumina-cloud-media
+      dockerfile: Dockerfile
+    container_name: lumina-cloud-media
+    restart: unless-stopped
+    depends_on:
+      lumina-postgres:
+        condition: service_healthy
+    ports:
+      - "8790:8790"
+    environment:
+      - PORT=8790
+      - DATABASE_URL=postgresql://lumina:${LUMINA_PG_PASSWORD:-lumina_studio_dev}@lumina-postgres:5432/lumina_studio
+
+  lumina-room-studio:
+    build:
+      context: ./services/lumina-room-studio
+      dockerfile: Dockerfile
+    container_name: lumina-room-studio
+    restart: unless-stopped
+    depends_on:
+      lumina-postgres:
+        condition: service_healthy
+    ports:
+      - "8791:8791"
+    environment:
+      - PORT=8791
+      - ROOM_DATA_DIR=/data/vast-stories/_room_studio
+      - AMAZON_ASSOCIATE_TAG=${AMAZON_ASSOCIATE_TAG:-luminaroom-20}
+      - DATABASE_URL=postgresql://lumina:${LUMINA_PG_PASSWORD:-lumina_studio_dev}@lumina-postgres:5432/lumina_studio
+    volumes:
+      - "${LUMINA_DATA_DIR:-./data/vast-stories}:/data/vast-stories"
+      - "./config.toml:/app/config.toml:ro"
+
+  lumina-cinema-director:
+    build:
+      context: ./services/lumina-cinema-director
+      dockerfile: Dockerfile
+    container_name: lumina-cinema-director
+    restart: unless-stopped
+    depends_on:
+      lumina-postgres:
+        condition: service_healthy
+    ports:
+      - "8792:8792"
+    environment:
+      - PORT=8792
+      - CINEMA_DATA_DIR=/data/vast-stories/_cinema_director
+      - DATABASE_URL=postgresql://lumina:${LUMINA_PG_PASSWORD:-lumina_studio_dev}@lumina-postgres:5432/lumina_studio
+    volumes:
+      - "${LUMINA_DATA_DIR:-./data/vast-stories}:/data/vast-stories"
+      - "./config.toml:/app/config.toml:ro"
+
+  lumina-family:
+    build:
+      context: ./services/lumina-family
+      dockerfile: Dockerfile
+    container_name: lumina-family
+    restart: unless-stopped
+    depends_on:
+      lumina-postgres:
+        condition: service_healthy
+    ports:
+      - "8793:8793"
+    environment:
+      - PORT=8793
+      - FAMILY_DATA_DIR=/data/vast-stories/_family
+      - DATABASE_URL=postgresql://lumina:${LUMINA_PG_PASSWORD:-lumina_studio_dev}@lumina-postgres:5432/lumina_studio
+    volumes:
+      - "${LUMINA_DATA_DIR:-./data/vast-stories}:/data/vast-stories"
+      - "./config.toml:/app/config.toml:ro"
+
+  lumina-business:
+    build:
+      context: ./services/lumina-business
+      dockerfile: Dockerfile
+    container_name: lumina-business
+    restart: unless-stopped
+    depends_on:
+      lumina-postgres:
+        condition: service_healthy
+    ports:
+      - "8794:8794"
+    environment:
+      - PORT=8794
+      - BUSINESS_DATA_DIR=/data/vast-stories/_business
+      - DATABASE_URL=postgresql://lumina:${LUMINA_PG_PASSWORD:-lumina_studio_dev}@lumina-postgres:5432/lumina_studio
+    volumes:
+      - "${LUMINA_DATA_DIR:-./data/vast-stories}:/data/vast-stories"
+      - "./config.toml:/app/config.toml:ro"
+
+  lumina-gateway:
+    build:
+      context: ./services/lumina-gateway
+      dockerfile: Dockerfile
+    container_name: lumina-gateway
+    restart: unless-stopped
+    depends_on:
+      lumina-postgres:
+        condition: service_healthy
+    ports:
+      - "8080:8080"
+    environment:
+      - PORT=8080
+      - RATE_LIMIT_PER_MIN=60
+      - DATABASE_URL=postgresql://lumina:${LUMINA_PG_PASSWORD:-lumina_studio_dev}@lumina-postgres:5432/lumina_studio
+
   lumina-ui:
     build:
-      context: .
-      dockerfile: Dockerfile.ui
+      context: ./services/lumina-ui
+      dockerfile: Dockerfile
     container_name: lumina-ui
     restart: unless-stopped
     depends_on:
@@ -59,13 +562,31 @@ services:
       - LUMINA_PORT=8765
       - LUMINA_BASE_DIR=/data/vast-stories
       - STORY_WORKER_URL=http://lumina-story-worker:8766
+      - GPU_PROVISIONER_URL=http://lumina-gpu-provisioner:8767
+      - BILLING_SERVICE_URL=http://lumina-billing:8769
+      - ANALYTICS_SERVICE_URL=http://lumina-analytics:8770
+      - BRAND_VOICE_SERVICE_URL=http://lumina-brand-voice:8773
+      - PUBLISHING_SERVICE_URL=http://lumina-publishing:8774
+      - COLLAB_SERVICE_URL=http://lumina-collab:8775
+      - STORAGE_SERVICE_URL=http://lumina-storage:8776
+      - REPURPOSER_SERVICE_URL=http://lumina-repurposer:8781
+      - NOTIFICATIONS_SERVICE_URL=http://lumina-notifications:8782
+      - AUTH_SERVICE_URL=http://lumina-auth:8783
+      - INGEST_DUB_SERVICE_URL=http://lumina-ingest-dub:8784
+      - ENHANCER_SERVICE_URL=http://lumina-footage-enhancer:8785
+      - VIDEO_ROUTER_SERVICE_URL=http://lumina-video-router:8786
+      - PERSONALIZATION_SERVICE_URL=http://lumina-personalization:8787
+      - MARKETPLACE_SERVICE_URL=http://lumina-marketplace:8788
+      - GOVERNANCE_SERVICE_URL=http://lumina-governance:8789
+      - CLOUD_MEDIA_SERVICE_URL=http://lumina-cloud-media:8790
+      - CINEMA_DIRECTOR_SERVICE_URL=http://lumina-cinema-director:8792
       - DATABASE_URL=postgresql://lumina:${LUMINA_PG_PASSWORD:-lumina_studio_dev}@lumina-postgres:5432/lumina_studio
     volumes:
       - "${LUMINA_DATA_DIR:-./data/vast-stories}:/data/vast-stories"
       - "./config.toml:/app/config.toml:ro"
       - "./.vast_instance_state.json:/app/.vast_instance_state.json"
-      - "./prompts:/app/prompts"
-      - "./studio/web:/app/studio/web:ro"
+      - "./services/lumina-ui/prompts:/app/prompts"
+      - "./services/lumina-ui/studio/web:/app/studio/web:ro"
     extra_hosts:
       - "host.docker.internal:host-gateway"
 

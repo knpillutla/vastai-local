@@ -1,0 +1,560 @@
+<!doctype html>
+<html lang="en" class="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lumina Studio — AI Cinema & Documentary SaaS</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <style>
+    body { font-family: 'Inter', system-ui, -apple-system, sans-serif; background: #090A0F; color: #F1F5F9; transition: background .2s ease, color .2s ease; }
+    .glass { background: rgba(17, 20, 32, 0.84); backdrop-filter: blur(14px); border: 1px solid rgba(148, 163, 184, 0.14); }
+    .glass-hover:hover { border-color: rgba(129, 140, 248, 0.45); background: rgba(24, 28, 45, 0.92); }
+    .lumina-grad { background: linear-gradient(135deg, #6366F1 0%, #8B5CF6 50%, #F59E0B 100%); }
+    .lumina-text { background: linear-gradient(135deg, #A5B4FC 0%, #C4B5FD 50%, #FCD34D 100%); -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
+    .chip { transition: all .15s ease; }
+    .chip-active { background: rgba(99, 102, 241, 0.24); border-color: #818CF8; color: #FFFFFF; }
+    /* Collapsible Left Rail (default collapsed = 68px icon rail, expanded = 240px) */
+    #sidebar { width: 240px; transition: width .2s ease; }
+    #sidebar.collapsed { width: 68px; padding-left: 10px; padding-right: 10px; }
+    #sidebar.collapsed .side-label,
+    #sidebar.collapsed .side-section-title { display: none; }
+    #sidebar.collapsed .side-item { justify-content: center; padding-left: 0; padding-right: 0; }
+    #sidebar.collapsed #gpu-pill { justify-content: center; padding-left: 0; padding-right: 0; }
+    ::-webkit-scrollbar { width: 12px; height: 12px; }
+    ::-webkit-scrollbar-track { background: #111625; border-radius: 99px; }
+    ::-webkit-scrollbar-thumb { background: #475569; border-radius: 99px; border: 2px solid #111625; }
+    ::-webkit-scrollbar-thumb:hover { background: #6366F1; }
+
+    /* THEME 1: Studio Daylight (Default Light) */
+    html.light ::-webkit-scrollbar-track { background: #E2E8F0; border-radius: 99px; }
+    html.light ::-webkit-scrollbar-thumb { background: #94A3B8; border-radius: 99px; border: 2px solid #E2E8F0; }
+    html.light ::-webkit-scrollbar-thumb:hover { background: #4F46E5; }
+    html.light body { background: #F4F6FB; color: #0F172A; }
+    html.light .glass { background: rgba(255, 255, 255, 0.94); border-color: rgba(15, 23, 42, 0.09); box-shadow: 0 4px 20px rgba(15, 23, 42, 0.04); }
+    html.light .glass-hover:hover { border-color: rgba(99, 102, 241, 0.45); background: #FFFFFF; }
+    html.light .lumina-text { background: linear-gradient(135deg, #4F46E5 0%, #7C3AED 55%, #D97706 100%); -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
+    html.light .text-white { color: #0F172A !important; }
+    html.light .lumina-grad, html.light .lumina-grad *, html.light .bg-indigo-600, html.light .bg-indigo-600 *, html.light .bg-indigo-600\/90, html.light .bg-indigo-600\/90 * { color: #FFFFFF !important; }
+    html.light .text-slate-200, html.light .text-slate-300 { color: #334155 !important; }
+    html.light .text-slate-400 { color: #475569 !important; }
+    html.light .bg-slate-900, html.light [class*="bg-slate-900/"], html.light .bg-slate-950, html.light [class*="bg-slate-950/"] { background-color: #F8FAFC !important; color: #0F172A !important; }
+    html.light .bg-slate-800, html.light [class*="bg-slate-800/"] { background-color: #E2E8F0 !important; color: #1E293B !important; }
+    html.light .border-slate-800, html.light [class*="border-slate-800/"], html.light .border-slate-700, html.light [class*="border-slate-700/"] { border-color: #CBD5E1 !important; }
+    html.light .chip-active { background: #4F46E5 !important; border-color: #4F46E5 !important; color: #FFFFFF !important; }
+    html.light input, html.light select, html.light textarea { background-color: #FFFFFF !important; color: #0F172A !important; border-color: #CBD5E1 !important; }
+    html.light pre { background-color: #0F172A !important; color: #E2E8F0 !important; }
+
+    /* THEME 2: Editorial Warm Studio (Vox / Documentary Ivory) */
+    html.warm_paper ::-webkit-scrollbar-track { background: #E7DEC8; border-radius: 99px; }
+    html.warm_paper ::-webkit-scrollbar-thumb { background: #A8A29E; border-radius: 99px; border: 2px solid #E7DEC8; }
+    html.warm_paper ::-webkit-scrollbar-thumb:hover { background: #C2410C; }
+    html.warm_paper body { background: #FAF7F2; color: #1C1917; }
+    html.warm_paper .glass { background: rgba(255, 253, 249, 0.95); border-color: rgba(120, 113, 108, 0.16); box-shadow: 0 4px 18px rgba(28, 25, 23, 0.04); }
+    html.warm_paper .lumina-grad { background: linear-gradient(135deg, #B45309 0%, #D97706 55%, #EA580C 100%); }
+    html.warm_paper .lumina-text { background: linear-gradient(135deg, #92400E 0%, #C2410C 100%); -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
+    html.warm_paper .text-white { color: #1C1917 !important; }
+    html.warm_paper .lumina-grad, html.warm_paper .lumina-grad *, html.warm_paper .bg-indigo-600, html.warm_paper .bg-indigo-600 * { color: #FFFFFF !important; background-color: #C2410C; }
+    html.warm_paper .text-slate-200, html.warm_paper .text-slate-300 { color: #44403C !important; }
+    html.warm_paper .text-slate-400 { color: #57534E !important; }
+    html.warm_paper .bg-slate-900, html.warm_paper [class*="bg-slate-900/"], html.warm_paper .bg-slate-950, html.warm_paper [class*="bg-slate-950/"] { background-color: #F7F1E7 !important; color: #1C1917 !important; }
+    html.warm_paper .bg-slate-800, html.warm_paper [class*="bg-slate-800/"] { background-color: #E7DEC8 !important; color: #292524 !important; }
+    html.warm_paper .border-slate-800, html.warm_paper [class*="border-slate-800/"], html.warm_paper .border-slate-700, html.warm_paper [class*="border-slate-700/"] { border-color: #D6CCBA !important; }
+    html.warm_paper .chip-active { background: #C2410C !important; border-color: #C2410C !important; color: #FFFFFF !important; }
+    html.warm_paper input, html.warm_paper select, html.warm_paper textarea { background-color: #FFFFFF !important; color: #1C1917 !important; border-color: #D6CCBA !important; }
+    html.warm_paper pre { background-color: #1C1917 !important; color: #F5F5F4 !important; }
+
+    /* THEME 3: DaVinci Slate (Calibrated Post-Production Gray) */
+    html.davinci body { background: #1B1D21; color: #E5E7EB; }
+    html.davinci .glass { background: #23262C; border-color: #32363F; }
+    html.davinci .lumina-grad { background: linear-gradient(135deg, #2563EB 0%, #0EA5E9 100%); }
+    html.davinci .bg-slate-900, html.davinci .bg-slate-900\/70, html.davinci .bg-slate-900\/60 { background-color: #181A1F !important; }
+
+    /* THEME 4: Broadcast Midnight (Control Room Navy) */
+    html.midnight body { background: #061021; color: #E2E8F0; }
+    html.midnight .glass { background: rgba(11, 24, 46, 0.88); border-color: rgba(56, 189, 248, 0.16); }
+    html.midnight .lumina-grad { background: linear-gradient(135deg, #0284C7 0%, #2563EB 55%, #06B6D4 100%); }
+    html.midnight .lumina-text { background: linear-gradient(135deg, #38BDF8 0%, #818CF8 100%); -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
+  </style>
+</head>
+<body class="min-h-screen flex">
+  <!-- Collapsible Left Studio Navigation Sidebar (default: collapsed icon rail) -->
+  <aside id="sidebar" class="collapsed hidden md:flex flex-col shrink-0 glass border-r border-slate-800/80 min-h-screen sticky top-0 h-screen p-4 justify-between z-30">
+    <div class="space-y-5 overflow-y-auto overflow-x-hidden pr-0.5">
+      <div class="flex items-center justify-between gap-2">
+        <button onclick="navigate('dashboard')" title="Lumina Studio" class="side-item flex items-center gap-2.5 text-left px-1 min-w-0">
+          <div class="w-9 h-9 rounded-xl lumina-grad flex items-center justify-center shadow-lg shadow-indigo-500/25 shrink-0">
+            <i data-lucide="sparkles" class="w-5 h-5 text-white"></i>
+          </div>
+          <div class="side-label leading-tight truncate">
+            <div class="font-extrabold text-base tracking-tight lumina-text">Lumina Studio</div>
+            <div class="text-[10px] text-slate-400 font-semibold uppercase tracking-widest">AI Cinema SaaS</div>
+          </div>
+        </button>
+      </div>
+
+      <!-- Collapse / Expand Toggle Button -->
+      <button onclick="toggleSidebar()" title="Expand / Collapse Menu" class="side-item w-full px-2.5 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs font-semibold flex items-center gap-2 text-slate-400 hover:text-indigo-500 transition">
+        <i id="sidebar-toggle-icon" data-lucide="panel-left-open" class="w-4 h-4 shrink-0"></i>
+        <span class="side-label">Collapse Menu</span>
+      </button>
+
+      <!-- Main Workspace Menu -->
+      <div class="space-y-1">
+        <div class="side-section-title text-[10px] font-bold uppercase tracking-wider text-slate-400 px-2.5 mb-1.5">Workspace</div>
+        <button id="side-dashboard" onclick="navigate('dashboard')" title="Dashboard" class="side-btn side-item w-full px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
+          <i data-lucide="layout-dashboard" class="w-4 h-4 shrink-0"></i><span class="side-label" data-i18n="nav_dashboard">Dashboard</span>
+        </button>
+        <button id="side-create" onclick="navigate('create')" title="New Production" class="side-btn side-item w-full px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
+          <i data-lucide="clapperboard" class="w-4 h-4 shrink-0"></i><span class="side-label" data-i18n="nav_create">New Production</span>
+        </button>
+        <button id="side-ask_producer" onclick="navigate('ask_producer')" title="Ask Lumina AI Producer — Upload Photos/Videos/News URLs &amp; Launch Productions" class="side-btn side-item w-full px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
+          <i data-lucide="sparkles" class="w-4 h-4 text-fuchsia-400 shrink-0"></i><span class="side-label">Ask Lumina Producer</span>
+        </button>
+        <button id="side-cinema_director" onclick="navigate('cinema_director')" title="Cinema Director (Pro Filmmaker Suite): Screenplay Shot List, Art Department Lookbook, Multi-Take Auditioning &amp; DaVinci/Premiere XML Export" class="side-btn side-item w-full px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
+          <i data-lucide="film" class="w-4 h-4 text-amber-400 shrink-0"></i><span class="side-label">Cinema Director (Pro)</span>
+        </button>
+        <button id="side-templates" onclick="navigate('templates')" title="Blueprint Template Gallery &amp; UGC Product Ad Studio" class="side-btn side-item w-full px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
+          <i data-lucide="layout-grid" class="w-4 h-4 shrink-0"></i><span class="side-label">Templates &amp; UGC Ads</span>
+        </button>
+        <button id="side-workflow" onclick="navigate('workflow')" title="Live Workflow" class="side-btn side-item w-full px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
+          <i data-lucide="git-branch" class="w-4 h-4 shrink-0"></i><span class="side-label" data-i18n="nav_workflow">Live Workflow</span>
+        </button>
+        <button id="side-timeline" onclick="navigate('timeline')" title="Timeline Studio" class="side-btn side-item w-full px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
+          <i data-lucide="scissors" class="w-4 h-4 shrink-0"></i><span class="side-label" data-i18n="nav_timeline">Timeline Studio</span>
+        </button>
+        <button id="side-references" onclick="navigate('references')" title="Reference Library (Cast & Characters)" class="side-btn side-item w-full px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
+          <i data-lucide="users" class="w-4 h-4 shrink-0"></i><span class="side-label">Reference Library</span>
+        </button>
+        <button id="side-images" onclick="navigate('images')" title="Image Studio (Prompt & All Styles)" class="side-btn side-item w-full px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
+          <i data-lucide="image-plus" class="w-4 h-4 shrink-0"></i><span class="side-label">Image Studio</span>
+        </button>
+        <button id="side-music" onclick="navigate('music')" title="Music Studio (Suno World & Genre Music)" class="side-btn side-item w-full px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
+          <i data-lucide="music" class="w-4 h-4 shrink-0"></i><span class="side-label">Music Studio</span>
+        </button>
+        <button id="side-dubbing" onclick="navigate('dubbing')" title="Multi-Language Dubbing & Channel Distribution" class="side-btn side-item w-full px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
+          <i data-lucide="languages" class="w-4 h-4 shrink-0"></i><span class="side-label">Dubbing &amp; Publish</span>
+        </button>
+        <button id="side-ingest_dub" onclick="navigate('ingest_dub')" title="Upload Audio/Video → Auto-Script → New Video or Lip-Sync Dubbing" class="side-btn side-item w-full px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
+          <i data-lucide="file-audio-2" class="w-4 h-4 text-fuchsia-400 shrink-0"></i><span class="side-label">Audio/Video → Script &amp; Dub</span>
+        </button>
+        <button id="side-enhancer" onclick="navigate('enhancer')" title="Upload Any Video, Photo, or Audio &amp; Auto-Enhance (Weddings, Slow-Mo, Color Grade, Audio Polish)" class="side-btn side-item w-full px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
+          <i data-lucide="wand-2" class="w-4 h-4 text-amber-400 shrink-0"></i><span class="side-label">Media &amp; Footage Enhancer</span>
+        </button>
+        <button id="side-platform_hub" onclick="navigate('platform_hub')" title="AI Platform Hub: Multi-Model Video Router, Digital Twins &amp; CSV Bulk, Marketplace &amp; White-Label, Approvals &amp; C2PA, Cloud Photos" class="side-btn side-item w-full px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
+          <i data-lucide="rocket" class="w-4 h-4 text-emerald-400 shrink-0"></i><span class="side-label">AI Platform Hub</span>
+        </button>
+        <a href="/mobile" target="_blank" title="Open Dedicated Mobile Quick-Capture UI (/mobile)" class="side-btn side-item w-full px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
+          <i data-lucide="smartphone" class="w-4 h-4 text-pink-400 shrink-0"></i><span class="side-label">Mobile Quick-Capture ↗</span>
+        </a>
+        <button id="side-channels" onclick="navigate('channels')" title="Channels & Publishing" class="side-btn side-item w-full px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
+          <i data-lucide="radio" class="w-4 h-4 shrink-0"></i><span class="side-label">Channels</span>
+        </button>
+        <button id="side-status" onclick="navigate('status')" title="Infrastructure Status" class="side-btn side-item w-full px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
+          <i data-lucide="activity" class="w-4 h-4 shrink-0"></i><span class="side-label">System Status</span>
+        </button>
+        <button id="side-benchmarks" onclick="navigate('benchmarks')" title="Cost & ETA Benchmarks (PostgreSQL)" class="side-btn side-item w-full px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
+          <i data-lucide="bar-chart-3" class="w-4 h-4 shrink-0"></i><span class="side-label">Cost &amp; Benchmarks</span>
+        </button>
+        <button id="side-billing" onclick="navigate('billing',{billingTab:'overview'})" title="Billing, Add Credits (Stripe / PayPal) &amp; Balance" class="side-btn side-item w-full px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
+          <i data-lucide="credit-card" class="w-4 h-4 shrink-0"></i><span class="side-label">Billing &amp; Credits</span>
+        </button>
+        <button id="side-estimator" onclick="navigate('estimator')" title="AI Credit Estimator &amp; Pack Planner (15s–2m, 720p/1080p/4K)" class="side-btn side-item w-full px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
+          <i data-lucide="calculator" class="w-4 h-4 shrink-0"></i><span class="side-label">Credit Estimator</span>
+        </button>
+        <button id="side-usage" onclick="navigate('billing',{billingTab:'usage'})" title="Hourly, Daily &amp; Weekly Usage Analytics" class="side-btn side-item w-full px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
+          <i data-lucide="trending-up" class="w-4 h-4 shrink-0"></i><span class="side-label">Usage Analytics</span>
+        </button>
+        <button id="side-brand" onclick="navigate('brand')" title="Org Brand Kit, Voice Cloning &amp; SFX Library" class="side-btn side-item w-full px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
+          <i data-lucide="palette" class="w-4 h-4 shrink-0"></i><span class="side-label">Brand Kit &amp; Voices</span>
+        </button>
+        <button id="side-scheduler" onclick="navigate('scheduler')" title="Multi-Platform Social Scheduler (YouTube, TikTok, Reels)" class="side-btn side-item w-full px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
+          <i data-lucide="calendar-clock" class="w-4 h-4 shrink-0"></i><span class="side-label">Social Scheduler</span>
+        </button>
+        <button id="side-enterprise" onclick="navigate('enterprise')" title="Client Review Links, Approvals, API Keys, Webhooks &amp; Audit Logs" class="side-btn side-item w-full px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
+          <i data-lucide="shield-check" class="w-4 h-4 shrink-0"></i><span class="side-label">Enterprise Hub</span>
+        </button>
+        <button id="side-trash" onclick="navigate('trash')" title="Deleted Items (7-Day Trash)" class="side-btn side-item w-full px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
+          <i data-lucide="trash-2" class="w-4 h-4 shrink-0"></i><span class="side-label">Deleted Items</span>
+        </button>
+      </div>
+
+      <!-- Quick Production Studios -->
+      <div class="space-y-1">
+        <div class="side-section-title text-[10px] font-bold uppercase tracking-wider text-slate-400 px-2.5 mb-1.5">Studios</div>
+        <button onclick="navigate('create',{createTab:'documentary'})" title="Documentaries" class="side-item w-full px-3 py-2 rounded-lg text-xs font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
+          <i data-lucide="globe-2" class="w-4 h-4 text-indigo-400 shrink-0"></i><span class="side-label" data-i18n="tab_documentary">Documentaries</span>
+        </button>
+        <button onclick="navigate('create',{createTab:'webseries'})" title="Web Series" class="side-item w-full px-3 py-2 rounded-lg text-xs font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
+          <i data-lucide="users" class="w-4 h-4 text-violet-400 shrink-0"></i><span class="side-label" data-i18n="tab_webseries">Web Series</span>
+        </button>
+        <button onclick="navigate('create',{createTab:'skit'})" title="Skits & Short Films" class="side-item w-full px-3 py-2 rounded-lg text-xs font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
+          <i data-lucide="laugh" class="w-4 h-4 text-amber-400 shrink-0"></i><span class="side-label" data-i18n="tab_skit">Skits & Short Films</span>
+        </button>
+        <button onclick="navigate('create',{createTab:'music'})" title="Music & Dance" class="side-item w-full px-3 py-2 rounded-lg text-xs font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
+          <i data-lucide="music" class="w-4 h-4 text-emerald-400 shrink-0"></i><span class="side-label" data-i18n="tab_music">Music & Dance</span>
+        </button>
+        <button onclick="navigate('create',{createTab:'concert'})" title="Concerts / Psytrance" class="side-item w-full px-3 py-2 rounded-lg text-xs font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
+          <i data-lucide="sparkles" class="w-4 h-4 text-pink-400 shrink-0"></i><span class="side-label" data-i18n="tab_concert">Concerts / Psytrance</span>
+        </button>
+        <button onclick="navigate('create',{createTab:'devotional'})" title="Devotional & Mythology" class="side-item w-full px-3 py-2 rounded-lg text-xs font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
+          <i data-lucide="flame" class="w-4 h-4 text-orange-400 shrink-0"></i><span class="side-label" data-i18n="tab_devotional">Devotional & Mythology</span>
+        </button>
+        <button onclick="navigate('create',{createTab:'podcast'})" title="AI Video Podcasts" class="side-item w-full px-3 py-2 rounded-lg text-xs font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
+          <i data-lucide="mic" class="w-4 h-4 text-sky-400 shrink-0"></i><span class="side-label">Podcasts</span>
+        </button>
+        <button onclick="navigate('create',{createTab:'product_review'})" title="Product Reviews (On-Camera &amp; Faceless Hands-Only)" class="side-item w-full px-3 py-2 rounded-lg text-xs font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
+          <i data-lucide="package-check" class="w-4 h-4 text-emerald-400 shrink-0"></i><span class="side-label">Product Reviews</span>
+        </button>
+        <button onclick="navigate('create',{createTab:'advertising'})" title="Advertising &amp; Commercials" class="side-item w-full px-3 py-2 rounded-lg text-xs font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
+          <i data-lucide="megaphone" class="w-4 h-4 text-rose-400 shrink-0"></i><span class="side-label">Advertising</span>
+        </button>
+        <button onclick="navigate('create',{createTab:'diy'})" title="DIY &amp; How-To Tutorials" class="side-item w-full px-3 py-2 rounded-lg text-xs font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
+          <i data-lucide="wrench" class="w-4 h-4 text-amber-400 shrink-0"></i><span class="side-label">DIY &amp; How-To</span>
+        </button>
+        <button onclick="navigate('create',{createTab:'training_hr'})" title="Corporate Training &amp; HR Onboarding" class="side-item w-full px-3 py-2 rounded-lg text-xs font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
+          <i data-lucide="graduation-cap" class="w-4 h-4 text-indigo-400 shrink-0"></i><span class="side-label">Training &amp; HR</span>
+        </button>
+        <button onclick="navigate('create',{createTab:'real_estate'})" title="Real Estate &amp; Property Tours" class="side-item w-full px-3 py-2 rounded-lg text-xs font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
+          <i data-lucide="building-2" class="w-4 h-4 text-emerald-400 shrink-0"></i><span class="side-label">Real Estate</span>
+        </button>
+        <button onclick="navigate('create',{createTab:'explainer'})" title="SaaS Explainers &amp; Sales Pitch" class="side-item w-full px-3 py-2 rounded-lg text-xs font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
+          <i data-lucide="presentation" class="w-4 h-4 text-violet-400 shrink-0"></i><span class="side-label">SaaS &amp; Sales Pitch</span>
+        </button>
+        <button onclick="navigate('create',{createTab:'news_briefing'})" title="News Anchor &amp; Market Briefings" class="side-item w-full px-3 py-2 rounded-lg text-xs font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
+          <i data-lucide="newspaper" class="w-4 h-4 text-sky-400 shrink-0"></i><span class="side-label">News &amp; Briefings</span>
+        </button>
+        <button onclick="navigate('create',{createTab:'education'})" title="Education &amp; Micro-Lessons" class="side-item w-full px-3 py-2 rounded-lg text-xs font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
+          <i data-lucide="book-open" class="w-4 h-4 text-teal-400 shrink-0"></i><span class="side-label">Education</span>
+        </button>
+        <button onclick="navigate('create',{createTab:'virtual_teacher'})" title="Virtual Teacher &amp; Classroom Lessons" class="side-item w-full px-3 py-2 rounded-lg text-xs font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
+          <i data-lucide="user-check" class="w-4 h-4 text-cyan-400 shrink-0"></i><span class="side-label">Virtual Teacher</span>
+        </button>
+        <button onclick="navigate('create',{createTab:'tutoring'})" title="1-on-1 Tutoring &amp; Exam Prep" class="side-item w-full px-3 py-2 rounded-lg text-xs font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
+          <i data-lucide="pencil-ruler" class="w-4 h-4 text-lime-400 shrink-0"></i><span class="side-label">Tutoring &amp; Exam Prep</span>
+        </button>
+        <button onclick="navigate('create',{createTab:'tutorial'})" title="Step-by-Step Software &amp; App Tutorials" class="side-item w-full px-3 py-2 rounded-lg text-xs font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
+          <i data-lucide="monitor-play" class="w-4 h-4 text-blue-400 shrink-0"></i><span class="side-label">Tutorials &amp; How-To</span>
+        </button>
+        <button onclick="navigate('create',{createTab:'tech_training'})" title="Technical &amp; Engineering Training" class="side-item w-full px-3 py-2 rounded-lg text-xs font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
+          <i data-lucide="cpu" class="w-4 h-4 text-orange-400 shrink-0"></i><span class="side-label">Technical Training</span>
+        </button>
+        <button onclick="navigate('create',{createTab:'event_film'})" title="Weddings, Celebrations &amp; Event Films" class="side-item w-full px-3 py-2 rounded-lg text-xs font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
+          <i data-lucide="heart" class="w-4 h-4 text-pink-400 shrink-0"></i><span class="side-label">Weddings &amp; Events</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Bottom Channel & GPU Card -->
+    <div class="space-y-2.5 pt-3 border-t border-slate-800/80">
+      <button onclick="openChannelModal()" title="Connect Channel" class="side-item w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs font-semibold flex items-center gap-2 hover:border-indigo-400 transition">
+        <i data-lucide="plug" class="w-4 h-4 text-indigo-400 shrink-0"></i><span class="side-label" data-i18n="connect_channel">Connect Channel</span>
+      </button>
+      <div id="autoscaler-pill" class="px-2.5 py-2 rounded-xl text-[11px] bg-slate-900/90 border border-slate-800 text-slate-300 space-y-1.5 side-label">
+        <div class="flex items-center justify-between gap-1.5">
+          <span id="autoscaler-label" class="font-semibold truncate">⚡ Autoscaler: Checking...</span>
+          <button id="autoscaler-btn" onclick="autoscalerAction('pause')" class="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-indigo-600 text-[10px] font-bold text-slate-200 transition shrink-0">Pause</button>
+        </div>
+        <div id="autoscaler-sub" class="hidden text-[10px] text-amber-400 flex items-center justify-between gap-1"></div>
+      </div>
+      <div id="gpu-pill" title="GPU Status" class="flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-medium bg-slate-900 border border-slate-800 text-slate-400">
+        <span id="gpu-dot" class="w-2.5 h-2.5 rounded-full bg-slate-500 shrink-0"></span>
+        <span id="gpu-label" class="side-label truncate">Checking GPU...</span>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Right Main Column (Top Bar + Content) -->
+  <div class="flex-1 flex flex-col min-w-0">
+    <header class="sticky top-0 z-40 glass border-b border-slate-800/80 px-4 py-2 flex flex-wrap items-center justify-between gap-2.5">
+      <div class="flex items-center gap-2 shrink-0">
+        <span class="md:hidden font-extrabold text-base lumina-text">Lumina Studio</span>
+        <div class="hidden md:flex items-center gap-2 text-xs text-slate-400">
+          <span class="px-2 py-0.5 rounded-md bg-indigo-500/15 text-indigo-500 font-semibold">Pro SaaS Workspace</span>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2 min-w-0">
+        <!-- Live Balance, AI Credits & Burn Rate Pill -->
+        <button id="top-wallet-pill" onclick="openBillingModal()" title="Available Balance, Equivalent AI Credits &amp; Multi-Provider Top-Up (Vast.ai, Gemini, fal.ai, Suno)" class="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-emerald-500/40 hover:border-emerald-400 text-xs font-semibold flex items-center gap-2 transition shadow-sm">
+          <span class="text-emerald-400 font-extrabold" id="top-wallet-usd">$--.--</span>
+          <span class="text-slate-600">•</span>
+          <span class="text-indigo-400 font-bold" id="top-wallet-credits">-- cr</span>
+          <span id="top-wallet-rate" class="hidden md:inline px-1.5 py-0.5 rounded bg-slate-800 text-[10px] font-bold text-slate-300">$0.00/hr</span>
+        </button>
+        <!-- Notifications Bell -->
+        <button id="top-notif-btn" onclick="openNotificationsModal()" title="Notifications &amp; Alerts (lumina-notifications)" class="relative p-1.5 rounded-lg bg-slate-900 border border-slate-700/80 hover:border-indigo-500 text-slate-200 transition">
+          <i data-lucide="bell" class="w-4 h-4"></i>
+          <span id="top-notif-badge" class="hidden absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-rose-500 text-white text-[9px] font-extrabold flex items-center justify-center">0</span>
+        </button>
+        <button id="ask-lumina-btn" onclick="toggleAskLumina()" title="Ask Lumina AI Producer, Visual Critic &amp; Prompt Assistant" class="px-3 py-1.5 rounded-lg lumina-grad hover:opacity-95 text-white text-xs font-bold flex items-center gap-1.5 shadow-md shadow-indigo-500/20 transition">
+          <i data-lucide="sparkles" class="w-3.5 h-3.5"></i>
+          <span>Ask Lumina</span>
+        </button>
+        <button id="top-refresh-btn" onclick="refreshCurrentView()" title="Refresh current view in place (keeps sidebar, scroll & filters)" class="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700/80 hover:border-indigo-500 text-slate-200 text-xs font-semibold flex items-center gap-1.5 transition">
+          <i data-lucide="refresh-cw" class="w-3.5 h-3.5 text-indigo-400"></i>
+          <span class="hidden sm:inline">Refresh</span>
+        </button>
+        <!-- Pro Studio Theme Picker -->
+        <select id="theme-select" onchange="setTheme(this.value)" title="Studio Theme" class="bg-slate-900 border border-slate-700/80 text-slate-200 text-xs rounded-lg px-2.5 py-1.5 focus:outline-none focus:border-indigo-500">
+          <option value="light">☀️ Studio Daylight (Default)</option>
+          <option value="warm_paper">📜 Editorial Warm (Vox)</option>
+          <option value="davinci">🎬 DaVinci Slate (Grading)</option>
+          <option value="midnight">🌌 Broadcast Midnight</option>
+          <option value="obsidian">🌙 Cinema Obsidian (Dark)</option>
+        </select>
+
+        <!-- Global UI Language Switcher -->
+        <select id="locale-select" onchange="setLocale(this.value)" class="bg-slate-900 border border-slate-700/80 text-slate-200 text-xs rounded-lg px-2.5 py-1.5 focus:outline-none focus:border-indigo-500">
+        </select>
+
+        <!-- Google Sign-In / User Profile -->
+        <div id="auth-area"></div>
+      </div>
+    </header>
+
+    <!-- Main Content Container (Full-Width Widescreen) -->
+    <main id="app-root" class="flex-1 w-full min-w-0 overflow-x-hidden px-4 py-3"></main>
+  </div>
+
+  <!-- Ask Lumina Right-Side AI Copilot Drawer -->
+  <aside id="ask-lumina-drawer" class="hidden fixed top-0 right-0 bottom-0 z-50 w-full max-w-[430px] bg-slate-950 border-l border-slate-700/80 shadow-2xl flex flex-col">
+    <div class="px-4 py-3 border-b border-slate-800 flex items-center justify-between gap-2 bg-slate-900/80">
+      <div class="flex items-center gap-2">
+        <div class="w-7 h-7 rounded-lg lumina-grad flex items-center justify-center"><i data-lucide="sparkles" class="w-4 h-4 text-white"></i></div>
+        <div>
+          <div class="text-xs font-extrabold text-white">Ask Lumina AI</div>
+          <div id="ask-lumina-ctx-badge" class="text-[10px] text-indigo-400 truncate max-w-[240px]">Producer • Critic • Prompt Engineer</div>
+        </div>
+      </div>
+      <div class="flex items-center gap-1.5">
+        <button type="button" onclick="clearAskLumina()" title="Clear chat history" class="px-2 py-1 rounded-md text-[10px] font-semibold bg-slate-800 text-slate-300 hover:bg-slate-700">Clear</button>
+        <button type="button" onclick="toggleAskLumina(false)" title="Close Ask Lumina" class="p-1 rounded-md text-slate-400 hover:text-white"><i data-lucide="x" class="w-4 h-4"></i></button>
+      </div>
+    </div>
+    <div id="ask-lumina-chips" class="px-3.5 py-2 border-b border-slate-800/80 bg-slate-900/40 flex flex-wrap gap-1.5"></div>
+    <div id="ask-lumina-messages" class="flex-1 overflow-y-auto p-3.5 space-y-3 text-xs"></div>
+    <div class="p-3 border-t border-slate-800 bg-slate-900/70 space-y-2">
+      <div class="flex items-center gap-1.5">
+        <label class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[10px] font-bold text-slate-200 cursor-pointer shrink-0">📎 Photo/Video
+          <input id="ask-drawer-file" type="file" accept="image/*,video/*" class="hidden" onchange="document.getElementById('ask-drawer-attach-lbl').textContent=this.files?.[0]?.name||''" />
+        </label>
+        <input id="ask-drawer-news" type="text" placeholder="Optional News URL..." class="flex-1 bg-slate-950 border border-slate-700/80 rounded-lg px-2 py-1 text-[10px] text-white" />
+        <button type="button" onclick="planProductionFromDrawer()" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-extrabold shrink-0">🚀 Plan</button>
+      </div>
+      <div id="ask-drawer-attach-lbl" class="text-[10px] text-emerald-400 truncate"></div>
+      <div class="flex items-end gap-2">
+        <textarea id="ask-lumina-input" rows="2" onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();sendAskLumina();}" placeholder="Ask anything — evaluate this video, fact-check script, or describe a video to produce..." class="flex-1 bg-slate-950 border border-slate-700/80 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-indigo-500 resize-none"></textarea>
+        <button id="ask-lumina-send" type="button" onclick="sendAskLumina()" class="px-3.5 py-2 rounded-xl lumina-grad hover:opacity-95 text-white text-xs font-bold shrink-0">Send</button>
+      </div>
+      <div class="flex items-center justify-between text-[10px] text-slate-400">
+        <label class="flex items-center gap-1.5 cursor-pointer">
+          <input id="ask-lumina-visuals" type="checkbox" checked class="accent-indigo-500 w-3 h-3" />
+          <span>Auto-inspect video frames when evaluating</span>
+        </label>
+        <span>Gemini 2.5 Flash</span>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Auth Modal (Google Sign-In / Sign-Up) -->
+  <div id="auth-modal" class="hidden fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="glass rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-700/60">
+      <div class="flex items-center justify-between mb-4">
+        <div class="flex items-center gap-2.5">
+          <div class="w-8 h-8 rounded-lg lumina-grad flex items-center justify-center"><i data-lucide="sparkles" class="w-4 h-4 text-white"></i></div>
+          <h3 class="text-lg font-bold">Welcome to Lumina Studio</h3>
+        </div>
+        <button onclick="closeAuthModal()" class="text-slate-400 hover:text-white"><i data-lucide="x" class="w-5 h-5"></i></button>
+      </div>
+      <p class="text-sm text-slate-400 mb-5">Sign in with Google to sync your multi-language channels, cloud presets, and subscription workspace.</p>
+      <div id="google-gsi-btn" class="mb-4 flex justify-center"></div>
+      <button onclick="quickGoogleSignIn()" class="w-full py-2.5 px-4 rounded-xl bg-white text-slate-900 font-semibold text-sm flex items-center justify-center gap-3 hover:bg-slate-100 transition shadow-md">
+        <svg class="w-5 h-5" viewBox="0 0 24 24"><path fill="#4285F4" d="M23.745 12.27c0-.79-.07-1.54-.19-2.27h-11.3v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"/><path fill="#34A853" d="M12.255 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96h-3.98v3.09C3.515 21.3 7.565 24 12.255 24z"/><path fill="#FBBC05" d="M5.525 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62h-3.98a11.86 11.86 0 000 10.76l3.98-3.09z"/><path fill="#EA4335" d="M12.255 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C18.205 1.19 15.495 0 12.255 0c-4.69 0-8.74 2.7-10.71 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"/></svg>
+        Continue with Google Account
+      </button>
+      <div class="mt-4 pt-4 border-t border-slate-800">
+        <label class="block text-xs text-slate-400 mb-1.5">Or quick local creator email</label>
+        <div class="flex gap-2">
+          <input id="quick-email" type="email" placeholder="creator@luminastudio.ai" class="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-indigo-500" />
+          <button onclick="quickGoogleSignIn(document.getElementById('quick-email').value)" class="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-sm font-semibold">Go</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Connect Channel Modal -->
+  <div id="channel-modal" class="hidden fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="glass rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-700/60">
+      <div class="flex items-center justify-between mb-4">
+        <h3 class="text-lg font-bold">Connect Publishing Channel</h3>
+        <button onclick="closeChannelModal()" class="text-slate-400 hover:text-white"><i data-lucide="x" class="w-5 h-5"></i></button>
+      </div>
+      <div class="space-y-3">
+        <div>
+          <label class="text-xs text-slate-400 block mb-1">Platform</label>
+          <select id="ch-platform" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm">
+            <option value="youtube">YouTube</option>
+            <option value="instagram">Instagram</option>
+            <option value="facebook">Facebook</option>
+            <option value="tiktok">TikTok</option>
+          </select>
+        </div>
+        <div>
+          <label class="text-xs text-slate-400 block mb-1">Channel Name</label>
+          <input id="ch-name" placeholder="e.g. World Wonders Telugu" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm" />
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="text-xs text-slate-400 block mb-1">Handle</label>
+            <input id="ch-handle" placeholder="@WorldWonders" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm" />
+          </div>
+          <div>
+            <label class="text-xs text-slate-400 block mb-1">Primary Language</label>
+            <input id="ch-lang" value="Telugu" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm" />
+          </div>
+        </div>
+        <button onclick="submitChannel()" class="w-full mt-2 py-2.5 rounded-xl lumina-grad font-semibold text-sm text-white shadow-lg">Connect Channel</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Artifact Lightbox Modal (Cinema Viewer with Prev/Next, Tweak, Model, Chain, Delete & Recreate) -->
+  <style>
+    #lb-stage-wrap:fullscreen { background: #000 !important; padding: 12px !important; }
+    #lb-stage-wrap:fullscreen #lb-media-host,
+    #lb-stage-wrap:fullscreen #lb-img-wrap,
+    #lb-stage-wrap:fullscreen #lb-active-media { max-height: 96vh !important; max-width: 96vw !important; }
+  </style>
+  <div id="lightbox-modal" class="hidden fixed inset-0 z-[60] bg-black/85 backdrop-blur-md flex items-center justify-center p-4">
+    <div class="bg-[#0F131D] text-slate-100 rounded-2xl max-w-5xl w-full border border-slate-700/80 shadow-2xl overflow-hidden flex flex-col max-h-[94vh]">
+      <!-- Top Header Controls -->
+      <div class="px-5 py-3.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+        <div id="lb-title" style="color:#ffffff !important" class="font-bold text-sm truncate">Artifact</div>
+        <div class="flex flex-wrap items-center gap-2">
+          <button onclick="lightboxStep(-1)" class="px-3 py-1.5 rounded-lg bg-white text-slate-900 font-semibold text-xs hover:bg-slate-200">&lsaquo; Prev</button>
+          <button onclick="lightboxStep(1)" class="px-3 py-1.5 rounded-lg bg-white text-slate-900 font-semibold text-xs hover:bg-slate-200">Next &rsaquo;</button>
+          <button onclick="lightboxFullscreen()" class="px-3 py-1.5 rounded-lg bg-white text-slate-900 font-semibold text-xs hover:bg-slate-200">Full screen</button>
+          <a id="lb-download" href="#" download class="px-3 py-1.5 rounded-lg bg-white text-slate-900 font-semibold text-xs hover:bg-slate-200">Download</a>
+          <button onclick="lightboxDeleteOnly()" class="px-3 py-1.5 rounded-lg bg-white text-rose-600 font-semibold text-xs hover:bg-rose-50">Delete</button>
+          <button onclick="closeLightbox()" class="px-3 py-1.5 rounded-lg bg-white text-slate-900 font-semibold text-xs hover:bg-slate-200">&times; Close</button>
+        </div>
+      </div>
+
+      <!-- Prompt Tweak + Model + Chain + Delete & Recreate Bar -->
+      <div class="px-5 py-3 border-b border-slate-800 bg-[#141926] flex flex-wrap items-center gap-2.5">
+        <input id="lb-tweak" placeholder="Optional prompt / motion tweak (e.g. slower smooth camera sweep, brighter daylight, unobstructed landmark)" class="flex-1 min-w-[220px] bg-[#0B0E17] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-indigo-400" />
+        <select id="lb-model" class="bg-[#0B0E17] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white"></select>
+        <select id="lb-chain" class="bg-[#0B0E17] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white">
+          <option value="on" selected>Chain: ON (Default)</option>
+          <option value="off">Chain: OFF</option>
+        </select>
+        <button onclick="lightboxDeleteAndRecreate()" class="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center gap-1.5">
+          <span>&#8635;</span> Delete &amp; recreate
+        </button>
+      </div>
+
+      <!-- Media Stage with Floating Left / Right Arrows -->
+      <div id="lb-stage-wrap" class="relative flex-1 bg-black/90 flex items-center justify-center p-4 min-h-[400px] overflow-hidden">
+        <button onclick="lightboxStep(-1)" title="Previous Artifact (Left Arrow)" style="background:rgba(15,23,42,0.88);color:#ffffff !important" class="absolute left-4 z-10 w-11 h-11 rounded-full border border-white/30 hover:bg-indigo-600 flex items-center justify-center text-xl font-bold shadow-lg transition">&lsaquo;</button>
+        <div id="lb-media-host" class="w-full flex items-center justify-center max-h-[66vh]"></div>
+        <button onclick="lightboxStep(1)" title="Next Artifact (Right Arrow)" style="background:rgba(15,23,42,0.88);color:#ffffff !important" class="absolute right-4 z-10 w-11 h-11 rounded-full border border-white/30 hover:bg-indigo-600 flex items-center justify-center text-xl font-bold shadow-lg transition">&rsaquo;</button>
+      </div>
+      <!-- Prompt & Scene Reference Bar -->
+      <div id="lb-prompt-bar" class="hidden px-5 py-2.5 border-t border-slate-800 bg-[#141926] text-xs text-slate-300 leading-relaxed max-h-28 overflow-y-auto"></div>
+    </div>
+  </div>
+
+  <!-- Reference Character Lightbox Modal (View, Edit Tags/Series, Prev/Next, Delete) -->
+  <div id="ref-lightbox-modal" class="hidden fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4">
+    <div class="bg-[#0F131D] text-slate-100 rounded-2xl max-w-4xl w-full border border-slate-700/80 shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
+      <div class="px-5 py-3.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+        <div id="rlb-title" class="font-bold text-sm text-white truncate">Character</div>
+        <div class="flex items-center gap-2">
+          <button onclick="refLightboxStep(-1)" class="px-3 py-1.5 rounded-lg bg-white text-slate-900 font-semibold text-xs hover:bg-slate-200">&lsaquo; Prev</button>
+          <button onclick="refLightboxStep(1)" class="px-3 py-1.5 rounded-lg bg-white text-slate-900 font-semibold text-xs hover:bg-slate-200">Next &rsaquo;</button>
+          <button onclick="refLightboxDelete()" class="px-3 py-1.5 rounded-lg bg-white text-rose-600 font-semibold text-xs hover:bg-rose-50">Delete</button>
+          <button onclick="closeRefLightbox()" class="px-3 py-1.5 rounded-lg bg-white text-slate-900 font-semibold text-xs hover:bg-slate-200">&times; Close</button>
+        </div>
+      </div>
+      <div class="px-5 py-3 border-b border-slate-800 bg-[#141926] grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+        <input id="rlb-name" placeholder="Character Name" class="sm:col-span-3 bg-[#0B0E17] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white" />
+        <input id="rlb-series" placeholder="Web Series (optional)" class="sm:col-span-3 bg-[#0B0E17] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white" />
+        <input id="rlb-tags" placeholder="Tags (comma-separated)" class="sm:col-span-4 bg-[#0B0E17] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white" />
+        <button onclick="refLightboxSave()" class="sm:col-span-2 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs">Save Tags</button>
+      </div>
+      <div id="lb-stage-wrap" class="relative flex-1 bg-black/90 flex items-center justify-center p-4 min-h-[400px] overflow-hidden">
+        <button onclick="refLightboxStep(-1)" class="absolute left-4 z-10 w-10 h-10 rounded-full bg-black/70 border border-slate-500/70 text-white hover:bg-indigo-600 flex items-center justify-center text-xl font-bold">&lsaquo;</button>
+        <img id="rlb-img" src="" class="max-h-[66vh] max-w-full rounded-xl object-contain shadow-2xl" />
+        <button onclick="refLightboxStep(1)" class="absolute right-4 z-10 w-10 h-10 rounded-full bg-black/70 border border-slate-500/70 text-white hover:bg-indigo-600 flex items-center justify-center text-xl font-bold">&rsaquo;</button>
+      </div>
+      <div id="rlb-desc" class="px-5 py-2.5 text-xs text-slate-400 border-t border-slate-800 bg-[#0F131D]"></div>
+    </div>
+  </div>
+
+  <!-- Professional In-App Confirmation Modal (replaces browser alert/confirm) -->
+  <div id="app-confirm-modal" class="hidden fixed inset-0 z-[60] bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="glass rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-700/70 space-y-4">
+      <div class="flex items-start gap-3">
+        <div id="acm-icon-wrap" class="w-10 h-10 rounded-xl bg-rose-500/15 text-rose-500 flex items-center justify-center shrink-0">
+          <i data-lucide="alert-triangle" class="w-5 h-5"></i>
+        </div>
+        <div class="min-w-0">
+          <h3 id="acm-title" class="text-base font-extrabold text-white">Confirm Action</h3>
+          <p id="acm-message" class="text-xs text-slate-400 mt-1 leading-relaxed whitespace-pre-line"></p>
+        </div>
+      </div>
+      <div class="flex items-center justify-end gap-2 pt-2 border-t border-slate-800/70">
+        <button id="acm-cancel" class="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200 transition">Cancel</button>
+        <button id="acm-confirm" class="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-xs font-bold text-white shadow-md transition">Delete Permanently</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Enterprise Two-Pane Production & Advanced Settings Modal -->
+  <div id="prod-settings-modal" class="hidden fixed inset-0 z-[58] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="glass rounded-2xl max-w-4xl w-full shadow-2xl border border-slate-700/70 overflow-hidden flex flex-col max-h-[85vh]">
+      <!-- Modal Header -->
+      <div class="px-5 py-3.5 border-b border-slate-800/80 flex items-center justify-between gap-3">
+        <div class="flex items-center gap-2.5 min-w-0">
+          <div class="w-8 h-8 rounded-xl bg-indigo-500/15 text-indigo-400 flex items-center justify-center shrink-0">
+            <i data-lucide="settings" class="w-4 h-4"></i>
+          </div>
+          <div class="min-w-0">
+            <h3 id="psm-title" class="text-sm font-extrabold text-white truncate">Production Settings</h3>
+            <p id="psm-subtitle" class="text-[11px] text-slate-400 truncate">Configure models, audio, maps, and rendering properties</p>
+          </div>
+        </div>
+        <button onclick="closeSettingsModal()" class="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800/70 transition" title="Close">
+          <i data-lucide="x" class="w-4 h-4"></i>
+        </button>
+      </div>
+      <!-- Two-Pane Body -->
+      <div class="flex-1 flex flex-col sm:flex-row min-h-[380px] overflow-hidden">
+        <!-- Left Category Menu -->
+        <div id="psm-sidebar" class="sm:w-56 shrink-0 border-b sm:border-b-0 sm:border-r border-slate-800/80 p-3 flex sm:flex-col gap-1 overflow-x-auto bg-slate-950/30"></div>
+        <!-- Right Properties & Values Panel -->
+        <div id="psm-body" class="flex-1 p-5 overflow-y-auto space-y-4"></div>
+      </div>
+      <!-- Modal Footer -->
+      <div class="px-5 py-3 border-t border-slate-800/80 flex items-center justify-between gap-2 bg-slate-950/20">
+        <button onclick="resetSettingsModalDraft()" class="px-3 py-1.5 rounded-xl text-xs font-semibold text-slate-400 hover:text-white hover:bg-slate-800/70 transition">Reset Defaults</button>
+        <div class="flex items-center gap-2">
+          <button onclick="closeSettingsModal()" class="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200 transition">Cancel</button>
+          <button id="psm-save-btn" onclick="saveSettingsModal()" class="px-4 py-2 rounded-xl lumina-grad text-xs font-bold text-white shadow-md hover:opacity-95 transition flex items-center gap-1.5">
+            <i data-lucide="save" class="w-3.5 h-3.5"></i> Save Settings
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Notification Container -->
+  <div id="app-toast-host" class="fixed bottom-5 right-5 z-[70] flex flex-col gap-2 pointer-events-none"></div>
+
+  <script type="module" src="/static/app.js?v=20261224styles20"></script>
+</body>
+</html>

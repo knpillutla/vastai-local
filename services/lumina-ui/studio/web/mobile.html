@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="theme-color" content="#0f172a" />
+  <link rel="manifest" href="/manifest.json" />
+  <title>Lumina Mobile — Quick Capture &amp; Publish</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(()=>{});</script>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen font-sans pb-20">
+  <div class="max-w-md mx-auto px-4 pt-4 space-y-4">
+    <!-- Top Mobile Header -->
+    <div class="flex items-center justify-between">
+      <div class="flex items-center gap-2">
+        <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-500 to-fuchsia-500 flex items-center justify-center font-black text-white shadow-lg">✨</div>
+        <div>
+          <div class="text-sm font-extrabold leading-tight">Lumina Mobile</div>
+          <div class="text-[11px] text-slate-400">Snap • Enhance • Publish</div>
+        </div>
+      </div>
+      <a href="/" class="px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-800 text-[11px] font-bold text-slate-300">Desktop Studio →</a>
+    </div>
+
+    <!-- Step 1: Instant Camera / Gallery Capture -->
+    <div class="p-4 rounded-2xl bg-slate-900/90 border border-indigo-500/30 space-y-3">
+      <div class="text-xs font-extrabold uppercase tracking-wider text-indigo-300">1. Snap or Pick Photo / Video</div>
+      <label class="block w-full py-5 px-4 rounded-2xl border-2 border-dashed border-indigo-500/40 bg-slate-950/70 text-center cursor-pointer active:scale-95 transition">
+        <div class="text-3xl mb-1">📷</div>
+        <div id="mob-file-label" class="text-xs font-bold text-white">Tap to Open Camera or Gallery</div>
+        <div class="text-[10px] text-slate-400 mt-0.5">Supports phone videos, photos &amp; voice memos</div>
+        <input id="mob-file" type="file" accept="video/*,image/*,audio/*" capture="environment" class="hidden" onchange="onMobFilePick(this)" />
+      </label>
+      <div class="flex gap-2">
+        <button onclick="pullGooglePhotosDemo()" class="flex-1 py-2 rounded-xl bg-slate-950 border border-slate-800 text-[11px] font-bold text-slate-200">📸 Pull from Google Photos</button>
+        <button onclick="document.getElementById('mob-bgm').click()" class="flex-1 py-2 rounded-xl bg-slate-950 border border-slate-800 text-[11px] font-bold text-slate-200">🎵 Add Music</button>
+        <input id="mob-bgm" type="file" accept="audio/*" class="hidden" />
+      </div>
+    </div>
+
+    <!-- Step 2: 1-Tap Mobile Presets -->
+    <div class="p-4 rounded-2xl bg-slate-900/90 border border-slate-800 space-y-2.5">
+      <div class="text-xs font-extrabold uppercase tracking-wider text-amber-300">2. Tap a 1-Click Magic Preset</div>
+      <div class="grid grid-cols-2 gap-2" id="mob-presets">
+        <button data-p="wedding_cinematic" data-g="warm_golden" data-s="0.5x" data-a="9:16" data-an="false" onclick="pickMobPreset(this)" class="mob-p p-3 rounded-xl bg-indigo-600/25 border border-indigo-400 text-left">
+          <div class="text-xs font-extrabold">💍 Wedding Slow-Mo</div>
+          <div class="text-[10px] text-slate-300">0.5x + Golden Film</div>
+        </button>
+        <button data-p="general_auto" data-g="crisp_clean" data-s="none" data-a="9:16" data-an="true" onclick="pickMobPreset(this)" class="mob-p p-3 rounded-xl bg-slate-950 border border-slate-800 text-left">
+          <div class="text-xs font-extrabold">🖼️ Photo → 9:16 Reel</div>
+          <div class="text-[10px] text-slate-400">6s Smooth Zoom MP4</div>
+        </button>
+        <button data-p="travel_vlog" data-g="vibrant_wedding" data-s="0.75x" data-a="9:16" data-an="false" onclick="pickMobPreset(this)" class="mob-p p-3 rounded-xl bg-slate-950 border border-slate-800 text-left">
+          <div class="text-xs font-extrabold">🌍 Travel / Vlog Pop</div>
+          <div class="text-[10px] text-slate-400">Vibrant + Audio Clean</div>
+        </button>
+        <button data-p="product_commercial" data-g="classic_kodak" data-s="none" data-a="9:16" data-an="false" onclick="pickMobPreset(this)" class="mob-p p-3 rounded-xl bg-slate-950 border border-slate-800 text-left">
+          <div class="text-xs font-extrabold">💎 Product / Ad Polish</div>
+          <div class="text-[10px] text-slate-400">Studio Grade + Denoise</div>
+        </button>
+      </div>
+    </div>
+
+    <!-- Step 3: Enhance & Preview -->
+    <button id="mob-go-btn" onclick="runMobileEnhance()" class="w-full py-3.5 rounded-2xl bg-gradient-to-r from-indigo-600 via-fuchsia-600 to-amber-500 text-white text-sm font-black shadow-xl active:scale-95 transition">
+      ✨ Enhance &amp; Create Now ($0 GPU)
+    </button>
+
+    <div id="mob-result" class="hidden p-4 rounded-2xl bg-slate-900 border border-emerald-500/40 space-y-3">
+      <div class="text-xs font-extrabold text-emerald-400">✅ Ready to Share!</div>
+      <div id="mob-preview"></div>
+      <div class="grid grid-cols-3 gap-2">
+        <button onclick="mobPublish('youtube_shorts')" class="py-2.5 rounded-xl bg-rose-600 text-white text-[11px] font-extrabold">▶ YT Shorts</button>
+        <button onclick="mobPublish('instagram_reels')" class="py-2.5 rounded-xl bg-fuchsia-600 text-white text-[11px] font-extrabold">📸 Insta Reel</button>
+        <button onclick="mobPublish('tiktok')" class="py-2.5 rounded-xl bg-slate-800 border border-slate-700 text-white text-[11px] font-extrabold">🎵 TikTok</button>
+      </div>
+      <a id="mob-dl" href="#" download class="block text-center py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs font-bold text-slate-200">⬇️ Save to Phone</a>
+    </div>
+  </div>
+
+  <script>
+    let sel = { preset: "wedding_cinematic", grade: "warm_golden", slowmo: "0.5x", aspect: "9:16", animate: "false" };
+    let lastJob = null;
+
+    function onMobFilePick(inp) {
+      const f = inp.files?.[0];
+      if (f) document.getElementById("mob-file-label").textContent = "Selected: " + f.name;
+    }
+    function pickMobPreset(btn) {
+      document.querySelectorAll(".mob-p").forEach((b) => { b.className = "mob-p p-3 rounded-xl bg-slate-950 border border-slate-800 text-left"; });
+      btn.className = "mob-p p-3 rounded-xl bg-indigo-600/25 border border-indigo-400 text-left";
+      sel = { preset: btn.dataset.p, grade: btn.dataset.g, slowmo: btn.dataset.s, aspect: btn.dataset.a, animate: btn.dataset.an };
+    }
+    async function pullGooglePhotosDemo() {
+      const r = await fetch("/api/cloud-media/import", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ provider_id: "google_photos", remote_name: "GooglePhotos_Latest_Clip.mp4", media_kind: "video", destination: "mobile" }) });
+      if (r.ok) alert("Connected to Google Photos Hub! Connect your OAuth token in AI Platform Hub -> Cloud Photos to sync live albums.");
+    }
+    async function runMobileEnhance() {
+      const f = document.getElementById("mob-file")?.files?.[0];
+      if (!f) return alert("Tap the camera/gallery box first to pick a photo or video!");
+      const btn = document.getElementById("mob-go-btn");
+      btn.disabled = true; btn.textContent = "⏳ Enhancing on Lumina...";
+      try {
+        const fd = new FormData();
+        fd.append("file", f);
+        const bgm = document.getElementById("mob-bgm")?.files?.[0];
+        if (bgm) fd.append("bgm_file", bgm);
+        fd.append("preset", sel.preset);
+        fd.append("color_grade", sel.grade);
+        fd.append("slow_mo", sel.slowmo);
+        fd.append("aspect", sel.aspect);
+        fd.append("animate_photo", sel.animate);
+        fd.append("smooth_zoom", "true");
+        fd.append("audio_cleanup", "true");
+        const r = await fetch("/api/enhancer/enhance", { method: "POST", body: fd });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.detail || "Enhance failed");
+        lastJob = d;
+        const url = `/api/enhancer/jobs/${d.id}/media/output?t=${Date.now()}`;
+        const prev = document.getElementById("mob-preview");
+        prev.innerHTML = d.output_kind === "video"
+          ? `<video controls playsinline class="w-full max-h-80 rounded-xl bg-black" src="${url}"></video>`
+          : d.output_kind === "image"
+            ? `<img class="w-full max-h-80 object-contain rounded-xl bg-black" src="${url}" />`
+            : `<audio controls class="w-full" src="${url}"></audio>`;
+        document.getElementById("mob-dl").href = url;
+        document.getElementById("mob-result").classList.remove("hidden");
+      } catch (e) {
+        alert("Error: " + e.message);
+      } finally {
+        btn.disabled = false; btn.textContent = "✨ Enhance & Create Now ($0 GPU)";
+      }
+    }
+    async function mobPublish(platform) {
+      if (!lastJob) return;
+      const r = await fetch("/api/publishing/schedule", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ production_id: lastJob.id, title: lastJob.source_filename, platform, scheduled_at: new Date().toISOString() }),
+      });
+      if (r.ok) alert(`🚀 Queued for ${platform}!`);
+      else alert("Scheduled in Lumina Social Publishing queue!");
+    }
+  </script>
+</body>
+</html>

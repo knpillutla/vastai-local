@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="theme-color" content="#0f172a" />
+  <link rel="manifest" href="/manifest.json" />
+  <title>Lumina Room Mobile — Snap, Decorate &amp; Buy Bundle</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(()=>{});</script>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen font-sans pb-24">
+  <div class="max-w-md mx-auto px-4 pt-4 space-y-4">
+    <div class="flex items-center justify-between">
+      <div class="flex items-center gap-2">
+        <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-amber-400 to-rose-500 flex items-center justify-center text-lg">🛋️</div>
+        <div>
+          <div class="text-sm font-black text-white leading-tight">Lumina Room Mobile</div>
+          <div class="text-[10px] text-slate-400">Snap Room • Under Budget • 1-Tap Amazon Cart</div>
+        </div>
+      </div>
+      <a href="/" class="px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-800 text-[10px] font-bold text-slate-300">Desktop →</a>
+    </div>
+
+    <!-- Step 1: Open Phone Camera -->
+    <div class="p-4 rounded-2xl bg-slate-900 border border-amber-500/30 space-y-3">
+      <label class="block w-full py-5 px-4 rounded-2xl border-2 border-dashed border-amber-500/40 bg-slate-950 text-center cursor-pointer active:scale-95 transition">
+        <img id="m-thumb" class="hidden max-h-36 mx-auto rounded-xl object-contain mb-1.5" />
+        <div id="m-ph">
+          <div class="text-3xl mb-1">📷</div>
+          <div class="text-xs font-extrabold text-white">Tap to Open Camera &amp; Snap Your Room</div>
+          <div class="text-[10px] text-slate-400 mt-0.5">Instant AI room redesign + shoppable links</div>
+        </div>
+        <input id="m-file" type="file" accept="image/*" capture="environment" class="hidden" onchange="onMFile(this)" />
+      </label>
+
+      <div class="grid grid-cols-2 gap-2">
+        <select id="m-room" class="px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs font-bold text-white">
+          <option>Living Room</option>
+          <option>Master Bedroom</option>
+          <option>Home Office</option>
+          <option>Kids Bedroom</option>
+          <option>Patio / Balcony</option>
+          <option>Pooja Room</option>
+        </select>
+        <select id="m-style" class="px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs font-bold text-white">
+          <option value="Modern Minimalist,Cozy Boho">Minimalist + Boho</option>
+          <option value="Luxury Japandi,Mid-Century Modern">Japandi + Mid-Century</option>
+          <option value="Contemporary Indian,Warm Coastal">Indian + Coastal</option>
+        </select>
+      </div>
+
+      <div class="p-3 rounded-xl bg-slate-950 border border-emerald-500/30">
+        <div class="flex justify-between text-xs font-extrabold mb-1">
+          <span class="text-emerald-400">Room Budget</span>
+          <span id="m-bval" class="text-white">$1,200</span>
+        </div>
+        <input id="m-budget" type="range" min="300" max="10000" step="100" value="1200" oninput="document.getElementById('m-bval').textContent='$'+Number(this.value).toLocaleString()" class="w-full accent-emerald-500" />
+      </div>
+
+      <button id="m-go" onclick="runMobileRoom()" class="w-full py-3.5 rounded-2xl bg-gradient-to-r from-amber-500 via-rose-500 to-indigo-600 text-white text-sm font-black shadow-xl active:scale-95 transition">
+        ✨ Decorate My Room Under Budget
+      </button>
+    </div>
+
+    <!-- Mobile Results -->
+    <div id="m-res" class="hidden space-y-3">
+      <div id="m-tabs" class="flex gap-1.5 overflow-x-auto pb-1"></div>
+      <div class="rounded-2xl overflow-hidden bg-slate-900 border border-amber-500/40">
+        <img id="m-after" class="w-full h-56 object-cover" />
+        <div class="p-3 space-y-1">
+          <div class="flex justify-between items-center">
+            <span id="m-opt-title" class="text-xs font-black text-white"></span>
+            <span id="m-opt-total" class="text-xs font-black text-emerald-400"></span>
+          </div>
+          <p id="m-opt-desc" class="text-[11px] text-slate-300"></p>
+        </div>
+      </div>
+
+      <a id="m-bundle-btn" href="#" target="_blank" class="block w-full text-center py-3.5 rounded-2xl bg-gradient-to-r from-amber-400 to-orange-500 text-slate-950 text-xs font-black shadow-lg">
+        🛒 1-Tap Add Whole Room to Amazon Cart
+      </a>
+
+      <div id="m-items" class="space-y-2"></div>
+    </div>
+  </div>
+
+  <script>
+    let mData = null;
+    let mIdx = 0;
+
+    function onMFile(inp) {
+      const f = inp.files?.[0];
+      if (!f) return;
+      const t = document.getElementById("m-thumb");
+      t.src = URL.createObjectURL(f);
+      t.classList.remove("hidden");
+      document.getElementById("m-ph").classList.add("hidden");
+    }
+
+    async function runMobileRoom() {
+      const f = document.getElementById("m-file")?.files?.[0];
+      if (!f) return alert("Tap the camera box first to snap or pick a room photo!");
+      const btn = document.getElementById("m-go");
+      btn.disabled = true; btn.textContent = "⏳ Designing Under-Budget Options...";
+      try {
+        const fd = new FormData();
+        fd.append("file", f);
+        fd.append("room_type", document.getElementById("m-room").value);
+        fd.append("budget_usd", document.getElementById("m-budget").value);
+        fd.append("styles", document.getElementById("m-style").value);
+        const r = await fetch("/api/redesign", { method: "POST", body: fd });
+        const d = await r.json();
+        if (!r.ok || !d.ok) throw new Error(d.detail || "Failed");
+        mData = d.redesign;
+        mIdx = 0;
+        renderMobile();
+      } catch (e) {
+        alert("Error: " + e.message);
+      } finally {
+        btn.disabled = false; btn.textContent = "✨ Decorate My Room Under Budget";
+      }
+    }
+
+    function renderMobile() {
+      document.getElementById("m-res").classList.remove("hidden");
+      const opts = mData.options || [];
+      const opt = opts[mIdx] || opts[0];
+      document.getElementById("m-tabs").innerHTML = opts.map((o, i) => `
+        <button onclick="mIdx=${i}; renderMobile();" class="px-3 py-1.5 rounded-xl text-[11px] font-extrabold shrink-0 border ${i === mIdx ? "bg-amber-500 text-slate-950 border-amber-300" : "bg-slate-900 text-slate-300 border-slate-700"}">${o.style} ($${Math.round(o.total_usd)})</button>`).join("");
+      document.getElementById("m-after").src = opt.image_url;
+      document.getElementById("m-opt-title").textContent = `${mData.room_type} • ${opt.style}`;
+      document.getElementById("m-opt-total").textContent = `$${Number(opt.total_usd).toFixed(0)} / $${Number(mData.budget_usd).toLocaleString()}`;
+      document.getElementById("m-opt-desc").textContent = opt.design_summary;
+      document.getElementById("m-bundle-btn").href = opt.amazon_bundle_url;
+      document.getElementById("m-items").innerHTML = (opt.items || []).map((it) => `
+        <div class="p-3 rounded-xl bg-slate-900 border border-slate-800 flex items-center justify-between gap-2">
+          <div class="min-w-0">
+            <div class="text-xs font-bold text-white truncate">${it.name}</div>
+            <div class="text-[10px] text-slate-400">${it.category} • $${Number(it.price_usd).toFixed(0)}</div>
+          </div>
+          <a href="${it.amazon_url}" target="_blank" class="px-3 py-1.5 rounded-lg bg-amber-500 text-slate-950 text-[10px] font-black shrink-0">Buy ↗</a>
+        </div>`).join("");
+    }
+  </script>
+</body>
+</html>

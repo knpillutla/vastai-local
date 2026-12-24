@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lumina Room AI Decorator — Budget-Smart Redesign &amp; 1-Click Amazon Bundle</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen font-sans">
+  <header class="border-b border-slate-800/80 bg-slate-950/90 backdrop-blur sticky top-0 z-30">
+    <div class="max-w-7xl mx-auto px-5 py-3.5 flex items-center justify-between gap-3">
+      <div class="flex items-center gap-3">
+        <div class="w-10 h-10 rounded-2xl bg-gradient-to-br from-amber-400 via-rose-500 to-indigo-600 flex items-center justify-center text-xl shadow-lg">🛋️</div>
+        <div>
+          <h1 class="text-base font-black tracking-tight text-white">Lumina Room AI Decorator</h1>
+          <p class="text-[11px] text-slate-400">Snap Your Room • Set Strict Budget • Compare AI Redesigns • 1-Click Amazon Bundle Cart</p>
+        </div>
+      </div>
+      <div class="flex items-center gap-2">
+        <a href="/mobile" class="px-3.5 py-2 rounded-xl bg-pink-600/20 border border-pink-500/40 text-pink-300 text-xs font-bold hover:bg-pink-600/30 transition">📱 Mobile Camera App</a>
+        <a href="http://127.0.0.1:8765" class="px-3.5 py-2 rounded-xl bg-slate-900 border border-slate-700 text-slate-300 text-xs font-bold hover:border-slate-500 transition">Lumina Studio ↗</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="max-w-7xl mx-auto px-5 py-6 space-y-6">
+    <!-- Input Builder Card -->
+    <section class="p-6 rounded-3xl bg-slate-900/70 border border-slate-800 space-y-5 shadow-xl">
+      <div class="grid grid-cols-1 lg:grid-cols-3 gap-5">
+        <!-- 1. Photo Upload -->
+        <div class="space-y-2">
+          <label class="text-xs font-extrabold uppercase tracking-wider text-amber-400 block">1. Upload or Snap Room Photo</label>
+          <label class="flex flex-col items-center justify-center h-40 rounded-2xl border-2 border-dashed border-slate-700 hover:border-amber-400 bg-slate-950/70 cursor-pointer transition p-4 text-center">
+            <img id="preview-thumb" class="hidden max-h-28 rounded-xl object-contain mb-1" />
+            <div id="upload-placeholder">
+              <div class="text-3xl mb-1">📷</div>
+              <div class="text-xs font-bold text-white">Drop Room Photo or Click to Upload</div>
+              <div class="text-[10px] text-slate-400 mt-0.5">JPG, PNG, WEBP — empty or furnished room</div>
+            </div>
+            <input id="room-file" type="file" accept="image/*" class="hidden" onchange="onRoomFile(this)" />
+          </label>
+        </div>
+
+        <!-- 2. Room Type & Budget -->
+        <div class="space-y-4">
+          <div>
+            <label class="text-xs font-extrabold uppercase tracking-wider text-indigo-400 block mb-1.5">2. Room Type</label>
+            <select id="room-type" class="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm font-semibold text-white">
+              <option>Living Room</option>
+              <option>Master Bedroom</option>
+              <option>Home Office</option>
+              <option>Kids Bedroom</option>
+              <option>Dining Room</option>
+              <option>Kitchen &amp; Breakfast Nook</option>
+              <option>Patio / Balcony</option>
+              <option>Pooja / Meditation Room</option>
+              <option>Airbnb Guest Suite</option>
+            </select>
+          </div>
+          <div class="p-3.5 rounded-2xl bg-slate-950/80 border border-emerald-500/30 space-y-2">
+            <div class="flex items-center justify-between">
+              <label class="text-xs font-extrabold uppercase tracking-wider text-emerald-400">3. Strict Room Budget</label>
+              <span id="budget-val" class="text-lg font-black text-emerald-300">$1,500</span>
+            </div>
+            <input id="room-budget" type="range" min="300" max="15000" step="100" value="1500" oninput="document.getElementById('budget-val').textContent='$'+Number(this.value).toLocaleString()" class="w-full accent-emerald-500" />
+            <div class="flex justify-between text-[10px] text-slate-400">
+              <button type="button" onclick="setBudget(500)" class="hover:text-white">$500</button>
+              <button type="button" onclick="setBudget(1500)" class="hover:text-white">$1,500</button>
+              <button type="button" onclick="setBudget(3500)" class="hover:text-white">$3,500</button>
+              <button type="button" onclick="setBudget(7500)" class="hover:text-white">$7,500</button>
+              <button type="button" onclick="setBudget(12000)" class="hover:text-white">$12,000</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 3. Multi-Option Styles -->
+        <div class="space-y-2">
+          <label class="text-xs font-extrabold uppercase tracking-wider text-fuchsia-400 block">4. Pick Up to 3 Design Styles to Compare</label>
+          <div id="style-chips" class="flex flex-wrap gap-1.5"></div>
+          <button id="go-btn" onclick="runRedesign()" class="w-full mt-3 py-3.5 rounded-2xl bg-gradient-to-r from-amber-500 via-rose-500 to-indigo-600 text-white text-sm font-black shadow-xl hover:opacity-95 transition">
+            ✨ Redesign Room Under Budget
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Results Section -->
+    <section id="results-section" class="hidden space-y-5">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div id="option-tabs" class="flex flex-wrap gap-2"></div>
+        <div id="budget-badge" class="px-4 py-2 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-xs font-extrabold text-emerald-300"></div>
+      </div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        <!-- Visual Before & After -->
+        <div class="lg:col-span-7 space-y-4">
+          <div class="p-4 rounded-3xl bg-slate-900/70 border border-slate-800 space-y-3">
+            <div class="flex items-center justify-between">
+              <span id="opt-style-title" class="text-sm font-black text-white"></span>
+              <span id="opt-ai-pill" class="px-2.5 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 text-[10px] font-bold"></span>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div class="rounded-2xl overflow-hidden bg-slate-950 border border-slate-800">
+                <div class="px-3 py-1 text-[10px] font-bold uppercase text-slate-400 bg-slate-900">Before (Your Room)</div>
+                <img id="img-before" class="w-full h-64 object-cover" />
+              </div>
+              <div class="rounded-2xl overflow-hidden bg-slate-950 border border-amber-500/40">
+                <div class="px-3 py-1 text-[10px] font-bold uppercase text-amber-300 bg-slate-900">After (AI Redesign)</div>
+                <img id="img-after" class="w-full h-64 object-cover" />
+              </div>
+            </div>
+            <p id="opt-summary" class="text-xs text-slate-300 leading-relaxed"></p>
+          </div>
+        </div>
+
+        <!-- Shoppable Under-Budget Bundle -->
+        <div class="lg:col-span-5 p-5 rounded-3xl bg-slate-900/80 border border-emerald-500/30 space-y-4 flex flex-col justify-between">
+          <div class="space-y-3">
+            <div class="flex items-center justify-between">
+              <h2 class="text-sm font-black text-white">🛒 Shoppable Room Bundle</h2>
+              <span id="bundle-total-txt" class="text-base font-black text-emerald-400"></span>
+            </div>
+            <div class="w-full h-2 rounded-full bg-slate-800 overflow-hidden">
+              <div id="budget-bar" class="h-full bg-gradient-to-r from-emerald-500 to-amber-400 transition-all"></div>
+            </div>
+            <div id="items-list" class="space-y-2 max-h-[380px] overflow-y-auto pr-1"></div>
+          </div>
+          <div class="pt-3 border-t border-slate-800 space-y-2">
+            <a id="amazon-bundle-btn" href="#" target="_blank" class="block w-full text-center py-3.5 rounded-2xl bg-gradient-to-r from-amber-400 to-orange-500 text-slate-950 text-sm font-black shadow-lg hover:opacity-95 transition">
+              🛒 Add Entire Room Bundle to Amazon Cart (1-Click)
+            </a>
+            <p class="text-[10px] text-center text-slate-400">Uncheck any item above to customize your bundle &amp; recalculate your budget live.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const ALL_STYLES = ["Modern Minimalist", "Cozy Boho", "Luxury Japandi", "Contemporary Indian", "Mid-Century Modern", "Industrial Loft", "Coastal Modern", "Scandinavian Warm"];
+    let selectedStyles = ["Modern Minimalist", "Cozy Boho", "Luxury Japandi"];
+    let currentRedesign = null;
+    let activeOptIdx = 0;
+
+    function renderStyleChips() {
+      document.getElementById("style-chips").innerHTML = ALL_STYLES.map((s) => {
+        const on = selectedStyles.includes(s);
+        return `<button type="button" onclick="toggleStyle('${s}')" class="px-2.5 py-1.5 rounded-xl text-xs font-bold border transition ${on ? "bg-fuchsia-600/30 border-fuchsia-400 text-white" : "bg-slate-950 border-slate-800 text-slate-400 hover:border-slate-600"}">${s}</button>`;
+      }).join("");
+    }
+    function toggleStyle(s) {
+      if (selectedStyles.includes(s)) {
+        if (selectedStyles.length > 1) selectedStyles = selectedStyles.filter((x) => x !== s);
+      } else {
+        if (selectedStyles.length >= 3) selectedStyles.shift();
+        selectedStyles.push(s);
+      }
+      renderStyleChips();
+    }
+    function setBudget(v) {
+      document.getElementById("room-budget").value = v;
+      document.getElementById("budget-val").textContent = "$" + Number(v).toLocaleString();
+    }
+    function onRoomFile(inp) {
+      const f = inp.files?.[0];
+      if (!f) return;
+      const img = document.getElementById("preview-thumb");
+      img.src = URL.createObjectURL(f);
+      img.classList.remove("hidden");
+      document.getElementById("upload-placeholder").classList.add("hidden");
+    }
+
+    async function runRedesign() {
+      const f = document.getElementById("room-file")?.files?.[0];
+      if (!f) return alert("Please upload a room photo first!");
+      const btn = document.getElementById("go-btn");
+      btn.disabled = true;
+      btn.textContent = "⏳ AI Analyzing Room & Curating Under-Budget Bundle...";
+      try {
+        const fd = new FormData();
+        fd.append("file", f);
+        fd.append("room_type", document.getElementById("room-type").value);
+        fd.append("budget_usd", document.getElementById("room-budget").value);
+        fd.append("styles", selectedStyles.join(","));
+        const r = await fetch("/api/redesign", { method: "POST", body: fd });
+        const d = await r.json();
+        if (!r.ok || !d.ok) throw new Error(d.detail || "Redesign failed");
+        currentRedesign = d.redesign;
+        activeOptIdx = 0;
+        renderResults();
+      } catch (e) {
+        alert("Error: " + e.message);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "✨ Redesign Room Under Budget";
+      }
+    }
+
+    function toggleItem(i) {
+      const opt = currentRedesign.options[activeOptIdx];
+      opt.items[i].selected = !opt.items[i].selected;
+      renderResults();
+    }
+
+    function buildAmazonCartUrl(items) {
+      const params = [];
+      let idx = 1;
+      items.filter((x) => x.selected && x.asin).forEach((x) => {
+        params.push(`ASIN.${idx}=${encodeURIComponent(x.asin)}&Quantity.${idx}=1`);
+        idx++;
+      });
+      return params.length ? `https://www.amazon.com/gp/aws/cart/add.html?${params.join("&")}&AssociateTag=luminaroom-20` : "https://www.amazon.com";
+    }
+
+    function renderResults() {
+      if (!currentRedesign) return;
+      document.getElementById("results-section").classList.remove("hidden");
+      const opts = currentRedesign.options || [];
+      const opt = opts[activeOptIdx] || opts[0];
+      const budget = Number(currentRedesign.budget_usd || 1500);
+      const selItems = (opt.items || []).filter((x) => x.selected !== false);
+      const total = selItems.reduce((s, x) => s + Number(x.price_usd || 0), 0);
+      const savings = Math.max(0, budget - total);
+      const pct = Math.min(100, Math.round((total / budget) * 100));
+
+      document.getElementById("option-tabs").innerHTML = opts.map((o, i) => `
+        <button onclick="activeOptIdx=${i}; renderResults();" class="px-4 py-2 rounded-xl text-xs font-extrabold border transition ${i === activeOptIdx ? "bg-amber-500 text-slate-950 border-amber-300" : "bg-slate-900 text-slate-300 border-slate-700 hover:border-slate-500"}">
+          Option ${i + 1}: ${o.style} ($${Number(o.total_usd).toLocaleString()})
+        </button>`).join("");
+
+      document.getElementById("budget-badge").textContent = `✅ Under Budget: $${total.toFixed(0)} / $${budget.toLocaleString()} ($${savings.toFixed(0)} saved)`;
+      document.getElementById("opt-style-title").textContent = `${currentRedesign.room_type} — ${opt.style}`;
+      document.getElementById("opt-ai-pill").textContent = opt.ai_rendered ? "✨ AI Room Visual Generated" : "📐 Layout Analyzed";
+      document.getElementById("img-before").src = currentRedesign.original_url;
+      document.getElementById("img-after").src = opt.image_url;
+      document.getElementById("opt-summary").textContent = opt.design_summary;
+      document.getElementById("bundle-total-txt").textContent = `$${total.toFixed(2)}`;
+      document.getElementById("budget-bar").style.width = `${pct}%`;
+      document.getElementById("amazon-bundle-btn").href = buildAmazonCartUrl(opt.items || []);
+
+      document.getElementById("items-list").innerHTML = (opt.items || []).map((it, idx) => `
+        <div class="p-3 rounded-2xl bg-slate-950/80 border ${it.selected !== false ? "border-slate-800" : "border-slate-900 opacity-50"} flex items-start gap-2.5">
+          <input type="checkbox" ${it.selected !== false ? "checked" : ""} onchange="toggleItem(${idx})" class="mt-1 accent-emerald-500" />
+          <div class="flex-1 min-w-0">
+            <div class="flex items-center justify-between gap-2">
+              <div class="text-xs font-bold text-white truncate">${it.name}</div>
+              <span class="text-xs font-black text-emerald-400 shrink-0">$${Number(it.price_usd).toFixed(0)}</span>
+            </div>
+            <div class="text-[10px] text-slate-400">${it.category} • ${it.placement || ""}</div>
+            <div class="flex items-center gap-1.5 mt-1.5">
+              <a href="${it.amazon_url}" target="_blank" class="px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-500/40 text-amber-300 text-[10px] font-bold hover:bg-amber-500/30">Amazon ↗</a>
+              <a href="${it.wayfair_url}" target="_blank" class="px-2 py-0.5 rounded-md bg-violet-500/20 border border-violet-500/30 text-violet-300 text-[10px] font-bold">Wayfair ↗</a>
+              <a href="${it.ikea_url}" target="_blank" class="px-2 py-0.5 rounded-md bg-sky-500/20 border border-sky-500/30 text-sky-300 text-[10px] font-bold">IKEA ↗</a>
+            </div>
+          </div>
+        </div>`).join("");
+    }
+
+    renderStyleChips();
+  </script>
+</body>
+</html>

@@ -1,0 +1,46 @@
+name: Lumina Platform Microservices CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-services:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        service:
+          - lumina-ui
+          - lumina-story-worker
+          - lumina-gpu-provisioner
+          - vast-gpu-provisioner
+          - lumina-billing
+          - lumina-analytics
+          - stripe-payments
+          - paypal-payments
+          - lumina-brand-voice
+          - lumina-publishing
+          - lumina-collab
+          - lumina-storage
+          - r2-storage
+          - aws-s3-storage
+          - azure-blob-storage
+          - lumina-enterprise-portal
+          - lumina-repurposer
+          - lumina-notifications
+          - lumina-auth
+          - lumina-gateway
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Syntax check Python files in services/${{ matrix.service }}
+        run: |
+          find "services/${{ matrix.service }}" -name "*.py" -print0 | xargs -0 -r python -m py_compile
+      - name: Build standalone Docker image
+        run: |
+          docker build -t "lumina/${{ matrix.service }}:${{ github.sha }}" "services/${{ matrix.service }}"
