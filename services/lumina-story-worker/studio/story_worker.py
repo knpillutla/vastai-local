@@ -268,7 +268,9 @@ def _worker_thread(job_id: str, args: list[str]) -> None:
                 # Checkpoint 2 (Visual Assets with cloud images) or Final Assembly (CPU FFmpeg): zero GPU needed!
                 skip_gpu_for_review_step = True
 
-    # Zero-GPU Output Modes & Cloud Video Backends (Kling/Veo/Hailuo/Seedance via Fal) NEVER need a Vast.ai GPU!
+    # Zero-GPU Output Modes, Cloud Video Backends, or user-unchecked Video Motion (--skip-video) NEVER need a Vast.ai GPU!
+    if "--skip-video" in args:
+        skip_gpu_for_review_step = True
     for idx_a, a in enumerate(args):
         if a == "--output-mode" and idx_a + 1 < len(args):
             if str(args[idx_a + 1]).strip().lower() in ("static_vfx", "static_vfx_lyrics", "audio_lyrics", "static_slideshow"):

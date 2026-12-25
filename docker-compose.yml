@@ -528,6 +528,22 @@ services:
       - "${LUMINA_DATA_DIR:-./data/vast-stories}:/data/vast-stories"
       - "./config.toml:/app/config.toml:ro"
 
+  lumina-qa-gate:
+    build:
+      context: ./services/lumina-qa-gate
+      dockerfile: Dockerfile
+    container_name: lumina-qa-gate
+    restart: unless-stopped
+    ports:
+      - "8795:8795"
+    environment:
+      - PORT=8795
+      - LUMINA_BASE_DIR=/data/vast-stories
+      - LUMINA_CONFIG_PATH=/app/config.toml
+    volumes:
+      - "${LUMINA_DATA_DIR:-./data/vast-stories}:/data/vast-stories"
+      - "./config.toml:/app/config.toml:ro"
+
   lumina-gateway:
     build:
       context: ./services/lumina-gateway

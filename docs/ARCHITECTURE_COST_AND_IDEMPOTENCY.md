@@ -55,7 +55,18 @@ Instead of leaving Vast.ai RTX 5090 instances paused overnight (paying recurring
 | `deploy_api.py` + `ltx_daemon.py` warm-load | ~40s | ~40s | API healthy + LTX-2.5 hot in VRAM |
 | **Total Fresh Boot-to-Ready** | **~3–4 min** | **~6–9 min** | Ready for immediate 1080p LTX-2.5 rendering |
 
-### Studio Model Cost Controls
+### Studio Model Cost Controls & CFO Unit Economics (50% True Net Profit)
+- **Upfront Credit Deduction + Zero-Refund Policy (`services/lumina-ui/studio/app.py`):**
+  - `POST /api/productions/create` computes `(Artifact Provider COGS + 20% Infra/Stripe/Storage Overhead + $0.03) ÷ (1 - 0.50)` and **deducts upfront** (`HTTP 402 Insufficient AI credits` if wallet is underfunded; `$0` Layout-Only skips deduction).
+  - Both `Infra/Stripe Overhead %` (default `20%`) and `Target Net Profit Margin %` (default `50%`) are live-configurable by Admins via `POST /api/billing/margin` and the `📊 Revenue & Profit` dashboard tab.
+  - **Free Idempotent Resume (`0 cr`):** Resuming a failed/paused run never double-charges. Explicit single-artifact recreation (`POST /api/productions/{prod_id}/regenerate-artifact`) charges upfront per clip using the same loaded-price formula.
+- **Smart `≤ 2 min` vs. `> 2 min` Image-Edit Router & Reference Library Reuse (`$0`):**
+  - Short productions (`≤ 2 min`) route image edits to cloud (`Gemini` / `FLUX`) for zero GPU boot wait; longer productions (`> 2 min`) and automated E2E tests (`tests/lumina_testing_agent.py`) route to an on-demand 24GB RTX 3090/4090 FLUX worker (`[env.image.search]` in `config.toml`: `min_gpu_ram_gb = 24`, `max_dph = 0.38`, `min_inet_down_mbps = 500`, `min_cuda_version = 12.0`).
+  - Characters and environments found in the Reference Library are auto-reused at `$0` image cost.
+- **Universal 2×2 Environment Collage Slicing & Smart `chain_frames`:**
+  - All 360° environment set sheets are cropped to single-angle plates (`_crop_env_angle_quadrant`) across every image backend (Gemini, FLUX, Qwen, OpenAI), and `char_*_sheet.png` turnaround sheets are hard-blocked from entering video clips.
+  - Frame chaining (`chain_frames`) automatically turns OFF for non-full-motion modes and scenic/BGM/relaxation genres, staying ON only for narrative/character continuity.
+- **3-Hour Living Motion Loop Broadcast (`--loop-broadcast-sec`):** Relaxation & Calm caps LTX-2.5 to 4 hero motion clips and loops them seamlessly with Suno BGM via FFmpeg stream-copy (`$0` extra GPU cost for 15m / 30m / 1hr / 3hr broadcasts).
 - **`Test Mode` (Default Draft):** `fal.ai Z-Image-Turbo` (`$0.008/img`, 8-way parallel) + `720p` LTX-2.5.
 - **`Prod Mode` (Final Quality):** `Gemini 3.1 Flash Image` (`$0.039/img`, ~4–5× cheaper than Gemini Pro Image, automatic `fal.ai` fallback on error) + `1080p` LTX-2.5.
 - **Fail-Fast Pre-Production Guard (`scripts/create_story.py`):** If LLM storyboard generation fails (e.g., `HTTP 402 Payment Required`), Pre-Production aborts immediately instead of falling back to generic placeholder scenes and wasting Suno/GPU credits.
@@ -86,7 +97,10 @@ Every pipeline stage checks for existing non-empty artifacts before executing:
 - **TTS / Voices:** Reuses `scene_*_narration*.mp3` / `scene_*_dialogue*.mp3`.
 - **Visual Assets:** Skips existing `scene_*_keyframe*.png` (8-way parallel on `fal.ai` for missing frames).
 - **Video Render:** Skips existing `scene_*.mp4` / `scene_*_shot_*.mp4` and resumes directly from the next incomplete shot on a freshly provisioned Vast.ai instance.
-- **Mid-Production Model Switching:** Click **Stop** → **Clear All Images / Videos** (stage toolbar) → **⚙ Settings** (updates PostgreSQL + `run_settings.json`) → **Resume**.
+- **Mid-Production Model Switching:** Click **Stop** → **Clear All Images / Videos** (stage toolbar; automatically preserves any **`✅ Approved`** clips!) → **⚙ Settings** (updates PostgreSQL + `run_settings.json`) → **Resume**.
+- **Hierarchical User Slots (`1.0.1` / `1.1.0` / `0.1.0`) & `🚫 Do Not Recreate` Tombstones (`production_overrides.json`):** User-uploaded images, videos, and audio clips live in zero-padded sequential slots (`slot_SS_BB_TT_custom.*`) that are never overwritten on Resume and stitch in exact mathematical order during Assembly. Deleted AI scenes marked `Do Not Recreate` are skipped at `$0` GPU/API cost on Resume.
+- **Zero-GPU Fast-Track & Modular AI Stages:** Unchecking `Video Motion` (`--skip-video`), selecting `Layout Only ($0)`, using `$0 GPU` output modes (`static_slideshow`, `static_vfx`, `static_vfx_lyrics`, `audio_lyrics`), or choosing Fast Cloud Motion (`fal_kling`, `fal_veo3`, `fal_hailuo`, `fal_seedance`) skips Vast.ai GPU provisioning completely (`$0` idle GPU spend).
+- **Live GPU Telemetry & 429 Self-Healing:** `.\vast.bat prod status` reports live SSH `nvidia-smi` telemetry (Util%, VRAM, Temp, Power) + `/health` status; `vast_client.py` retries `HTTP 429/502-504` with `retry_after` backoff; the idle reaper honors a 10-minute grace window from `created_at` so manually provisioned GPUs are never prematurely reaped.
 
 ---
 

@@ -612,7 +612,7 @@ def main() -> int:
 
     print(f"\n=== Video Generation REST API LIVE on {len(deployed_results)}/{max_workers} worker(s) ===")
     try:
-        from vast_client import get_state_path, record_instance  # noqa: E402
+        from vast_client import record_instance  # noqa: E402
         st_path = get_state_path(config, args.config)
     except Exception:
         st_path = None

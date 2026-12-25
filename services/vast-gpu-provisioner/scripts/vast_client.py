@@ -408,6 +408,8 @@ class VastClient:
                     o["on_demand_dph"] = o.get("dph_total")
                     o["dph_total"] = float(o["min_bid"])
 
+        # Prefer $0/TB free download-bandwidth instances first, then lowest $/hr
+        offers.sort(key=lambda o: (1 if float(o.get("inet_down_cost") or 0.0) > 0.0 else 0, float(o.get("dph_total") or 999.0)))
         return offers[:requested_limit]
 
     def create_instance(self, offer_id: int, instance_cfg: dict[str, Any]) -> dict[str, Any]:

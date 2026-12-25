@@ -75,6 +75,10 @@
     "sheet": "classical Italian Renaissance fresco character study sheet, warm mineral pigments on aged plaster, timeless noble drapery and soft natural light",
     "frame": "monumental classical Renaissance fresco and heritage mural still, rich ochre, lapis lazuli and gold leaf tones on fine plaster texture, serene museum light"
   },
+  "imax_epic": {
+    "sheet": "photorealistic IMAX 70mm blockbuster character turnaround sheet in ornate battle-worn historical/fantasy armor and royal textiles, crisp natural skin pores, dramatic golden-hour rim lighting, Baahubali and Red Cliff theatrical production design",
+    "frame": "monumental IMAX 70mm anamorphic blockbuster cinema still inspired by Baahubali, Red Cliff, and Avatar — towering cliffs, colossal palaces, vast armies or bioluminescent vistas, blazing dusk fire and volumetric god-rays cutting through mist, sweeping aerial scale, photorealistic textures and dramatic epic color grading"
+  },
   "default": {
     "sheet": "raw candid 35mm DSLR photograph, natural skin pores and texture, subtle film grain, NOT airbrushed or 3D CGI",
     "frame": "raw candid 35mm cinema still photograph shot on a 50mm eye-level lens, natural skin pores, accurate realistic human head-to-shoulder proportions (NO oversized heads or wide-angle distortion), subtle film grain, NOT plastic or CGI"

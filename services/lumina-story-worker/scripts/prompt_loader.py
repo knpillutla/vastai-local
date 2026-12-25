@@ -15,6 +15,7 @@ into `prompts/types/` or `prompts/documentary/` — no Python changes needed.
 from __future__ import annotations
 
 import json
+import os
 import random
 from pathlib import Path
 
@@ -57,6 +58,13 @@ def load_type_directive(video_type: str) -> tuple[str, str]:
     vt = (video_type or "skit").lower().strip()
     if vt == "psytrance":
         vt = "concert"
+    # Check live Admin/Org AI-generated custom studio prompts on shared volume first (zero-restart!)
+    _custom_dir = Path(os.environ.get("LUMINA_BASE_DIR", "/data/vast-stories")).expanduser() / "_custom_type_prompts"
+    _custom_md = _custom_dir / f"{vt}.md"
+    if _custom_md.exists():
+        meta, body = _parse_frontmatter_md(_custom_md)
+        role = meta.get("role") or f"award-winning {vt} director and writer"
+        return role, body
     md_path = PROMPTS_ROOT / "types" / f"{vt}.md"
     if md_path.exists():
         meta, body = _parse_frontmatter_md(md_path)

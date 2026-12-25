@@ -195,6 +195,7 @@ def main() -> int:
             "image": instance_cfg.get("image", ""),
             "gpu_name": selected_offer.get("gpu_name") if selected_offer else None,
             "dph_total": selected_offer.get("dph_total") if selected_offer else None,
+            "inet_down_cost": float(selected_offer.get("inet_down_cost") or 0.0) if selected_offer else 0.0,
             "created_at": datetime.now(timezone.utc).isoformat(),
         }
         record_instance(state_path, state_entry)

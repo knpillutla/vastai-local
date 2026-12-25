@@ -333,10 +333,12 @@ def _idle_reaper_loop() -> None:
             if newest_worker_ts > _LAST_ACTIVITY_TS:
                 _LAST_ACTIVITY_TS = newest_worker_ts
             idle_sec = now_ts - _LAST_ACTIVITY_TS
-            limit_sec = cfg["idle_destroy_minutes"] * 60
+            has_paid_ingress = any(float(w.get("inet_down_cost") or 0.0) > 0.0 for w in all_workers)
+            eff_idle_mins = max(60, cfg["idle_destroy_minutes"]) if has_paid_ingress else cfg["idle_destroy_minutes"]
+            limit_sec = eff_idle_mins * 60
             if idle_sec >= limit_sec:
                 _log(
-                    f"Inactivity threshold reached ({idle_sec/60:.1f}m >= {cfg['idle_destroy_minutes']}m, 0 active jobs) — destroying idle GPUs across all providers!",
+                    f"Inactivity threshold reached ({idle_sec/60:.1f}m >= {eff_idle_mins}m{' [paid-bandwidth 60m retention]' if has_paid_ingress else ''}, 0 active jobs) — destroying idle GPUs across all providers!",
                     "warn",
                 )
                 for ps in p_statuses:

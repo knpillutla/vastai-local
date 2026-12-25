@@ -277,6 +277,11 @@ def parse_args() -> argparse.Namespace:
         default="vast_ltx25",
         help="Motion video engine: vast_ltx25 (default, self-healing Vast.ai RTX 5090 ~$0.65/hr) or fast cloud API via Fal (fal_kling, fal_veo3, fal_hailuo, fal_seedance).",
     )
+    parser.add_argument("--skip-audio", action="store_true", default=False, help="Skip AI TTS/dialogue voice generation (manual upload mode).")
+    parser.add_argument("--skip-images", action="store_true", default=False, help="Skip AI scene image/keyframe generation (manual upload mode).")
+    parser.add_argument("--skip-video", action="store_true", default=False, help="Skip AI video motion generation ($0 GPU — manual upload mode).")
+    parser.add_argument("--skip-assembly", action="store_true", default=False, help="Skip final FFmpeg assembly (user will assemble manually).")
+    parser.add_argument("--loop-broadcast-sec", type=int, default=0, help="If >0 (e.g. 900, 1800, 3600, 10800), render 3-4 hero LTX-2.5 living motion clips and seamlessly loop + Suno BGM to broadcast duration ($0 extra GPU!).")
     parser.add_argument(
         "--env-image",
         default=None,
@@ -648,8 +653,37 @@ def slugify(text: str) -> str:
 import prompt_loader  # noqa: E402
 
 
+def _notify_qa_gate_async(story_dir: Path, filename: str) -> None:
+    """Fire-and-forget call to lumina-qa-gate (:8795) right after an image or video clip is generated (0s added latency)."""
+    qa_url = (os.environ.get("QA_GATE_URL") or "http://lumina-qa-gate:8795").rstrip("/")
+    try:
+        req = urllib.request.Request(
+            f"{qa_url}/qa/inspect-artifact",
+            data=json.dumps({"folder_path": str(story_dir), "filename": filename, "async_mode": True}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        urllib.request.urlopen(req, timeout=2).read()
+    except Exception:
+        pass
+
+
 def _style_visual_directives(style: str) -> tuple[str, str]:
-    """Load (turnaround_sheet_style, keyframe_style) from prompts/common/styles.json."""
+    """Load (turnaround_sheet_style, keyframe_style) from admin custom styles or prompts/common/styles.json."""
+    st_key = (style or "").strip().lower()
+    if st_key:
+        try:
+            custom_p = Path(os.environ.get("LUMINA_BASE_DIR", "/data/vast-stories")) / "_custom_visual_styles.json"
+            if custom_p.exists():
+                cdata = json.loads(custom_p.read_text(encoding="utf-8"))
+                for item in (cdata.get("custom_styles") or []):
+                    if isinstance(item, dict) and str(item.get("id") or "").strip().lower() == st_key:
+                        sh = str(item.get("sheet") or item.get("frame") or "").strip()
+                        fr = str(item.get("frame") or item.get("sheet") or "").strip()
+                        if sh and fr:
+                            return sh, fr
+        except Exception:
+            pass
     return prompt_loader.get_style_visual_directives(style)
 
 
@@ -1685,8 +1719,8 @@ def generate_deep_auto_storyboard_gemini(
             '    {"id": "env_01", "name": "Location Name", "description": "Architecture, wall color, flooring, lighting", "views": {"front": "...", "reverse": "...", "left": "...", "right": "..."}}\n'
             '  ],\n'
             '  "characters": [\n'
-            '    {"name": "Character first name", "description": "Exact regional ethnicity, age, build, facial features, skin tone, hairstyle (NO story costume)", '
-            f'"turnaround_prompt": "Full-body character turnaround reference sheet of this single person on a neutral light-gray background, wearing plain form-fitting light-gray t-shirt and dark fitted trousers across 3 crisp views side-by-side (front, 3/4 side, back), {sheet_style_desc}, NO text or labels"}}\n'
+            '    {"name": "Character first name", "description": "Exact regional ethnicity, age, build, facial features, skin tone, hairstyle (for divine/mythological deities include exact sacred iconography, crown, ornaments & traditional attire)", '
+            f'"turnaround_prompt": "Full-body character reference sheet of this single figure on a clean neutral background across 3 crisp views side-by-side (front, 3/4 side, back) — for modern/human actors wear plain form-fitting light-gray t-shirt and dark trousers; for DIVINE/MYTHOLOGICAL DEITIES wear their full traditional sacred attire, golden crown, divine ornaments & regalia (NEVER plain gray t-shirt), {sheet_style_desc}, NO text or labels"}}\n'
             '  ],\n'
         )
     )
@@ -2233,13 +2267,33 @@ def generate_scene_keyframe(
     )
 
     if image_backend in LOCAL_GPU_IMAGE_BACKENDS:
-        if not vast_api_url:
-            print("  Error: Cannot reach Vast.ai API URL for local GPU image editing.", file=sys.stderr)
-            return None
-        print(f"  Creating scene keyframe on Vast.ai GPU ({image_backend}, {width}x{height}) -> {dest_path.name}")
-        return generate_image_vast_api(
-            vast_api_url, image_backend, local_prompt, dest_path, ref_images=local_refs, width=width, height=height, seed=seed, api_key=vast_api_key
-        )
+        # Route zimage directly to fast, ultra-low-cost Fal.ai Z-Image Turbo (~$0.005/img, ~1.5s) so video-only Vast.ai workers stay warm!
+        if image_backend == "zimage":
+            _cfg_fal = load_config()
+            _fal_k = str(_cfg_fal.get("fal", {}).get("api_key", "") or os.environ.get("FAL_KEY", "")).strip()
+            _fal_zm = str(_cfg_fal.get("fal", {}).get("zimage_model", "fal-ai/z-image/turbo") or "fal-ai/z-image/turbo").strip()
+            if _fal_k:
+                print(f"  Creating scene keyframe on fal.ai ({_fal_zm}, {width}x{height}) -> {dest_path.name}", flush=True)
+                _fal_clean_p = f"Single {aspect_desc} {frame_style_desc}: {scene_prompt}. {setting_line} {lighting_cue}. NO multi-view turnaround sheet, NO gray studio wall, NO collage."
+                _fres = generate_image_fal_zimage(_fal_k, _fal_clean_p, dest_path, width=width, height=height, model=_fal_zm)
+                if _fres and _fres.exists():
+                    return _fres
+        if vast_api_url:
+            print(f"  Creating scene keyframe on Vast.ai GPU ({image_backend}, {width}x{height}) -> {dest_path.name}")
+            _vres = generate_image_vast_api(
+                vast_api_url, image_backend, local_prompt, dest_path, ref_images=local_refs, width=width, height=height, seed=seed, api_key=vast_api_key
+            )
+            if _vres and _vres.exists():
+                return _vres
+        # Graceful fallback to Gemini if local image worker is video-only (HTTP 409)
+        if gemini_key:
+            print(f"  Fallback: creating scene keyframe with Gemini Nano Banana -> {dest_path.name}", flush=True)
+            _gres = edit_scene_keyframe_gemini(
+                gemini_key, ref_images, scene_prompt, dest_path, outfits=outfits, prev_keyframe=prev_keyframe, video_format=video_format
+            )
+            if _gres and _gres.exists():
+                return _gres
+        return None
 
     if image_backend in {"auto", "gemini"} and gemini_key:
         extra = " + prev scene outfit ref" if prev_keyframe else ""
@@ -2787,22 +2841,31 @@ def _render_zero_gpu_static_or_lyric_video(
     mode: str = "static_vfx",
     video_format: str = "long",
     language: str = "English",
+    resolution: str = "1080p",
+    target_duration: float | None = None,
 ) -> bool:
-    """$0 GPU CPU-FFmpeg renderer for Spiritual/Devotional/Music modes:
+    """$0 GPU CPU-FFmpeg renderer for Spiritual/Devotional/Music/Relaxation modes:
     - `static_vfx`: sacred artwork(s) + slow Ken Burns zoom + warm golden glow vignette over full audio
+    - `static_slideshow`: multi-image scenic crossfade slideshow with smooth Ken Burns
     - `static_vfx_lyrics`: same artwork + VFX + native-language synced lyrics/scripture cards (HarfBuzz/Noto)
     - `audio_lyrics`: minimalist dark-sacred gradient + centered native-language lyrics + studio MP3 copy
     """
     from PIL import Image, ImageDraw, ImageFont
 
-    W, H = (1080, 1920) if video_format == "short" else (1920, 1080)
+    is_720 = str(resolution or "1080p").strip().lower() == "720p"
+    if video_format == "short":
+        W, H = (720, 1280) if is_720 else (1080, 1920)
+    else:
+        W, H = (1280, 720) if is_720 else (1920, 1080)
     try:
         dur = float(subprocess.check_output(
             ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", str(audio_path)],
             text=True,
         ).strip())
     except Exception:
-        dur = 30.0
+        dur = float(target_duration or 30.0)
+    if target_duration and float(target_duration) > 0:
+        dur = min(dur, float(target_duration))
     dur = max(5.0, min(600.0, dur))
 
     # Always save a clean studio MP3 copy alongside the video for audio-only listeners
@@ -2889,10 +2952,11 @@ def _render_zero_gpu_static_or_lyric_video(
         sl_inputs: list[str] = []
         fc_sl: list[str] = []
         for idx_s, sp in enumerate(slide_imgs):
-            sl_inputs += ["-loop", "1", "-t", f"{seg_d:.2f}", "-i", str(sp)]
+            # Single still frame input (NO -loop 1!) so zoompan expands 1 frame -> seg_frames instead of multiplying frames!
+            sl_inputs += ["-i", str(sp)]
             fc_sl.append(
-                f"[{idx_s}:v]scale={W}:{H},zoompan=z='min(zoom+0.0003,1.10)':d={seg_frames}:"
-                f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={W}x{H}:fps={fps},format=yuv420p[s{idx_s}]"
+                f"[{idx_s}:v]scale={W}:{H},zoompan=z='min(zoom+0.0004,1.08)':d={seg_frames}:"
+                f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={W}x{H}:fps={fps},settb=AVTB,fps={fps},format=yuv420p[s{idx_s}]"
             )
         prev_s = "s0"
         offset = seg_d - xfade_d
@@ -2901,8 +2965,9 @@ def _render_zero_gpu_static_or_lyric_video(
             fc_sl.append(f"[{prev_s}][s{idx_s}]xfade=transition=fade:duration={xfade_d:.2f}:offset={max(0.1, offset):.2f}[{nxt_s}]")
             prev_s = nxt_s
             offset += seg_d - xfade_d
+        fade_out_st = max(0.5, dur - 2.0)
         fc_sl.append(f"[{prev_s}]eq=contrast=1.03:saturation=1.06,vignette=PI/4.5[vout]")
-        fc_sl.append(f"[{n_sl}:a]loudnorm=I=-14.0:TP=-1.5:LRA=11.0[aout]")
+        fc_sl.append(f"[{n_sl}:a]atrim=0:{dur:.2f},afade=t=out:st={fade_out_st:.2f}:d=2.0,loudnorm=I=-14.0:TP=-1.5:LRA=11.0[aout]")
         cmd = [
             "ffmpeg", "-y", *sl_inputs, "-i", str(audio_path),
             "-filter_complex", ";".join(fc_sl),
@@ -3819,6 +3884,14 @@ def main() -> int:
                     "map_style": ("--map-style",),
                     "map_overlay": ("--map-overlay",),
                     "create_short": ("--create-short",),
+                    "output_mode": ("--output-mode",),
+                    "video_backend": ("--video-backend",),
+                    "total_duration": ("--total-duration",),
+                    "skip_audio": ("--skip-audio",),
+                    "skip_images": ("--skip-images",),
+                    "skip_video": ("--skip-video",),
+                    "skip_assembly": ("--skip-assembly",),
+                    "loop_broadcast_sec": ("--loop-broadcast-sec",),
                     "no_env_ref": ("--no-env-ref",),
                 }
                 for attr, flags in flag_map.items():
@@ -4070,10 +4143,35 @@ def main() -> int:
         if "--image-backend" not in sys.argv[1:]:
             args.image_backend = "zimage"
 
-    # Documentary / Tour mode: skip human turnaround sheets & single-room env-plate lock unless explicit cast/webseries is used
-    if args.video_type.lower().strip() in ("documentary", "tour") and not args.webseries and not args.cast_dir and not args.char:
+    # Scenic / Non-Character modes (Documentary, Tour, Relaxation, Art & Culture): skip character sheets
+    # Divine / Mythological / Spiritual modes KEEP character sheets + 360° Environment Set Sheets for strict face/regalia/set consistency
+    # (rendered in full sacred divine attire — NEVER plain gray t-shirt!).
+    _vt_low = args.video_type.lower().strip()
+    _theme_low = str(args.theme or "").lower()
+    _divine_kw = ("vishnu", "shiva", "krishna", "rama", "ramayan", "mahabharat", "bhagavatam", "vedic", "hanuman", "lakshmi", "durga", "devi", "ganesha", "brahma", "jesus", "christ", "buddha", "guru nanak", "divine", "deity")
+    _is_divine_prod = (_vt_low in ("devotional", "spiritual") or str(args.style or "").lower() == "mythological_realism" or any(k in _theme_low for k in _divine_kw))
+    if _vt_low in ("documentary", "tour", "relaxation", "calm", "ambient", "art_culture") and not _is_divine_prod and not args.webseries and not args.cast_dir and not args.char:
         args.no_char_sheets = True
         args.no_env_ref = True
+    if _is_divine_prod:
+        print("  -> [Sacred Iconography Mode] Keeping full-attire Sacred Character Reference + 360° Environment Set Sheets for locked divine consistency.", flush=True)
+
+    # 3-Hour Living Motion Loop Broadcast mode: cap GPU renders to 4 hero clips (~$0.10 GPU), then extend on CPU ($0 GPU)!
+    if int(getattr(args, "loop_broadcast_sec", 0) or 0) > 0:
+        if args.scenes is None or int(args.scenes or 0) > 4:
+            args.scenes = 4
+        if not args.total_duration or int(args.total_duration or 0) > 30:
+            args.total_duration = 24
+        print(f"  -> [Living Motion Loop Broadcast] Capping LTX-2.5 renders to {args.scenes} hero clips -> will extend seamlessly to {int(args.loop_broadcast_sec)//60} min with Suno BGM ($0 extra GPU).", flush=True)
+
+    # Smart Chain-Frames Continuity Rule:
+    # ONLY chain last frames for full-motion narrative/story/human-continuity productions!
+    # For static slideshows / $0 GPU modes OR scenic/BGM-only/non-continuity genres, generate EVERY scene keyframe upfront.
+    _eff_out_m = str(getattr(args, "output_mode", "full_motion") or "full_motion").strip().lower()
+    _non_continuity_types = {"relaxation", "calm", "ambient", "documentary", "tour", "art_culture", "music", "concert", "devotional", "spiritual", "facts", "news", "diy"}
+    if "--chain-frames" not in sys.argv[1:]:
+        if _eff_out_m != "full_motion" or bool(getattr(args, "skip_video", False)) or _vt_low in _non_continuity_types:
+            args.chain_frames = False
     if (args.days or args.itinerary_type) and args.video_type.lower().strip() in ("documentary", "tour") and args.doc_mode == "auto":
         args.doc_mode = "itinerary"
     if args.video_type.lower().strip() in ("documentary", "tour") and _resolve_doc_mode(args.doc_mode, args.theme) == "top_10" and args.scenes is None:
@@ -4175,32 +4273,45 @@ def main() -> int:
                             "tags": args.suno_tags.strip() or f"{args.video_type}, cinematic instrumental BGM",
                             "prompt": args.theme,
                         }
-                    bgm_res = suno_music.generate_suno_track(
-                        music_api_key,
-                        prompt=bgm_spec["prompt"],
-                        tags=args.suno_tags.strip() or bgm_spec["tags"],
-                        title=bgm_spec["title"],
-                        instrumental=True,
-                        custom_mode=False,
-                        mv=suno_mv,
-                        base_url=m_base_url,
-                        dest_dir=story_dir,
-                        base_name="bgm",
-                    )
-                    args.bgm = str(bgm_res["path"])
-                    # Save both generated takes (primary + alt) into cache/bgm/<type>/<bucket>/ for future reuse
-                    pool_dir.mkdir(parents=True, exist_ok=True)
-                    next_idx = len(pool_mp3s) + 1
-                    for take_p in (bgm_res.get("path"), bgm_res.get("alt_path")):
-                        if isinstance(take_p, Path) and take_p.exists() and take_p.stat().st_size > 0:
-                            pool_dest = pool_dir / f"bgm_{next_idx:02d}.mp3"
-                            shutil.copy2(take_p, pool_dest)
-                            next_idx += 1
-                    print(
-                        f"  -> Cached BGM take(s) in {pool_dir.relative_to(dest_root)} "
-                        f"({next_idx - 1}/{args.bgm_pool_size} tracks)",
-                        flush=True,
-                    )
+                    try:
+                        bgm_res = suno_music.generate_suno_track(
+                            music_api_key,
+                            prompt=bgm_spec["prompt"],
+                            tags=args.suno_tags.strip() or bgm_spec["tags"],
+                            title=bgm_spec["title"],
+                            instrumental=True,
+                            custom_mode=False,
+                            mv=suno_mv,
+                            base_url=m_base_url,
+                            dest_dir=story_dir,
+                            base_name="bgm",
+                        )
+                        args.bgm = str(bgm_res["path"])
+                        # Save both generated takes (primary + alt) into cache/bgm/<type>/<bucket>/ for future reuse
+                        pool_dir.mkdir(parents=True, exist_ok=True)
+                        next_idx = len(pool_mp3s) + 1
+                        for take_p in (bgm_res.get("path"), bgm_res.get("alt_path")):
+                            if isinstance(take_p, Path) and take_p.exists() and take_p.stat().st_size > 0:
+                                pool_dest = pool_dir / f"bgm_{next_idx:02d}.mp3"
+                                shutil.copy2(take_p, pool_dest)
+                                next_idx += 1
+                        print(
+                            f"  -> Cached BGM take(s) in {pool_dir.relative_to(dest_root)} "
+                            f"({next_idx - 1}/{args.bgm_pool_size} tracks)",
+                            flush=True,
+                        )
+                    except Exception as suno_exc:
+                        fallback_bgm = next(iter(pool_mp3s), None)
+                        if not fallback_bgm:
+                            cache_root = dest_root / "cache" / "bgm"
+                            if cache_root.exists():
+                                fallback_bgm = next((p for p in cache_root.rglob("*.mp3") if p.stat().st_size > 5000), None)
+                        if fallback_bgm and fallback_bgm.exists():
+                            shutil.copy2(fallback_bgm, existing_bgm)
+                            args.bgm = str(existing_bgm)
+                            print(f"  -> [WARN] Suno BGM API failed ({suno_exc}); gracefully reused cached BGM: {fallback_bgm.name}", flush=True)
+                        else:
+                            print(f"  -> [WARN] Suno BGM skipped ({suno_exc}); continuing gracefully with native LTX-2.5 audio & TTS voices.", flush=True)
 
         # Live Google Search Fact-Check Gate for Documentaries & Tours (verifies & auto-fixes any unverified claims before TTS/images/video!)
         if args.video_type.lower().strip() in ("documentary", "tour") and not getattr(args, "raw", False):
@@ -4262,6 +4373,13 @@ def main() -> int:
             "tts_dialogue": args.tts_dialogue,
             "auto_production": not bool(getattr(args, "step_by_step", False)),
             "output_mode": str(getattr(args, "output_mode", "full_motion") or "full_motion"),
+            "video_backend": str(getattr(args, "video_backend", "vast_ltx25") or "vast_ltx25"),
+            "total_duration": getattr(args, "total_duration", None),
+            "skip_audio": bool(getattr(args, "skip_audio", False)),
+            "skip_images": bool(getattr(args, "skip_images", False)),
+            "skip_video": bool(getattr(args, "skip_video", False)),
+            "skip_assembly": bool(getattr(args, "skip_assembly", False)),
+            "loop_broadcast_sec": int(getattr(args, "loop_broadcast_sec", 0) or 0),
             "static_camera": bool(getattr(args, "static_camera", False)),
             "custom_script_file": str(getattr(args, "custom_script_file", "") or ""),
             "polish_script": bool(getattr(args, "polish_script", False)),
@@ -4275,6 +4393,34 @@ def main() -> int:
         (story_dir / "run_settings.json").write_text(json.dumps(run_settings, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         yt_pkg = storyboard.get("youtube_packaging")
         if isinstance(yt_pkg, dict) and yt_pkg:
+            # For 9:16 Shorts / Reels, auto-append top 3 language + culture + genre trending hashtags to the Short title (<= 100 chars)
+            if video_format == "short":
+                _base_t = str(yt_pkg.get("title") or storyboard.get("title") or "").strip()
+                if "#" not in _base_t:
+                    _lang_tag = re.sub(r"[^a-zA-Z0-9]", "", str(args.language or "English").split(",")[0].strip().title())
+                    _th_low = str(args.theme or "").lower()
+                    _is_lip = "lip-sync" in _th_low or "lipsync" in _th_low or bool(getattr(args, "suno", False))
+                    _raw_ht = [str(h).strip() for h in (yt_pkg.get("hashtags") or []) if str(h).strip().startswith("#")]
+                    if _is_lip:
+                        _defaults = [f"#{_lang_tag}Songs" if _lang_tag and _lang_tag != "English" else "#TrendingSong", "#LipSync", "#Shorts"]
+                    elif args.webseries:
+                        _defaults = [f"#{_lang_tag}Series" if _lang_tag and _lang_tag != "English" else "#NewEpisode", "#Shorts", "#Trending"]
+                    else:
+                        _defaults = [f"#{_lang_tag}Comedy" if _lang_tag and _lang_tag != "English" else "#Comedy", "#Shorts", "#Trending"]
+                    _top3: list[str] = []
+                    for _h in (_defaults[:1] + _raw_ht + _defaults[1:]):
+                        if _h.lower() not in {x.lower() for x in _top3}:
+                            _top3.append(_h)
+                        if len(_top3) >= 3:
+                            break
+                    _suffix = " " + " ".join(_top3)
+                    _max_base = max(20, 100 - len(_suffix))
+                    yt_pkg["title"] = (_base_t[:_max_base].rstrip() + _suffix)[:100]
+                    storyboard["youtube_packaging"] = yt_pkg
+                    try:
+                        (story_dir / "storyboard.json").write_text(json.dumps(storyboard, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+                    except Exception:
+                        pass
             tags_csv = ", ".join(str(t).strip() for t in (yt_pkg.get("tags") or []) if str(t).strip())
             hashtags_str = " ".join(str(h).strip() for h in (yt_pkg.get("hashtags") or []) if str(h).strip())
             alts = "\n".join(f"  - {a}" for a in (yt_pkg.get("alt_titles") or []) if str(a).strip())
@@ -4342,15 +4488,40 @@ def main() -> int:
         return 0
 
     # 0) Upfront CPU/Cloud TTS Stage (runs in parallel with any other production's GPU render!)
-    # Pre-generate ALL Studio TTS narrations & character dialogues BEFORE acquiring the Vast.ai GPU lock
-    # so Gemini storyboard, Suno BGM, and TTS voices finish 100% in parallel while another production renders.
+    # Universal Voice Rule: enable Studio Narration & Character Dialogue across ALL story/cinema/devotional/spiritual/folktales/educational types
+    # (only skip for pure BGM-only relaxation/ambient or pure vocal music-video/concert tracks).
+    _vtype_tts = args.video_type.lower().strip()
+    _bgm_or_song_only_types = {"relaxation", "calm", "ambient", "music_video", "music", "dance", "concert", "jam_session", "psytrance"}
     use_edge_tts_global = (
-        args.video_type.lower().strip() in ("documentary", "tour")
+        _vtype_tts not in _bgm_or_song_only_types
         and args.tts_narrator in ("gemini", "azure", "edge", "elevenlabs")
         and not args.audio
+        and not bool(getattr(args, "suno_song", False))
     )
     prefetched_tts: dict[int, tuple[Path, float, str]] = {}
     active_shots_by_scene: dict[int, list[dict]] = {}
+    # Load user production_overrides.json (skip_recreate tombstones + hierarchical custom slots 1.0.1 / 1.1.0)
+    _prod_ov: dict[str, Any] = {"skip_recreate": {"video": [], "image": [], "audio": []}, "custom_slots": []}
+    _ov_path = story_dir / "production_overrides.json"
+    if _ov_path.exists():
+        try:
+            _loaded_ov = json.loads(_ov_path.read_text(encoding="utf-8"))
+            if isinstance(_loaded_ov, dict):
+                _prod_ov = _loaded_ov
+        except Exception:
+            pass
+    _skip_map = _prod_ov.get("skip_recreate") if isinstance(_prod_ov.get("skip_recreate"), dict) else {}
+    _ov_skip_audio = {int(x) for x in (_skip_map.get("audio") or []) if str(x).isdigit()}
+    _ov_skip_images = {int(x) for x in (_skip_map.get("image") or []) if str(x).isdigit()}
+    _ov_skip_videos = {int(x) for x in (_skip_map.get("video") or []) if str(x).isdigit()}
+    if getattr(args, "skip_audio", False):
+        _ov_skip_audio.update(int(s["scene_number"]) for s in scenes)
+    if getattr(args, "skip_images", False):
+        _ov_skip_images.update(int(s["scene_number"]) for s in scenes)
+    if getattr(args, "skip_video", False):
+        _ov_skip_videos.update(int(s["scene_number"]) for s in scenes)
+    if _ov_skip_audio or _ov_skip_images or _ov_skip_videos:
+        print(f"  [Overrides] Do-Not-Recreate tombstones active: audio={sorted(_ov_skip_audio)}, image={sorted(_ov_skip_images)}, video={sorted(_ov_skip_videos)}", flush=True)
     if use_edge_tts_global:
         import tts_narrator as tts_mod  # noqa: E402
 
@@ -4358,6 +4529,9 @@ def main() -> int:
         dur_updated = False
         for sc_tts in scenes:
             t_num = int(sc_tts["scene_number"])
+            if t_num in _ov_skip_audio:
+                print(f"  -> Skipping Scene {t_num} TTS (marked 'Do Not Recreate' by user — $0 cost)", flush=True)
+                continue
             t_text, _ = tts_mod.extract_and_strip_narration(sc_tts)
             if not t_text:
                 continue
@@ -4396,9 +4570,10 @@ def main() -> int:
                 pass
 
     vtype_low = args.video_type.lower().strip()
-    is_dialogue_type = vtype_low not in {"documentary", "music_video", "dance", "concert", "jam_session", "devotional", "psytrance"}
+    is_dialogue_type = vtype_low not in {"documentary", "tour", "relaxation", "calm", "ambient", "music_video", "music", "dance", "concert", "jam_session", "psytrance"}
+    _default_dialogue_types = {"shortfilm", "cinema", "webseries", "skit", "devotional", "spiritual", "folktales"}
     if args.tts_dialogue is None:
-        use_tts_dialogue_global = bool(is_dialogue_type and (args.webseries or vtype_low == "shortfilm") and not args.audio)
+        use_tts_dialogue_global = bool(is_dialogue_type and (args.webseries or vtype_low in _default_dialogue_types) and not args.audio and not bool(getattr(args, "suno_song", False)))
     else:
         use_tts_dialogue_global = bool(args.tts_dialogue and is_dialogue_type and not args.audio)
 
@@ -4577,7 +4752,16 @@ def main() -> int:
     img_stage_start = time.perf_counter()
 
     def _gen_char_sheet(cname: str, prompt_text: str, dest_p: Path, seed_val: int = 42) -> Path | None:
-        # When fal.ai key is configured and using Z-Image, run character turnaround sheets on fal.ai (~1.5s)
+        # 1. Auto-reuse existing character sheet from user's Reference Library by name ($0.00, instant!)
+        _cslug_ref = re.sub(r"[^a-zA-Z0-9]+", "_", str(cname or "").lower()).strip("_")
+        _ref_lib_dir = Path(args.dest).expanduser() / "_reference_library"
+        if _cslug_ref and len(_cslug_ref) >= 3 and _ref_lib_dir.exists():
+            for _cand in sorted(_ref_lib_dir.glob("*.png")):
+                if _cslug_ref in _cand.stem.lower() and _cand.stat().st_size > 2000:
+                    shutil.copy2(_cand, dest_p)
+                    print(f"  [Reference Library Reuse $0] Reused existing character sheet '{_cand.name}' for '{cname}' -> {dest_p.name}", flush=True)
+                    return dest_p
+        # 2. When fal.ai key is configured and using Z-Image, run character turnaround sheets on fal.ai (~$0.01, ~1.5s)
         # so the dedicated RTX 3090 stays 100% locked on FLUX.2-klein-4B with ZERO model switching!
         if fal_key and image_backend in {"zimage", "auto"}:
             print(f"  Generating 3-view turnaround sheet for '{cname}' on fal.ai ({fal_zimage_model}) -> {dest_p.name}", flush=True)
@@ -4585,6 +4769,12 @@ def main() -> int:
                 fal_key, prompt_text, dest_p, width=1536, height=1024, seed=seed_val, model=fal_zimage_model
             )
             if fal_res and fal_res.exists():
+                if _cslug_ref and len(_cslug_ref) >= 3:
+                    try:
+                        _ref_lib_dir.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(fal_res, _ref_lib_dir / f"char_{_cslug_ref}_sheet.png")
+                    except Exception:
+                        pass
                 return fal_res
         if image_backend in LOCAL_GPU_IMAGE_BACKENDS:
             if not vast_api_url:
@@ -4636,20 +4826,6 @@ def main() -> int:
                     cdesc = str(ch.get("description") or "").strip()
                     t_raw = str(ch.get("turnaround_prompt") or "").strip()
                     t_prompt = f"{cname} ({cdesc}). {t_raw}".strip() if cdesc else (t_raw or cname)
-                    # Zero-Cost Keyframe Deduplication Cache: if an identical (env + actors + normalized prompt)
-                    # keyframe was already generated in this production, reuse it in 0.0s for $0!
-                    if "_kf_prompt_cache" not in locals():
-                        _kf_prompt_cache: dict[str, Path] = {}
-                    _norm_kf_base = re.sub(r"\s+", " ", re.sub(r"\[[^\]]*\]", "", kf_prompt)).strip().lower()
-                    _kf_cache_key = f"{cur_env_id}|{'|'.join(sorted(lbl.lower() for lbl in scene_labels))}|{_norm_kf_base}"
-                    _cached_kf = _kf_prompt_cache.get(_kf_cache_key)
-                    if _cached_kf and _cached_kf.exists() and _cached_kf.stat().st_size > 1000:
-                        shutil.copy2(_cached_kf, kf_dest)
-                        scene_keyframes[num] = kf_dest
-                        last_keyframe = kf_dest
-                        char_keyframe_history.append(({lbl.lower() for lbl in scene_labels}, kf_dest))
-                        print(f"  [CACHE HIT — $0] Scene {num}: identical keyframe prompt -> reusing {_cached_kf.name} as {kf_dest.name}", flush=True)
-                        continue
 
                     t_img = time.perf_counter()
                     generated = _gen_char_sheet(cname, t_prompt, sheet_path, seed_val=random.randint(1, 999999))
@@ -4684,7 +4860,7 @@ def main() -> int:
         # AND auto-matches existing webseries assets when reusing recurring locations!
         env_plate_path: Path | None = None
         env_plates_by_id: dict[str, tuple[Path, str]] = {}
-        if not args.no_auto_image and not args.no_char_sheets and not args.no_env_ref and not args.image:
+        if not args.no_auto_image and not args.no_env_ref and not args.image:
             raw_envs = storyboard.get("environments")
             env_specs: list[dict] = []
             if isinstance(raw_envs, list) and raw_envs:
@@ -4962,6 +5138,8 @@ def main() -> int:
             explicit_img_flag = "--image-backend" in sys.argv[1:]
             if getattr(args, "raw", False):
                 direct_backend = image_backend if image_backend != "auto" else "zimage"
+            elif image_backend == "zimage" and fal_key:
+                direct_backend = "fal_zimage"
             elif image_backend and image_backend != "auto":
                 direct_backend = image_backend
             elif args.studio_mode == "test":
@@ -4983,13 +5161,16 @@ def main() -> int:
             _fal_parallel_tasks: list = []
             for sc in scenes:
                 num = int(sc["scene_number"])
+                if num in _ov_skip_images:
+                    print(f"  -> Skipping Scene {num} keyframe (marked 'Do Not Recreate' by user — $0 cost)", flush=True)
+                    continue
                 if num in scene_keyframes:
                     continue
                 _is_doc_only = args.video_type.lower().strip() == "documentary"
                 _is_doc_or_tour = args.video_type.lower().strip() in ("documentary", "tour")
-                if num > 1 and not _is_doc_or_tour and (
+                if num > 1 and args.chain_frames and not _is_doc_or_tour and (
                     bool(sc.get("continue_from_previous_frame", False))
-                    or (args.chain_frames and bool(sc.get("same_outfit_as_previous", True)))
+                    or bool(sc.get("same_outfit_as_previous", True))
                 ):
                     print(f"  Scene {num}: will chain from Scene {num - 1}'s last video frame at render time.")
                     continue
@@ -5219,6 +5400,16 @@ def main() -> int:
                     list(_pool.map(_run_one_fal, _fal_parallel_tasks))
         elif ref_images and not args.no_auto_image and has_img_backend:
             edit_backend = args.edit_backend_image
+            # Smart <=2 min vs >2 min Image-Edit Auto-Router:
+            # - <= 2 min (short): Gemini / Fal (zero GPU boot wait, ~$0.16 total)
+            # - > 2 min (long): Dedicated RTX 3090 / 4090 local FLUX (~$0.002/img, 20x cheaper!) when image GPU is available
+            _est_dur_s = float(args.total_duration or 0) or sum(float(sc.get("duration") or 5.0) for sc in scenes)
+            if edit_backend in ("auto", "") or (edit_backend == "gemini" and _est_dur_s > 120.0 and is_split_gpu and "--edit-backend-image" not in sys.argv[1:]):
+                if _est_dur_s > 120.0 and is_split_gpu:
+                    edit_backend = "flux"
+                    print(f"  -> [Smart Image-Edit Router] Long production ({_est_dur_s:.0f}s > 2 min) -> routing to RTX 3090/4090 local FLUX (~$0.002/img).", flush=True)
+                elif edit_backend in ("auto", ""):
+                    edit_backend = "gemini" if gemini_key else ("flux" if is_split_gpu else "auto")
             mode_label = "start+end boundary keyframes (K0->K1->K2...)" if use_end_frames else "per-scene keyframes"
             print(f"\n=== Generating character-consistent {mode_label} (edit backend: {edit_backend}) ===")
             last_keyframe: Path | None = None
@@ -5364,15 +5555,13 @@ def main() -> int:
                             scene_env_sheet = env_plate_path
                             scene_env_desc = str(storyboard.get("setting") or "").strip()
 
-                        # FLUX / Qwen Edit: split the 2x2 360-degree collage in local Python and pass ONLY the exact matching
-                        # single-angle quadrant (front/reverse/left/right) so local models never copy a 2x2 grid.
-                        # Gemini (Prod Mode or Escalated): pass the full 2x2 360-degree collage directly!
+                        # UNIVERSAL ZERO-HALLUCINATION ENV SLICING:
+                        # Always slice the 2x2 360-degree environment collage into 4 clean single-view angle plates
+                        # (front/reverse/left/right) and pass ONLY the exact matching camera angle plate for EVERY backend
+                        # (Gemini, FLUX, Qwen, OpenAI) so split-screen grids can NEVER bleed into scenes!
                         scene_env_view: Path | None = None
                         if scene_env_sheet and scene_env_sheet.exists():
-                            if cur_edit_backend in ("flux", "qwen"):
-                                scene_env_view = _crop_env_angle_quadrant(scene_env_sheet, sc_angle, story_dir / ".env_views")
-                            else:
-                                scene_env_view = scene_env_sheet
+                            scene_env_view = _crop_env_angle_quadrant(scene_env_sheet, sc_angle, story_dir / ".env_views")
                         # Filter `outfits` to ONLY characters actually on-screen in `scene_labels` so off-screen
                         # characters' outfit descriptions NEVER trick FLUX/Gemini into hallucinating an extra
                         # unreferenced person into a solo close-up (which caused fake faces & standing/sitting jumps!).
@@ -5647,6 +5836,8 @@ def main() -> int:
                 mode=eff_output_mode,
                 video_format=video_format,
                 language=str(args.language or "English"),
+                resolution=str(getattr(args, "resolution", "1080p") or "1080p"),
+                target_duration=float(args.total_duration) if getattr(args, "total_duration", None) else None,
             ):
                 print(f"  -> [$0 GPU Fast-Track] Completed {out_final.name} + final_audio.mp3 in {time.perf_counter() - t_zg:.1f}s!", flush=True)
                 return 0
@@ -5673,6 +5864,9 @@ def main() -> int:
     for sc in scenes:
         num = int(sc["scene_number"])
         title = sc.get("title", f"Scene {num}")
+        if num in _ov_skip_videos:
+            print(f"\nSkipping Scene {num}/{len(scenes)}: {title} (marked 'Do Not Recreate' by user — $0 GPU cost)", flush=True)
+            continue
         raw_dur = args.duration if args.duration is not None else int(sc.get("duration", 6))
         # Auto-bump duration if dialogue word count would cause rushed speech or mid-word cutoffs (~2 words/sec + 2s buffer)
         prompt = sc["prompt"]
@@ -5997,6 +6191,7 @@ def main() -> int:
                     if _lm_name and tts_mod.apply_bbc_landmark_slug(ordered_name, _lm_name, region_subtitle=_lm_reg):
                         print(f"  -> Applied BBC landmark slug ({_lm_name}) -> {ordered_name.name}", flush=True)
                 scene_mp4s.append(ordered_name)
+                _notify_qa_gate_async(story_dir, ordered_name.name)
                 last_rendered_mp4 = ordered_name
                 timings.append({"scene": num, "title": title, "file": ordered_name.name, "duration_sec": per_shot_dur * len(shot_mp4s), "total_sec": elapsed})
                 try:
@@ -6007,6 +6202,11 @@ def main() -> int:
                 except Exception:
                     pass
                 continue
+
+        # HARD GUARDRAIL: Never feed a 3-view gray-background character turnaround sheet into LTX-2.5 video!
+        if scene_img and scene_img.name.startswith("char_") and scene_img.name.endswith("_sheet.png"):
+            print(f"  -> [GUARDRAIL] Blocked 3-view turnaround sheet ({scene_img.name}) from entering video render!", flush=True)
+            scene_img = None
 
         print(f"\n==================================================================")
         print(f"Rendering Scene {num}/{len(scenes)}: {title} ({dur}s, {video_format} {video_resolution}, style={style})")
@@ -6130,7 +6330,78 @@ def main() -> int:
     #     longer tours (>120s) and multi-day itineraries, plus a Complete End-of-Tour Overview Map at the finale!
     #   - `--map-overlay pip`: larger 5.5s Picture-in-Picture mini-map + lower-third + end-of-tour overview map
     #   - `--map-overlay slide`: full-screen animated map slides between scenes + end-of-tour overview map
+    if getattr(args, "skip_assembly", False):
+        print("\n=== Skipping Final Assembly (--skip-assembly selected by user) ===", flush=True)
+        return
     stitch_list = list(scene_mp4s)
+    # Merge hierarchical user-added video slots (e.g. 0.1.0, 1.0.1, 1.1.0, 2.0.1) in exact mathematical order!
+    _custom_slots = _prod_ov.get("custom_slots") if isinstance(_prod_ov.get("custom_slots"), list) else []
+    _slot_vids = [s for s in _custom_slots if isinstance(s, dict) and str(s.get("kind") or "").lower() == "video"]
+    if _slot_vids:
+        _ordered_entries: list[tuple[tuple[int, int, int], Path]] = []
+        _seen_resolved: set[Path] = set()
+        for _mp in stitch_list:
+            _m_num = re.match(r"scene_0*(\d+)_", _mp.name, re.I)
+            _s_n = int(_m_num.group(1)) if _m_num else 999
+            _ordered_entries.append(((_s_n, 0, 0), _mp))
+            _seen_resolved.add(_mp.resolve())
+        for _sv in _slot_vids:
+            _fn = Path(str(_sv.get("filename") or "")).name
+            _fp = story_dir / _fn
+            if _fn and _fp.exists() and _fp.stat().st_size > 0 and _fp.resolve() not in _seen_resolved:
+                _key = (int(_sv.get("scene") or 0), int(_sv.get("subscene") or 0), int(_sv.get("shot") or 0))
+                _ordered_entries.append((_key, _fp))
+                _seen_resolved.add(_fp.resolve())
+        _ordered_entries.sort(key=lambda x: x[0])
+        if len(_ordered_entries) != len(stitch_list):
+            print(f"  -> Ordered {len(_ordered_entries)} total video clip(s) (AI scenes + hierarchical user slots) for Assembly.", flush=True)
+        stitch_list = [p for _, p in _ordered_entries]
+    # Also support legacy custom_video_inserts.json if present
+    _ins_manifest = story_dir / "custom_video_inserts.json"
+    if _ins_manifest.exists():
+        try:
+            _ins_items = json.loads(_ins_manifest.read_text(encoding="utf-8"))
+            if isinstance(_ins_items, list) and _ins_items:
+                _starts: list[Path] = []
+                _after_map: dict[int, list[Path]] = {}
+                _ends: list[Path] = []
+                for _it in _ins_items:
+                    if not isinstance(_it, dict):
+                        continue
+                    _fn = Path(str(_it.get("filename") or "")).name
+                    _fp = story_dir / _fn
+                    if not _fn or not _fp.exists() or _fp.stat().st_size <= 0:
+                        continue
+                    _pos = str(_it.get("position") or "end").strip().lower()
+                    if _pos == "start":
+                        _starts.append(_fp)
+                    elif _pos == "after_scene":
+                        _sc_n = int(_it.get("after_scene") or 1)
+                        _after_map.setdefault(_sc_n, []).append(_fp)
+                    else:
+                        _ends.append(_fp)
+                _existing_set = {p.resolve() for p in stitch_list}
+                _merged: list[Path] = [p for p in _starts if p.resolve() not in _existing_set]
+                for _mp in stitch_list:
+                    _merged.append(_mp)
+                    _m_num = re.match(r"scene_0*(\d+)_", _mp.name, re.I)
+                    if _m_num:
+                        _n = int(_m_num.group(1))
+                        for _ap in _after_map.pop(_n, []):
+                            if _ap.resolve() not in _existing_set:
+                                _merged.append(_ap)
+                for _rem in _after_map.values():
+                    for _ap in _rem:
+                        if _ap.resolve() not in _existing_set:
+                            _merged.append(_ap)
+                for _ep in _ends:
+                    if _ep.resolve() not in _existing_set:
+                        _merged.append(_ep)
+                if len(_merged) != len(stitch_list):
+                    print(f"  -> Spliced {len(_merged) - len(stitch_list)} custom inserted video clip(s) into assembly order.", flush=True)
+                stitch_list = _merged
+        except Exception as _ins_exc:
+            print(f"  Warning: could not apply custom_video_inserts.json ({_ins_exc})", flush=True)
     vtype_low = args.video_type.lower().strip()
     eff_doc_mode, _, _ = prompt_loader.load_doc_mode_directive(args.doc_mode, args.theme)
     # GPS route maps & End-of-Tour overview maps are enabled by default ONLY for Tours & Travel (not Documentaries)
@@ -6353,6 +6624,36 @@ def main() -> int:
         else:
             print(f"Warning: --bgm file not found: {bgm_file}", file=sys.stderr)
 
+    # Seamless Living Motion Broadcast Extension (e.g. 15m / 30m / 1hr / 3hr from 3-4 LTX-2.5 hero clips + Suno BGM, $0 extra GPU!)
+    loop_bcast_sec = int(getattr(args, "loop_broadcast_sec", 0) or 0)
+    if stitched and loop_bcast_sec > 0 and active_final.exists():
+        lbl_b = f"{loop_bcast_sec // 3600}hr" if loop_bcast_sec >= 3600 else f"{loop_bcast_sec // 60}min"
+        bcast_out = story_dir / f"final_story_broadcast_{lbl_b}.mp4"
+        t_bc = time.perf_counter()
+        print(f"\n=== [Living Motion Loop Broadcast] Extending {active_final.name} -> {bcast_out.name} ({lbl_b}, $0 extra GPU) ===", flush=True)
+        # Build a seamless forward+fade loop cycle, then stream-copy repeat video to target broadcast duration
+        bgm_src = next((p for p in (story_dir / "bgm.mp3", story_dir / "song.mp3") if p.exists() and p.stat().st_size > 1000), None)
+        bc_cmd = [
+            "ffmpeg", "-y",
+            "-stream_loop", "-1", "-i", str(active_final),
+        ]
+        if bgm_src:
+            bc_cmd += [
+                "-stream_loop", "-1", "-i", str(bgm_src),
+                "-map", "0:v:0", "-map", "1:a:0",
+                "-c:v", "copy",
+                "-c:a", "aac", "-b:a", "192k",
+            ]
+        else:
+            bc_cmd += ["-map", "0:v:0", "-map", "0:a:0?", "-c", "copy"]
+        bc_cmd += ["-t", str(loop_bcast_sec), "-movflags", "+faststart", str(bcast_out)]
+        bc_res = subprocess.run(bc_cmd, capture_output=True, text=True)
+        if bc_res.returncode == 0 and bcast_out.exists() and bcast_out.stat().st_size > 1000:
+            print(f"  -> [Living Motion Loop Broadcast] Built {bcast_out.name} ({bcast_out.stat().st_size / (1024*1024):.1f} MB) in {time.perf_counter() - t_bc:.1f}s!", flush=True)
+            active_final = bcast_out
+        else:
+            print(f"  -> [WARN] Broadcast loop extension failed: {(bc_res.stderr or '')[-240:]}", file=sys.stderr)
+
     # Export Shorts Frame-0 native-language hook variant (keeps final_story.mp4 100% clean for dubbing;
     # Frame 0 doubles as a custom YouTube Shorts thumbnail frame without requiring phone verification!)
     if stitched and video_format == "short":
@@ -6549,11 +6850,94 @@ def main() -> int:
                 multilang_outputs.append((lang_name, out_primary))
 
     # Auto-create 20s vertical 9:16 Highlight Short(s) from the assembled 16:9 Long video(s) when --create-short is enabled
+    # Burns persistent native-language TOP title ("<Title> 👇") and BOTTOM CTA ("Click link in description for full video 👇")
+    # across the full duration of every language's Reel!
     short_outputs: list[Path] = []
     if args.create_short and video_format == "long":
         ffmpeg_s = _find_ffmpeg()
         if ffmpeg_s:
-            def _build_highlight_short(src_mp4: Path, dest_short: Path, target_sec: float = 20.0) -> bool:
+            _SHORT_BOTTOM_CTA: dict[str, str] = {
+                "english": "Click link in description for full video 👇",
+                "telugu": "పూర్తి వీడియో కోసం డిస్క్రిప్షన్‌లోని లింక్ క్లిక్ చేయండి 👇",
+                "hindi": "पूरा वीडियो देखने के लिए डिस्क्रिप्शन में लिंक पर क्लिक करें 👇",
+                "tamil": "முழு வீடியோவைப் பார்க்க டிஸ்கிரிப்ஷனில் உள்ள லிங்கை கிளிக் செய்யவும் 👇",
+                "kannada": "ಪೂರ್ತಿ ವೀಡಿಯೊಗಾಗಿ ಡಿಸ್ಕ್ರಿಪ್ಷನ್‌ನಲ್ಲಿರುವ ಲಿಂಕ್ ಕ್లిక్ ಮಾಡಿ 👇",
+                "malayalam": "പൂർണ്ണ വീഡിയോ കാണാൻ ഡിസ്ക്രിപ്ഷനിലെ ലിങ്ക് ക്లిക്ക് ചെയ്യുക 👇",
+                "spanish": "Haz clic en el enlace de la descripción para el video completo 👇",
+                "french": "Cliquez sur le lien en description pour la vidéo complète 👇",
+                "japanese": "フル動画は概要欄のリンクをクリック 👇",
+                "korean": "전체 영상은 설명란 링크를 클릭하세요 👇",
+                "german": "Link in der Beschreibung für das volle Video anklicken 👇",
+                "arabic": "اضغط على الرابط في الوصف لمشاهدة الفيديو الكامل 👇",
+            }
+
+            def _make_short_banner_png(out_png: Path, top_title: str, lang_name: str) -> Path | None:
+                try:
+                    from PIL import Image, ImageDraw, ImageFont
+                    W, H = 1088, 1920
+                    img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+                    draw = ImageDraw.Draw(img)
+                    lkey = str(lang_name or "english").strip().lower()
+                    cta_txt = _SHORT_BOTTOM_CTA.get(lkey, _SHORT_BOTTOM_CTA["english"])
+                    top_txt = f"{top_title.strip()} 👇" if top_title.strip() else "Watch Full Story 👇"
+
+                    # Pick Noto font matching script (Indic/CJK/Arabic/Latin) for crisp HarfBuzz shaping
+                    font_cands = [
+                        "/usr/share/fonts/truetype/noto/NotoSansTelugu-Bold.ttf" if "telugu" in lkey else "",
+                        "/usr/share/fonts/truetype/noto/NotoSansDevanagari-Bold.ttf" if "hindi" in lkey else "",
+                        "/usr/share/fonts/truetype/noto/NotoSansTamil-Bold.ttf" if "tamil" in lkey else "",
+                        "/usr/share/fonts/truetype/noto/NotoSansKannada-Bold.ttf" if "kannada" in lkey else "",
+                        "/usr/share/fonts/truetype/noto/NotoSansMalayalam-Bold.ttf" if "malayalam" in lkey else "",
+                        "/usr/share/fonts/truetype/noto/NotoSansArabic-Bold.ttf" if "arabic" in lkey else "",
+                        "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+                        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+                    ]
+                    fpath = next((fp for fp in font_cands if fp and Path(fp).exists()), None)
+                    f_top = ImageFont.truetype(fpath, 44) if fpath else ImageFont.load_default()
+                    f_bot = ImageFont.truetype(fpath, 34) if fpath else ImageFont.load_default()
+
+                    def _wrap(txt: str, font, max_w: int) -> list[str]:
+                        words = txt.split()
+                        out_l, cur = [], ""
+                        for w in words:
+                            cand = f"{cur} {w}".strip()
+                            bb = draw.textbbox((0, 0), cand, font=font)
+                            if (bb[2] - bb[0]) <= max_w or not cur:
+                                cur = cand
+                            else:
+                                out_l.append(cur)
+                                cur = w
+                        if cur:
+                            out_l.append(cur)
+                        return out_l[:2]
+
+                    def _draw_pill(lines_t: list[str], font, y_center: int, fill_rgba: tuple[int, int, int, int]) -> None:
+                        if not lines_t:
+                            return
+                        line_hs, line_ws = [], []
+                        for ln in lines_t:
+                            bb = draw.textbbox((0, 0), ln, font=font)
+                            line_ws.append(bb[2] - bb[0])
+                            line_hs.append((bb[3] - bb[1]) + 10)
+                        box_w = min(W - 80, max(line_ws) + 64)
+                        box_h = sum(line_hs) + 32
+                        x0 = (W - box_w) // 2
+                        y0 = y_center - box_h // 2
+                        draw.rounded_rectangle([x0, y0, x0 + box_w, y0 + box_h], radius=24, fill=fill_rgba, outline=(255, 255, 255, 95), width=2)
+                        cy = y0 + 16
+                        for ln, lh, lw in zip(lines_t, line_hs, line_ws):
+                            draw.text(((W - lw) // 2, cy), ln, font=font, fill=(255, 255, 255, 255))
+                            cy += lh
+
+                    _draw_pill(_wrap(top_txt, f_top, W - 160), f_top, 185, (15, 23, 42, 205))
+                    _draw_pill(_wrap(cta_txt, f_bot, W - 160), f_bot, 1585, (79, 70, 229, 220))
+                    img.save(out_png)
+                    return out_png
+                except Exception as exc_o:
+                    print(f"  -> [WARN] Short banner overlay skipped: {exc_o}", flush=True)
+                    return None
+
+            def _build_highlight_short(src_mp4: Path, dest_short: Path, target_sec: float = 20.0, lang_name: str = "English", short_title: str = "") -> bool:
                 if dest_short.exists() and dest_short.stat().st_size > 0 and not any_new_renders:
                     print(f"  -> Skipping existing highlight short: {dest_short.name}", flush=True)
                     return True
@@ -6572,6 +6956,7 @@ def main() -> int:
                     for frac in anchors:
                         st_t = round(max(0.15, min(total_s - beat_len - 0.1, total_s * frac)), 2)
                         segs.append((st_t, round(min(total_s, st_t + beat_len), 2)))
+                ov_png = _make_short_banner_png(story_dir / f"_short_ov_{dest_short.stem}.png", short_title or str(storyboard.get("title") or ""), lang_name)
                 v_parts, a_parts, concat_in = [], [], []
                 for idx_s, (st_t, en_t) in enumerate(segs):
                     v_parts.append(
@@ -6583,11 +6968,16 @@ def main() -> int:
                         f"aresample=48000,aformat=channel_layouts=stereo[a{idx_s}];"
                     )
                     concat_in.append(f"[v{idx_s}][a{idx_s}]")
-                fc = "".join(v_parts + a_parts) + "".join(concat_in) + f"concat=n={len(segs)}:v=1:a=1[vout][aout]"
+                if ov_png and ov_png.exists():
+                    fc = "".join(v_parts + a_parts) + "".join(concat_in) + f"concat=n={len(segs)}:v=1:a=1[vcat][aout];[vcat][1:v]overlay=0:0[vout]"
+                    ff_in = ["-i", str(src_mp4), "-i", str(ov_png)]
+                else:
+                    fc = "".join(v_parts + a_parts) + "".join(concat_in) + f"concat=n={len(segs)}:v=1:a=1[vout][aout]"
+                    ff_in = ["-i", str(src_mp4)]
                 res_s = subprocess.run(
                     [
                         ffmpeg_s, "-y", "-nostdin", "-loglevel", "error",
-                        "-i", str(src_mp4),
+                        *ff_in,
                         "-filter_complex", fc,
                         "-map", "[vout]", "-map", "[aout]",
                         "-c:v", "libx264", "-crf", "18", "-preset", "fast", "-pix_fmt", "yuv420p",
@@ -6598,24 +6988,36 @@ def main() -> int:
                     check=False,
                     timeout=180,
                 )
+                if ov_png:
+                    ov_png.unlink(missing_ok=True)
                 return res_s.returncode == 0 and dest_short.exists() and dest_short.stat().st_size > 0
 
             short_sec = max(10.0, min(58.0, float(args.short_duration or 20.0)))
-            print(f"\n=== Auto-creating {int(short_sec)}s vertical 9:16 Highlight Short(s) from 16:9 Long ===", flush=True)
-            targets_for_short: list[tuple[str, Path]] = []
+            print(f"\n=== Auto-creating {int(short_sec)}s vertical 9:16 Highlight Short(s) with persistent Top Title + Bottom CTA ===", flush=True)
+            targets_for_short: list[tuple[str, Path, str, str]] = []
             if multilang_outputs:
                 for ml_lang, ml_p in multilang_outputs:
                     l_slug = re.sub(r"[^a-zA-Z0-9]+", "_", ml_lang.lower()).strip("_")
-                    targets_for_short.append((f"final_short_{int(short_sec)}s_{l_slug}.mp4", ml_p))
+                    loc_t = str(storyboard.get("title") or "")
+                    loc_p = story_dir / f"localization_{l_slug}.json"
+                    if loc_p.exists():
+                        try:
+                            loc_j = json.loads(loc_p.read_text(encoding="utf-8"))
+                            loc_t = str((loc_j.get("youtube_packaging") or {}).get("title") or loc_j.get("title") or loc_t).strip()
+                        except Exception:
+                            pass
+                    targets_for_short.append((f"final_short_{int(short_sec)}s_{l_slug}.mp4", ml_p, ml_lang, loc_t))
             else:
                 src_main = bgm_mixed_mp4 if (bgm_mixed_mp4 and bgm_mixed_mp4.exists()) else final_mp4
                 if src_main.exists():
-                    targets_for_short.append((f"final_short_{int(short_sec)}s.mp4", src_main))
-            for out_name, src_p in targets_for_short:
+                    base_lang = str(args.language or "English").split(",")[0].strip() or "English"
+                    base_t = str((storyboard.get("youtube_packaging") or {}).get("title") or storyboard.get("title") or "").strip()
+                    targets_for_short.append((f"final_short_{int(short_sec)}s.mp4", src_main, base_lang, base_t))
+            for out_name, src_p, sh_lang, sh_title in targets_for_short:
                 out_sp = story_dir / out_name
-                if _build_highlight_short(src_p, out_sp, target_sec=short_sec):
+                if _build_highlight_short(src_p, out_sp, target_sec=short_sec, lang_name=sh_lang, short_title=sh_title):
                     short_outputs.append(out_sp)
-                    print(f"  -> Built {int(short_sec)}s Highlight Short: {out_sp.name}", flush=True)
+                    print(f"  -> Built {int(short_sec)}s Highlight Short ({sh_lang}): {out_sp.name}", flush=True)
 
     lines = [
         f"Story Report: {storyboard.get('title')}",

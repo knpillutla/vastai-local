@@ -5,7 +5,7 @@ export const UI_LOCALES = {
     flag: "🇺🇸",
     nav_dashboard: "Dashboard",
     nav_create: "New Production",
-    nav_workflow: "Live Workflow",
+    nav_workflow: "Production Pipeline",
     nav_timeline: "Timeline Studio",
     hero_subtitle: "AI Cinema, World Documentaries & Multi-Channel Studio",
     stat_total: "Total Productions",

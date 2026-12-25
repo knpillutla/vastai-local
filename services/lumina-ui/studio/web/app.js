@@ -304,7 +304,34 @@ window.quickGoogleSignIn = async (emailInput) => {
 };
 
 window.signOut = async () => {
-  await fetch("/api/auth/signout", { method: "POST" });
+  try {
+    await fetch("/api/auth/signout", { method: "POST" });
+  } catch (_) {}
+  if (state.workflowTimer) {
+    clearInterval(state.workflowTimer);
+    state.workflowTimer = null;
+  }
+  state.user = null;
+  state.authUser = null;
+  state.dashboard = { auth_required: true, user: null };
+  state.view = "dashboard";
+  const pill = document.getElementById("user-pill");
+  if (pill) pill.innerHTML = "";
+  render();
+};
+
+window.signInWithUsernameBox = async (presetEmail = "", presetName = "") => {
+  const raw = (presetEmail || document.getElementById("gate-username-input")?.value || "").trim();
+  if (!raw) return showToast("Enter a username or email to sign in.", "error");
+  const email = raw.includes("@") ? raw.toLowerCase() : `${raw.toLowerCase().replace(/[^a-z0-9._-]+/g, ".")}@lumina.studio`;
+  const name = presetName || (email === "lumina.e2e.tester@lumina.studio" ? "Lumina Testing Agent" : raw.split("@")[0].replace(/[._-]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()));
+  const r = await fetch("/api/auth/google", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name, email, provider: "username" }),
+  });
+  if (!r.ok) return showToast("Sign in failed", "error");
+  showToast(`Signed in as ${name} (${email})`, "success");
   await loadDashboard();
 };
 
@@ -438,11 +465,27 @@ window.navigate = (view, opts = {}) => {
       loadTimeline(targetId);
     }
   }
+  try {
+    localStorage.setItem("lumina_last_route", JSON.stringify({
+      view,
+      prodId: state.activeProductionId || "",
+      jobId: state.activeJobId || "",
+      createTab: state.createTab || "",
+      billingTab: state.billingTab || "",
+    }));
+    if (window.location.hash !== "#" + view) {
+      history.replaceState(null, "", "#" + view);
+    }
+  } catch (_) {}
   document.querySelectorAll(".side-btn").forEach((b) => {
     const active = b.id === `side-${view}`;
     b.className = `side-btn side-item w-full px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 transition ${
       active ? "bg-indigo-600 text-white shadow-md shadow-indigo-600/30" : "text-slate-300 hover:bg-slate-800/60"
     }`;
+    if (active) {
+      const grp = b.closest("details.nav-group");
+      if (grp) grp.open = true;
+    }
   });
   if (state.workflowTimer) {
     clearInterval(state.workflowTimer);
@@ -454,6 +497,12 @@ window.navigate = (view, opts = {}) => {
     }).catch(() => {});
     pollWorkflow(true);
     state.workflowTimer = setInterval(() => pollWorkflow(false), 2500);
+  }
+  if (view === "marketplace") {
+    loadMarketplace();
+  }
+  if (view === "purchased_vault") {
+    loadPurchasedVault();
   }
   if (view === "status") {
     loadInfraStatus();
@@ -505,6 +554,8 @@ window.navigate = (view, opts = {}) => {
   if (view === "references" || view === "create") {
     loadReferenceLibrary();
   loadUserPresets();
+  loadVisualStyles();
+  loadPurchasedVault();
   loadUserPreferences();
   }
   if (view === "images") {
@@ -652,163 +703,417 @@ window.togglePublish = async (prodId, current) => {
 // ============================================================================
 // SCREEN 1: DASHBOARD
 // ============================================================================
+function _getUserPinnedWorlds() {
+  try {
+    const email = String(state.user?.email || state.authUser?.email || "me").toLowerCase();
+    const raw = localStorage.getItem(`lumina_pinned_worlds_${email}`);
+    const arr = raw ? JSON.parse(raw) : [];
+    return Array.isArray(arr) ? arr : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+window.togglePinStudioWorld = (tabId) => {
+  try {
+    const email = String(state.user?.email || state.authUser?.email || "me").toLowerCase();
+    const cur = _getUserPinnedWorlds();
+    const next = cur.includes(tabId) ? cur.filter((x) => x !== tabId) : [tabId, ...cur];
+    localStorage.setItem(`lumina_pinned_worlds_${email}`, JSON.stringify(next));
+  } catch (_) {}
+  render();
+};
+
+window.launchFromHomeComposer = () => {
+  const idea = (document.getElementById("home-hero-prompt")?.value || state.homeHeroPrompt || "").trim();
+  const tab = state.homeHeroTab || state.userPrefs?.last_tab || "cinema";
+  state.homeHeroPrompt = idea;
+  if (idea) state.createTheme = idea;
+  navigate("create", { createTab: tab });
+};
+
+window.setHomeHeroTab = (tab) => {
+  state.homeHeroTab = tab;
+  render();
+};
+
+window.setHomeFilter = (flt) => {
+  state.homeFilter = flt;
+  render();
+};
+
 function renderDashboard() {
   const d = state.dashboard;
-  if (!d) return `<div class="text-slate-400 py-16 text-center">Loading Lumina Studio...</div>`;
-  const s = d.stats;
+  if (!d) return `<div class="text-slate-400 py-20 text-center text-sm">Preparing your personal studio...</div>`;
+  const s = d.stats || {};
   const langEntries = Object.entries(s.total_by_language || {});
   const chPlats = s.channels_by_platform || {};
 
+  // Personal greeting & user context
+  const rawName = String(state.user?.name || state.authUser?.name || "").trim();
+  const firstName = rawName && rawName.toLowerCase() !== "creator" ? rawName.split(/\s+/)[0] : "";
+  const hr = new Date().getHours();
+  const timeGreet = hr < 12 ? "Good morning" : hr < 17 ? "Good afternoon" : "Good evening";
+  const lastTab = state.userPrefs?.last_tab || "";
+  const heroTab = state.homeHeroTab || lastTab || "cinema";
+  const heroPrompt = state.homeHeroPrompt || "";
+  const homeFilter = state.homeFilter || "all";
+  const homeSearch = (state.homeSearch || "").trim().toLowerCase();
+  const topLang = langEntries.length ? langEntries[0][0] : "";
+
+  const heroPills = [
+    ["cinema", "🎬 Cinema"],
+    ["skit", "📱 Reel"],
+    ["webseries", "🎭 Web Series"],
+    ["documentary", "🌍 Documentary"],
+    ["music", "🎵 Music"],
+    ["spiritual", "🙏 Spiritual"],
+    ["relaxation", "🌿 Calm & Sleep"],
+    ["art_culture", "🎨 Art & Culture"],
+    ["podcast", "🎙️ Podcast"],
+    ["event_film", "💍 Events"],
+  ];
+
+  const baseStudioWorlds = [
+    { tab: "cinema", icon: "clapperboard", title: "Cinema & Viral", count: "6 studios", desc: "16:9 Cinema, Short Film, Web Series, Reels, Docs & Tours", accent: "text-indigo-500 bg-indigo-500/10 border-indigo-500/20", types: ["cinema", "shortfilm", "webseries", "skit", "documentary", "tour"] },
+    { tab: "music", icon: "music", title: "Music & Concerts", count: "3 studios", desc: "Music Videos, Regional Dance & Live Arena Concerts", accent: "text-emerald-500 bg-emerald-500/10 border-emerald-500/20", types: ["music", "music_video", "dance", "concert", "jam_session"] },
+    { tab: "spiritual", icon: "sun", title: "Faith & Spiritual", count: "2 studios", desc: "7 Traditions, Bhajans, Mantras, Gospel, Nasheeds", accent: "text-amber-500 bg-amber-500/10 border-amber-500/20", types: ["spiritual", "devotional"] },
+    { tab: "relaxation", icon: "trees", title: "Calm & Relaxation", count: "1 studio", desc: "432Hz/528Hz Sleep, World Parks & Fjords ($0 GPU)", accent: "text-teal-500 bg-teal-500/10 border-teal-500/20", types: ["relaxation"] },
+    { tab: "art_culture", icon: "palette", title: "Art & Culture", count: "2 studios", desc: "Fine Art, UNESCO Heritage, Chandamama Kathalu & Global Folk Tales", accent: "text-rose-500 bg-rose-500/10 border-rose-500/20", types: ["art_culture", "folktales"] },
+    { tab: "podcast", icon: "mic", title: "Creator & Media", count: "5 studios", desc: "Video Podcasts, Reviews, Ads, DIY & News Briefings", accent: "text-violet-500 bg-violet-500/10 border-violet-500/20", types: ["podcast", "product_review", "advertising", "diy", "news_briefing"] },
+    { tab: "education", icon: "graduation-cap", title: "Learning & Ed", count: "5 studios", desc: "Virtual Teacher, 1-on-1 Tutoring, Courses & Tech", accent: "text-sky-500 bg-sky-500/10 border-sky-500/20", types: ["education", "virtual_teacher", "tutoring", "tutorial", "tech_training"] },
+    { tab: "training_hr", icon: "briefcase", title: "Business & B2B", count: "3 studios", desc: "Corporate HR Training, SaaS Explainers & Real Estate", accent: "text-blue-500 bg-blue-500/10 border-blue-500/20", types: ["training_hr", "explainer", "real_estate"] },
+    { tab: "event_film", icon: "heart", title: "Events & Enhancer", count: "2 studios", desc: "Weddings, Graduations & 4K Raw Footage Enhancer", accent: "text-pink-500 bg-pink-500/10 border-pink-500/20", types: ["event_film", "footage_enhance"] },
+    { tab: "video_dub", icon: "languages", title: "Audio & Dubbing", count: "2 studios", desc: "Audio → Video & Multi-Language Video Lip-Sync", accent: "text-fuchsia-500 bg-fuchsia-500/10 border-fuchsia-500/20", types: ["audio_to_video", "video_dub"] },
+  ];
+
+  const allProds = Array.isArray(d.productions) ? d.productions : [];
+  const pinnedWorlds = _getUserPinnedWorlds();
+  // Personalize order: user-pinned worlds first, then worlds they actually used recently
+  const recentTypes = new Set(allProds.slice(0, 6).map((p) => String(p.video_type || "").toLowerCase()));
+  if (lastTab) recentTypes.add(lastTab);
+  const studioWorlds = [...baseStudioWorlds].sort((a, b) => {
+    const aPin = pinnedWorlds.includes(a.tab) ? 2 : 0;
+    const bPin = pinnedWorlds.includes(b.tab) ? 2 : 0;
+    if (aPin !== bPin) return bPin - aPin;
+    const aRec = a.types.some((t) => recentTypes.has(t)) ? 1 : 0;
+    const bRec = b.types.some((t) => recentTypes.has(t)) ? 1 : 0;
+    return bRec - aRec;
+  });
+
+  const filteredProds = allProds.filter((p) => {
+    if (homeFilter === "completed" && p.status !== "completed") return false;
+    if (homeFilter === "in_progress" && p.status !== "in_progress") return false;
+    if (homeFilter === "published" && !p.published) return false;
+    if (homeSearch) {
+      const hay = `${p.title || ""} ${p.video_type || ""} ${(p.languages || []).join(" ")}`.toLowerCase();
+      if (!hay.includes(homeSearch)) return false;
+    }
+    return true;
+  });
+
+  const activeJob = Array.isArray(d.in_progress) && d.in_progress.length ? d.in_progress[0] : null;
+  const latestProd = allProds.length ? allProds[0] : null;
+  const lastTabLabel = (heroPills.find(([tid]) => tid === lastTab)?.[1] || lastTab.replace(/_/g, " ")).trim();
+
   return `
-    <div class="space-y-4">
-      <!-- Top Welcome & 1-Click CTA -->
-      <div class="flex flex-col md:flex-row md:items-center justify-between gap-3">
-        <div>
-          <h1 class="text-xl md:text-2xl font-extrabold tracking-tight text-white">Studio Dashboard</h1>
-          <p class="text-xs text-slate-400 mt-0.5">${t("hero_subtitle")}</p>
-        </div>
-        <div class="flex items-center gap-2.5">
-          <button onclick="openChannelModal()" class="px-3.5 py-2 rounded-xl glass glass-hover text-xs font-semibold flex items-center gap-2">
-            <i data-lucide="plug" class="w-4 h-4 text-indigo-400"></i> ${t("connect_channel")}
-          </button>
-          <button onclick="navigate('create')" class="px-4 py-2 rounded-xl lumina-grad text-xs font-bold text-white shadow-lg shadow-indigo-500/25 flex items-center gap-2 hover:opacity-95 transition">
-            <i data-lucide="plus" class="w-4 h-4"></i> ${t("nav_create")}
-          </button>
-        </div>
-      </div>
+    <div class="max-w-[1440px] mx-auto space-y-8 pb-8">
+      <!-- 1. PERSONAL WELCOME HERO + MASTER COMPOSER -->
+      <section class="glass home-hero-aura rounded-3xl px-5 py-8 sm:px-10 sm:py-10 border border-slate-800/70 relative overflow-hidden">
+        <div class="max-w-3xl mx-auto text-center space-y-5 relative z-10">
+          <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-indigo-500/10 border border-indigo-500/20 text-[11px] font-semibold text-indigo-400">
+            <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
+            <span>${firstName ? `${firstName}'s Personal Studio` : "Your Personal Studio"}${topLang ? ` • ${escapeHtml(topLang)}` : ""} • Everything right where you left it</span>
+          </div>
 
-      <!-- KPI Stat Tiles -->
-      <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <div class="glass rounded-2xl p-3.5">
-          <div class="flex items-center justify-between text-slate-400 text-xs font-medium mb-1">
-            <span>${t("stat_total")}</span><i data-lucide="film" class="w-4 h-4 text-indigo-400"></i>
-          </div>
-          <div class="text-2xl font-extrabold text-white">${s.total_productions}</div>
-          <div class="text-[11px] text-emerald-400 mt-0.5">1080p Studio Library</div>
-        </div>
-
-        <div class="glass rounded-2xl p-3.5">
-          <div class="flex items-center justify-between text-slate-400 text-xs font-medium mb-1">
-            <span>${t("stat_published")}</span><i data-lucide="globe" class="w-4 h-4 text-emerald-400"></i>
-          </div>
-          <div class="text-2xl font-extrabold text-white">${s.total_published}</div>
-          <div class="flex flex-wrap gap-1 mt-1">
-            ${Object.entries(s.published_by_language || {}).map(([lg, cnt]) => `<span class="px-1.5 py-0.5 rounded-md bg-emerald-500/15 text-emerald-300 text-[10px] font-medium">${lg}: ${cnt}</span>`).join("") || `<span class="text-[11px] text-slate-500">Mark videos published below</span>`}
-          </div>
-        </div>
-
-        <div class="glass rounded-2xl p-3.5">
-          <div class="flex items-center justify-between text-slate-400 text-xs font-medium mb-1">
-            <span>${t("stat_channels")}</span><i data-lucide="radio" class="w-4 h-4 text-amber-400"></i>
-          </div>
-          <div class="text-2xl font-extrabold text-white">${s.connected_channels_total}</div>
-          <div class="flex items-center gap-2 mt-1 text-[11px] text-slate-300">
-            <span class="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-300">YT: ${chPlats.youtube || 0}</span>
-            <span class="px-1.5 py-0.5 rounded bg-pink-500/15 text-pink-300">IG: ${chPlats.instagram || 0}</span>
-            <span class="px-1.5 py-0.5 rounded bg-blue-500/15 text-blue-300">FB: ${chPlats.facebook || 0}</span>
-          </div>
-        </div>
-
-        <div class="glass rounded-2xl p-3.5">
-          <div class="flex items-center justify-between text-slate-400 text-xs font-medium mb-1">
-            <span>${t("stat_in_progress")}</span><i data-lucide="activity" class="w-4 h-4 text-violet-400"></i>
-          </div>
-          <div class="text-2xl font-extrabold text-white">${s.in_progress_count}</div>
-          <div class="mt-1">
-            ${d.in_progress.length
-              ? `<button onclick="navigate('workflow',{jobId:'${d.in_progress[0].job_id}'})" class="text-[11px] text-indigo-400 hover:underline font-medium">View live render (${fmtSec(d.in_progress[0].elapsed_sec)}) &rarr;</button>`
-              : `<span class="text-[11px] text-slate-500">GPU ready for next job</span>`}
-          </div>
-        </div>
-      </div>
-
-      <!-- Language Distribution & Quick-Launch Cards -->
-      <div class="grid grid-cols-1 lg:grid-cols-3 gap-3">
-        <div class="glass rounded-2xl p-4">
-          <h3 class="text-xs font-bold text-white mb-2.5 flex items-center gap-2"><i data-lucide="languages" class="w-4 h-4 text-indigo-400"></i> ${t("published_by_lang")} & Library</h3>
           <div class="space-y-2">
-            ${langEntries.length ? langEntries.map(([lg, cnt]) => {
-              const pct = Math.min(100, Math.round((cnt / Math.max(1, s.total_productions)) * 100));
-              return `
-                <div>
-                  <div class="flex justify-between text-[11px] mb-0.5"><span class="text-slate-200 font-medium">${lg}</span><span class="text-slate-400">${cnt} videos</span></div>
-                  <div class="h-1.5 rounded-full bg-slate-800 overflow-hidden"><div class="h-full lumina-grad rounded-full" style="width:${pct}%"></div></div>
-                </div>`;
-            }).join("") : `<div class="text-xs text-slate-500">No productions yet.</div>`}
+            <h1 class="text-3xl sm:text-4xl font-extrabold tracking-tight text-white leading-tight">
+              ${timeGreet}${firstName ? `, <span class="lumina-text">${escapeHtml(firstName)}</span>` : ` — <span class="lumina-text">welcome back</span>`}
+            </h1>
+            <p class="text-sm text-slate-400 max-w-xl mx-auto leading-relaxed">
+              What would you like to create today? Your cast, voices, custom presets, and studio defaults are ready.
+            </p>
           </div>
-        </div>
 
-        <div class="lg:col-span-2 glass rounded-2xl p-4">
-          <h3 class="text-xs font-bold text-white mb-2.5 flex items-center gap-2"><i data-lucide="zap" class="w-4 h-4 text-amber-400"></i> ${t("quick_create")} (1-Click Studio Presets)</h3>
-          <div class="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-            ${[
-              ["documentary", "globe-2", "World Documentary", "GPS Maps + Multi-Lang TTS", "from-indigo-500/20 to-cyan-500/10"],
-              ["webseries", "users", "Web Series Episode", "Auto-Reuses Cast & Assets", "from-violet-500/20 to-fuchsia-500/10"],
-              ["shortfilm", "clapperboard", "Short Film", "Cinematic 16:9 Story Arc", "from-sky-500/20 to-indigo-500/10"],
-              ["skit", "smartphone", "Reel / Short", "9:16 Vertical Viral Reel", "from-amber-500/20 to-orange-500/10"],
-              ["music", "music", "Music Video", "Light, Classical, Fusion & More", "from-emerald-500/20 to-teal-500/10"],
-              ["dance", "sparkles", "Dance Video", "Movie, Folk & Regional Styles", "from-fuchsia-500/20 to-pink-500/10"],
-              ["concert", "radio", "Live Concerts", "Jam, Beach, Classical & Festival", "from-pink-500/20 to-purple-500/10"],
-              ["devotional", "flame", "Devotional / Myth", "IMAX Sacred Cinema", "from-orange-500/20 to-red-500/10"],
-            ].map(([tab, icon, title, sub, bg]) => `
-              <button onclick="navigate('create',{createTab:'${tab}'})" class="text-left p-2.5 rounded-xl bg-gradient-to-br ${bg} border border-slate-700/60 hover:border-indigo-400/70 transition group flex items-center gap-2.5">
-                <i data-lucide="${icon}" class="w-4 h-4 text-white shrink-0 group-hover:scale-110 transition"></i>
-                <div class="min-w-0">
-                  <div class="font-bold text-xs text-white truncate">${title}</div>
-                  <div class="text-[10px] text-slate-400 truncate">${sub}</div>
-                </div>
-              </button>`).join("")}
-          </div>
-        </div>
-      </div>
-
-      <!-- Recent Productions Library -->
-      <div>
-        <div class="flex items-center justify-between mb-2">
-          <h2 class="text-sm font-bold text-white">${t("recent_productions")}</h2>
-          <span class="text-xs text-slate-400">${d.productions.length} items</span>
-        </div>
-        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-5 gap-3.5">
-          ${d.productions.slice(0, 12).map((p) => `
-            <div class="glass rounded-xl overflow-hidden flex flex-col glass-hover transition">
-              <div onclick="navigate('workflow',{prodId:'${p.id}'})" title="Open Workflow: ${p.title}" class="relative aspect-video bg-slate-900/90 overflow-hidden cursor-pointer group flex items-center justify-center">
-                ${p.thumbnail_url ? `
-                  <img src="${p.thumbnail_url}" aria-hidden="true" class="absolute inset-0 w-full h-full object-cover blur-md opacity-30 scale-110 pointer-events-none" />
-                  <img src="${p.thumbnail_url}" class="relative z-10 max-w-full max-h-full w-full h-full object-contain group-hover:scale-[1.03] transition duration-200" />
-                ` : `<div class="w-full h-full flex items-center justify-center text-slate-600"><i data-lucide="film" class="w-7 h-7"></i></div>`}
+          <!-- Centered Personal Composer Box -->
+          <div class="glass rounded-2xl p-2 sm:p-2.5 border border-slate-700/70 shadow-xl shadow-indigo-500/5 text-left space-y-2.5">
+            <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+              <div class="flex-1 flex items-center gap-2.5 px-3 py-1.5">
+                <i data-lucide="sparkles" class="w-4 h-4 text-indigo-400 shrink-0"></i>
+                <input
+                  id="home-hero-prompt"
+                  value="${escapeHtml(heroPrompt)}"
+                  oninput="state.homeHeroPrompt = this.value"
+                  onkeydown="if (event.key === 'Enter') launchFromHomeComposer()"
+                  placeholder="Write an idea, story, song, or leave blank to auto-compose with your presets..."
+                  class="w-full !bg-transparent !border-0 text-sm text-white placeholder-slate-400 focus:outline-none"
+                />
               </div>
-              <div class="p-2.5 flex-1 flex flex-col justify-between">
-                <div>
-                  <div class="flex items-center justify-between gap-1.5 mb-1.5">
-                    <div class="flex items-center gap-1 min-w-0">
-                      <span class="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase bg-indigo-500/15 text-indigo-500 border border-indigo-500/25 shrink-0">${p.video_type}</span>
-                      <span class="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase shrink-0 ${p.status === "completed" ? "bg-emerald-500/15 text-emerald-600 border border-emerald-500/30" : p.status === "in_progress" ? "bg-indigo-500/15 text-indigo-500 border border-indigo-500/30" : "bg-amber-500/15 text-amber-600 border border-amber-500/30"}">${p.status.replace("_", " ")}</span>
+              <button
+                type="button"
+                onclick="launchFromHomeComposer()"
+                class="px-5 py-2.5 rounded-xl lumina-grad text-xs font-bold text-white shadow-md shadow-indigo-500/20 hover:opacity-95 transition flex items-center justify-center gap-1.5 shrink-0"
+              >
+                <i data-lucide="arrow-right" class="w-4 h-4"></i> Start Creating
+              </button>
+            </div>
+
+            <!-- Quick Studio Selector Strip -->
+            <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/60 px-1.5">
+              <div class="flex flex-wrap items-center gap-1">
+                ${heroPills.map(([tid, lbl]) => `
+                  <button
+                    type="button"
+                    onclick="setHomeHeroTab('${tid}')"
+                    class="px-2.5 py-1 rounded-lg text-[11px] font-semibold transition border ${heroTab === tid ? "chip-active border-transparent" : "border-transparent text-slate-400 hover:text-white hover:bg-slate-800/50"}"
+                  >${lbl}</button>`).join("")}
+              </div>
+              <button
+                type="button"
+                onclick="navigate('ask_producer')"
+                class="text-[11px] font-semibold text-indigo-400 hover:text-indigo-300 flex items-center gap-1 px-2 py-1 rounded-lg hover:bg-indigo-500/10 transition shrink-0"
+              >
+                <i data-lucide="wand-2" class="w-3.5 h-3.5"></i> Ask Lumina
+              </button>
+            </div>
+          </div>
+
+          <!-- Personal "Pick Up Where You Left Off" & Status Strip -->
+          <div class="flex flex-wrap items-center justify-center gap-x-4 gap-y-2 pt-1 text-xs text-slate-400">
+            ${activeJob ? `
+              <button type="button" onclick="navigate('workflow',{jobId:'${activeJob.job_id}'})" class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-indigo-500/15 border border-indigo-500/30 text-indigo-400 font-semibold hover:bg-indigo-500/25 transition">
+                <span class="w-1.5 h-1.5 rounded-full bg-indigo-400 animate-pulse"></span>
+                Resume live render (${fmtSec(activeJob.elapsed_sec)}) &rarr;
+              </button>
+            ` : latestProd ? `
+              <button type="button" onclick="navigate('workflow',{prodId:'${latestProd.id}'})" class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-900/60 border border-slate-700/70 text-slate-200 hover:border-indigo-400/60 font-medium transition max-w-xs truncate">
+                <i data-lucide="history" class="w-3.5 h-3.5 text-indigo-400 shrink-0"></i>
+                <span class="truncate">Continue: <strong class="text-white">${escapeHtml(latestProd.title)}</strong></span>
+              </button>
+            ` : ""}
+            ${lastTab ? `
+              <button type="button" onclick="navigate('create',{createTab:'${lastTab}'})" class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-900/60 border border-slate-700/70 text-slate-300 hover:border-indigo-400/60 font-medium transition">
+                <span>Last studio: <strong class="text-white">${escapeHtml(lastTabLabel)}</strong></span>
+              </button>
+            ` : ""}
+            <span class="inline-flex items-center gap-1.5">
+              <strong class="text-white">${s.total_productions || 0}</strong> creations
+            </span>
+            <span class="inline-flex items-center gap-1.5">
+              <strong class="text-white">${s.total_published || 0}</strong> published
+            </span>
+            <button type="button" onclick="openChannelModal()" class="inline-flex items-center gap-1.5 hover:text-indigo-400 transition">
+              <strong class="text-white">${s.connected_channels_total || 0}</strong> channels
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. YOUR STUDIO WORLDS (PERSONALIZED + PINNABLE) -->
+      <section class="space-y-3.5">
+        <div class="flex items-end justify-between gap-3 px-0.5">
+          <div>
+            <h2 class="text-base font-bold text-white tracking-tight">Your Studio Worlds</h2>
+            <p class="text-xs text-slate-400 mt-0.5">Pin your favorites with ★ so your go-to studios always stay at the front.</p>
+          </div>
+          <button type="button" onclick="navigate('create')" class="text-xs font-semibold text-indigo-400 hover:text-indigo-300 flex items-center gap-1 shrink-0">
+            Browse all 30 <i data-lucide="chevron-right" class="w-3.5 h-3.5"></i>
+          </button>
+        </div>
+
+        <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+          ${studioWorlds.map((w) => {
+            const isPinned = pinnedWorlds.includes(w.tab);
+            const isRecent = !isPinned && w.types.some((t) => recentTypes.has(t));
+            return `
+            <div
+              onclick="navigate('create',{createTab:'${w.tab}'})"
+              role="button"
+              tabindex="0"
+              class="glass home-card-lift rounded-2xl p-4 text-left flex flex-col justify-between gap-3 border cursor-pointer ${isPinned ? "border-indigo-400/45" : "border-slate-800/70 hover:border-indigo-400/50"} group"
+            >
+              <div class="flex items-center justify-between gap-2">
+                <div class="w-9 h-9 rounded-xl border flex items-center justify-center ${w.accent} group-hover:scale-105 transition">
+                  <i data-lucide="${w.icon}" class="w-4 h-4"></i>
+                </div>
+                <div class="flex items-center gap-1.5">
+                  ${isRecent ? `<span class="text-[9px] font-semibold px-1.5 py-0.5 rounded-full bg-indigo-500/10 text-indigo-400">Recent</span>` : `<span class="text-[10px] font-medium text-slate-400">${w.count}</span>`}
+                  <button
+                    type="button"
+                    onclick="event.stopPropagation(); togglePinStudioWorld('${w.tab}')"
+                    title="${isPinned ? "Unpin from your favorites" : "Pin to your favorites"}"
+                    class="w-6 h-6 rounded-lg flex items-center justify-center text-xs transition ${isPinned ? "text-amber-400 bg-amber-500/10" : "text-slate-500 opacity-50 group-hover:opacity-100 hover:text-amber-400"}"
+                  >${isPinned ? "★" : "☆"}</button>
+                </div>
+              </div>
+              <div class="space-y-1">
+                <div class="text-sm font-bold text-white group-hover:text-indigo-400 transition">${w.title}</div>
+                <div class="text-[11px] text-slate-400 leading-snug line-clamp-2">${w.desc}</div>
+              </div>
+            </div>`;
+          }).join("")}
+        </div>
+      </section>
+
+      <!-- 3. YOUR RECENT CREATIONS (BREATHABLE GALLERY) -->
+      <section class="space-y-4">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-0.5">
+          <div class="flex items-center gap-3">
+            <h2 class="text-base font-bold text-white tracking-tight">Your Recent Creations</h2>
+            <span class="text-xs text-slate-400">${filteredProds.length} of ${allProds.length}</span>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <div class="inline-flex items-center p-0.5 rounded-xl bg-slate-900/70 border border-slate-800/80">
+              ${[
+                ["all", "All"],
+                ["completed", "Ready"],
+                ["in_progress", "Rendering"],
+                ["published", "Published"],
+              ].map(([fid, flbl]) => `
+                <button
+                  type="button"
+                  onclick="setHomeFilter('${fid}')"
+                  class="px-2.5 py-1 rounded-lg text-[11px] font-semibold transition ${homeFilter === fid ? "chip-active" : "text-slate-400 hover:text-white"}"
+                >${flbl}</button>`).join("")}
+            </div>
+            <input
+              value="${escapeHtml(state.homeSearch || "")}"
+              oninput="state.homeSearch = this.value; render();"
+              placeholder="Search your library..."
+              class="w-44 bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-xs text-white focus:outline-none focus:border-indigo-500"
+            />
+          </div>
+        </div>
+
+        ${filteredProds.length ? `
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
+            ${filteredProds.slice(0, 16).map((p) => {
+              const statusDot = p.status === "completed" ? "bg-emerald-400" : p.status === "in_progress" ? "bg-indigo-400 animate-pulse" : "bg-amber-400";
+              const statusText = p.status === "completed" ? "Ready" : p.status === "in_progress" ? "Rendering" : "Draft";
+              return `
+              <article class="glass home-card-lift rounded-2xl overflow-hidden flex flex-col border border-slate-800/70 hover:border-indigo-400/45 group">
+                <div
+                  onclick="navigate('workflow',{prodId:'${p.id}'})"
+                  title="Open Pipeline: ${escapeHtml(p.title)}"
+                  class="relative aspect-video bg-slate-900/90 overflow-hidden cursor-pointer flex items-center justify-center"
+                >
+                  ${p.thumbnail_url ? `
+                    <img src="${p.thumbnail_url}" loading="lazy" aria-hidden="true" class="absolute inset-0 w-full h-full object-cover blur-md opacity-25 scale-110 pointer-events-none" />
+                    <img src="${p.thumbnail_url}" loading="lazy" class="relative z-10 w-full h-full object-contain group-hover:scale-[1.03] transition duration-300" />
+                  ` : `<div class="w-full h-full flex items-center justify-center text-slate-500"><i data-lucide="film" class="w-8 h-8"></i></div>`}
+                  <div class="absolute top-2.5 left-2.5 z-20 inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-slate-950/75 backdrop-blur-md text-[10px] font-semibold !text-white">
+                    <span class="w-1.5 h-1.5 rounded-full ${statusDot}"></span>
+                    <span class="!text-white">${statusText}</span>
+                  </div>
+                  <span class="absolute top-2.5 right-2.5 z-20 px-2 py-0.5 rounded-full bg-slate-950/70 backdrop-blur-md text-[10px] font-semibold uppercase tracking-wide !text-slate-200">${escapeHtml(p.video_type)}</span>
+                </div>
+
+                <div class="p-4 flex-1 flex flex-col justify-between gap-3">
+                  <div class="space-y-1.5">
+                    <button
+                      type="button"
+                      onclick="navigate('workflow',{prodId:'${p.id}'})"
+                      class="text-left w-full font-bold text-sm text-white hover:text-indigo-400 truncate block transition"
+                      title="${escapeHtml(p.title)}"
+                    >${escapeHtml(p.title)}</button>
+                    <div class="flex items-center justify-between gap-2 text-[11px] text-slate-400">
+                      <span class="truncate">${escapeHtml((p.languages || []).join(", ") || "English")} • ${p.rendered_scenes}/${p.scene_count} scenes</span>
+                      <button
+                        type="button"
+                        onclick="event.stopPropagation(); togglePublish('${p.id}', ${p.published})"
+                        class="text-[10px] font-semibold shrink-0 transition ${p.published ? "text-emerald-500" : "text-slate-400 hover:text-indigo-400"}"
+                      >${p.published ? "Published ✓" : "Mark Published"}</button>
                     </div>
-                    <button onclick="event.stopPropagation(); togglePublish('${p.id}', ${p.published})" class="px-1.5 py-0.5 rounded text-[9px] font-bold shrink-0 border transition ${p.published ? "bg-emerald-500/20 text-emerald-600 border-emerald-500/35" : "bg-slate-500/10 text-slate-500 border-slate-500/25 hover:bg-indigo-500/15 hover:text-indigo-500"}">
-                      ${p.published ? "Published ✓" : "Mark Published"}
+                  </div>
+
+                  <div class="flex items-center gap-2 pt-2.5 border-t border-slate-800/60">
+                    <button
+                      type="button"
+                      onclick="navigate('workflow',{prodId:'${p.id}'})"
+                      class="flex-1 py-1.5 rounded-xl bg-slate-800/80 hover:bg-slate-700/80 text-xs font-semibold text-slate-200 flex items-center justify-center gap-1.5 transition"
+                    >
+                      <i data-lucide="git-branch" class="w-3.5 h-3.5 text-indigo-400"></i> Pipeline
+                    </button>
+                    <button
+                      type="button"
+                      onclick="navigate('timeline',{prodId:'${p.id}'})"
+                      class="flex-1 py-1.5 rounded-xl bg-indigo-600/90 hover:bg-indigo-500 text-xs font-semibold text-white flex items-center justify-center gap-1.5 transition"
+                    >
+                      <i data-lucide="scissors" class="w-3.5 h-3.5"></i> Timeline
+                    </button>
+                    <button
+                      type="button"
+                      onclick="event.stopPropagation(); remixProduction('${p.id}')"
+                      title="Remix / Duplicate settings into New Production"
+                      class="p-1.5 rounded-xl text-slate-400 hover:text-emerald-400 hover:bg-emerald-500/10 transition shrink-0"
+                    >
+                      <i data-lucide="copy" class="w-3.5 h-3.5"></i>
+                    </button>
+                    <button
+                      type="button"
+                      onclick="event.stopPropagation(); deleteProduction('${p.id}', '${String(p.title || p.id).replace(/'/g, "\\'")}')"
+                      title="Delete creation"
+                      class="p-1.5 rounded-xl text-slate-400 hover:text-rose-500 hover:bg-rose-500/10 transition shrink-0"
+                    >
+                      <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
                     </button>
                   </div>
-                  <button onclick="navigate('workflow',{prodId:'${p.id}'})" class="text-left w-full font-bold text-xs text-white hover:text-indigo-400 truncate block" title="${p.title}">${p.title}</button>
-                  <div class="flex flex-wrap gap-1 mt-1">
-                    ${p.languages.map((l) => `<span class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 text-[9px]">${l}</span>`).join("")}
-                    <span class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 text-[9px]">${p.rendered_scenes}/${p.scene_count} scenes</span>
-                  </div>
                 </div>
-                <div class="flex items-center gap-1.5 mt-2 pt-2 border-t border-slate-800/80">
-                  <button onclick="navigate('workflow',{prodId:'${p.id}'})" class="flex-1 py-1 rounded-lg bg-slate-800/90 hover:bg-slate-700 text-[11px] font-semibold text-slate-200 flex items-center justify-center gap-1">
-                    <i data-lucide="git-branch" class="w-3 h-3 text-indigo-400"></i> Workflow
-                  </button>
-                  <button onclick="navigate('timeline',{prodId:'${p.id}'})" class="flex-1 py-1 rounded-lg bg-indigo-600/90 hover:bg-indigo-500 text-[11px] font-semibold text-white flex items-center justify-center gap-1">
-                    <i data-lucide="scissors" class="w-3 h-3"></i> Timeline
-                  </button>
-                  <button onclick="event.stopPropagation(); deleteProduction('${p.id}', '${String(p.title || p.id).replace(/'/g, "\\'")}')" title="Delete production & all artifacts" class="p-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/30 text-rose-500 transition shrink-0">
-                    <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
-                  </button>
-                </div>
-              </div>
-            </div>`).join("")}
+              </article>`;
+            }).join("")}
+          </div>
+        ` : `
+          <div class="glass rounded-2xl py-12 px-6 text-center space-y-2 border border-slate-800/60">
+            <p class="text-sm font-semibold text-white">Your creative canvas is wide open.</p>
+            <p class="text-xs text-slate-400">Share an idea above or pick any Studio World to bring your first story to life.</p>
+          </div>
+        `}
+      </section>
+
+      <!-- 4. YOUR LANGUAGES & CONNECTED CHANNELS -->
+      <section class="grid grid-cols-1 lg:grid-cols-2 gap-4 pt-2">
+        <div class="glass rounded-2xl p-5 border border-slate-800/60 space-y-3">
+          <div class="flex items-center justify-between">
+            <h3 class="text-xs font-bold uppercase tracking-wider text-slate-400 flex items-center gap-2">
+              <i data-lucide="languages" class="w-3.5 h-3.5 text-indigo-400"></i> Your Languages
+            </h3>
+            <span class="text-[11px] text-slate-400">${langEntries.length} active</span>
+          </div>
+          <div class="space-y-2">
+            ${langEntries.length ? langEntries.slice(0, 5).map(([lg, cnt]) => {
+              const pct = Math.min(100, Math.round((cnt / Math.max(1, s.total_productions || 1)) * 100));
+              return `
+                <div>
+                  <div class="flex justify-between text-xs mb-1"><span class="text-slate-200 font-medium">${escapeHtml(lg)}</span><span class="text-slate-400">${cnt}</span></div>
+                  <div class="h-1.5 rounded-full bg-slate-800 overflow-hidden"><div class="h-full lumina-grad rounded-full" style="width:${pct}%"></div></div>
+                </div>`;
+            }).join("") : `<div class="text-xs text-slate-400">Your language mix will appear here as you create.</div>`}
+          </div>
         </div>
-      </div>
+
+        <div class="glass rounded-2xl p-5 border border-slate-800/60 flex flex-col justify-between gap-4">
+          <div class="flex items-center justify-between">
+            <h3 class="text-xs font-bold uppercase tracking-wider text-slate-400 flex items-center gap-2">
+              <i data-lucide="radio" class="w-3.5 h-3.5 text-amber-400"></i> Your Connected Channels
+            </h3>
+            <button type="button" onclick="openChannelModal()" class="text-xs font-semibold text-indigo-400 hover:text-indigo-300">+ Connect Channel</button>
+          </div>
+          <div class="grid grid-cols-3 gap-3">
+            <div class="p-3 rounded-xl bg-slate-900/50 border border-slate-800/60">
+              <div class="text-[11px] text-slate-400">YouTube</div>
+              <div class="text-xl font-extrabold text-white mt-0.5">${chPlats.youtube || 0}</div>
+            </div>
+            <div class="p-3 rounded-xl bg-slate-900/50 border border-slate-800/60">
+              <div class="text-[11px] text-slate-400">Instagram</div>
+              <div class="text-xl font-extrabold text-white mt-0.5">${chPlats.instagram || 0}</div>
+            </div>
+            <div class="p-3 rounded-xl bg-slate-900/50 border border-slate-800/60">
+              <div class="text-[11px] text-slate-400">Facebook</div>
+              <div class="text-xl font-extrabold text-white mt-0.5">${chPlats.facebook || 0}</div>
+            </div>
+          </div>
+        </div>
+      </section>
     </div>`;
 }
 
@@ -816,23 +1121,108 @@ function renderDashboard() {
 // SCREEN 2: PRODUCTION STUDIO (Minimal Clicks + Collapsed Advanced)
 // ============================================================================
 const TAB_ALLOWED_STYLES = {
-  documentary: ["realistic", "vintage_35mm", "watercolor", "oil_painting", "ink_wash", "renaissance_fresco", "noir", "miniature_diorama"],
-  tour: ["realistic", "vintage_35mm", "watercolor", "ghibli_anime", "oil_painting", "miniature_diorama", "noir"],
-  webseries: ["realistic", "anime", "ghibli_anime", "3d_pixar", "cartoon", "comic_book", "storybook", "mythological_realism", "cyberpunk_scifi", "neon_synthwave", "vintage_35mm", "noir", "claymation", "papercraft"],
-  cinema: ["realistic", "vintage_35mm", "mythological_realism", "cyberpunk_scifi", "neon_synthwave", "noir", "anime", "ghibli_anime", "3d_pixar", "comic_book", "oil_painting", "watercolor", "renaissance_fresco", "miniature_diorama"],
-  spiritual: ["realistic", "mythological_realism", "watercolor", "oil_painting", "renaissance_fresco", "ink_wash", "ghibli_anime", "storybook", "3d_pixar", "anime"],
-  relaxation: ["realistic", "watercolor", "ghibli_anime", "oil_painting", "ink_wash", "storybook", "miniature_diorama", "vintage_35mm", "3d_pixar", "anime"],
-  art_culture: ["realistic", "oil_painting", "watercolor", "renaissance_fresco", "ink_wash", "vintage_35mm", "mythological_realism", "storybook", "comic_book", "ghibli_anime", "miniature_diorama", "papercraft", "claymation", "noir"],
-  audio_to_video: ["realistic", "anime", "ghibli_anime", "3d_pixar", "storybook", "comic_book", "oil_painting", "watercolor", "mythological_realism", "neon_synthwave", "cyberpunk_scifi", "vintage_35mm"],
-  video_dub: ["realistic"],
+  // Cinema & Viral
+  cinema: ["imax_epic", "realistic", "vintage_35mm", "mythological_realism", "cyberpunk_scifi", "noir", "anime", "3d_pixar"],
+  shortfilm: ["imax_epic", "realistic", "vintage_35mm", "anime", "ghibli_anime", "3d_pixar", "storybook", "claymation", "noir", "mythological_realism"],
+  webseries: ["imax_epic", "realistic", "anime", "3d_pixar", "comic_book", "cartoon", "cyberpunk_scifi", "noir", "mythological_realism"],
+  skit: ["realistic", "anime", "3d_pixar", "cartoon", "comic_book", "claymation"],
+  documentary: ["imax_epic", "realistic", "vintage_35mm", "noir", "watercolor", "oil_painting"],
+  tour: ["realistic", "vintage_35mm", "watercolor", "ghibli_anime", "miniature_diorama"],
+  // Music
+  music: ["realistic", "vintage_35mm", "neon_synthwave", "cyberpunk_scifi", "psytrance_concert", "anime", "3d_pixar", "noir"],
+  dance: ["realistic", "neon_synthwave", "cyberpunk_scifi", "psytrance_concert", "anime", "3d_pixar"],
+  concert: ["psytrance_concert", "realistic", "neon_synthwave", "vintage_35mm", "cyberpunk_scifi"],
+  // Faith & Spiritual
+  spiritual: ["realistic", "mythological_realism", "watercolor", "oil_painting", "renaissance_fresco", "ink_wash"],
+  devotional: ["mythological_realism", "realistic", "oil_painting", "renaissance_fresco", "watercolor", "3d_pixar"],
+  // Calm & Relaxation + Wellness + Science + Astrology
+  relaxation: ["realistic", "watercolor", "ghibli_anime", "oil_painting", "ink_wash", "miniature_diorama"],
+  yoga_fitness: ["realistic", "watercolor", "3d_pixar"],
+  health_nutrition: ["realistic", "3d_pixar", "watercolor", "storybook"],
+  senior_wellness: ["realistic", "watercolor", "storybook"],
+  manufacturing: ["realistic", "3d_pixar", "imax_epic"],
+  mega_engineering: ["imax_epic", "realistic", "3d_pixar"],
+  medical_edu: ["3d_pixar", "realistic", "watercolor"],
+  space_cosmos: ["imax_epic", "realistic", "3d_pixar", "anime", "storybook"],
+  astrology: ["imax_epic", "mythological_realism", "realistic", "watercolor", "3d_pixar", "storybook", "anime"],
+  // Art & Culture
+  art_culture: ["imax_epic", "realistic", "oil_painting", "watercolor", "renaissance_fresco", "ink_wash", "vintage_35mm", "papercraft", "storybook"],
+  culture: ["imax_epic", "realistic", "vintage_35mm", "oil_painting", "watercolor", "storybook", "mythological_realism"],
+  folktales: ["storybook", "watercolor", "ghibli_anime", "3d_pixar", "oil_painting", "papercraft", "comic_book", "mythological_realism"],
+  // Creator & Media
+  podcast: ["realistic", "vintage_35mm"],
+  product_review: ["realistic", "miniature_diorama"],
+  advertising: ["realistic", "3d_pixar", "vintage_35mm", "neon_synthwave", "papercraft"],
+  diy: ["realistic", "papercraft", "miniature_diorama"],
+  news_briefing: ["realistic"],
+  // Learning & Ed
+  education: ["realistic", "3d_pixar", "storybook", "cartoon", "watercolor", "papercraft"],
+  virtual_teacher: ["realistic", "3d_pixar", "cartoon"],
+  tutoring: ["realistic", "cartoon", "storybook"],
+  tutorial: ["realistic", "3d_pixar"],
+  tech_training: ["realistic", "cyberpunk_scifi"],
+  // Business & B2B
+  training_hr: ["realistic", "3d_pixar"],
+  explainer: ["realistic", "3d_pixar", "cartoon", "papercraft"],
+  real_estate: ["realistic", "miniature_diorama"],
+  // Events & Enhancer
+  event_film: ["realistic", "vintage_35mm", "watercolor"],
   footage_enhance: ["realistic"],
-  shortfilm: ["realistic", "vintage_35mm", "anime", "ghibli_anime", "3d_pixar", "storybook", "comic_book", "cartoon", "watercolor", "oil_painting", "claymation", "miniature_diorama", "papercraft", "cyberpunk_scifi", "neon_synthwave", "noir", "mythological_realism"],
-  skit: ["realistic", "anime", "ghibli_anime", "3d_pixar", "cartoon", "comic_book", "storybook", "claymation", "papercraft"],
-  music: ["realistic", "anime", "ghibli_anime", "3d_pixar", "cyberpunk_scifi", "neon_synthwave", "psytrance_concert", "watercolor", "oil_painting", "vintage_35mm", "comic_book", "noir"],
-  dance: ["realistic", "anime", "3d_pixar", "cyberpunk_scifi", "neon_synthwave", "psytrance_concert", "cartoon", "comic_book"],
-  concert: ["psytrance_concert", "realistic", "neon_synthwave", "cyberpunk_scifi", "vintage_35mm", "anime"],
-  devotional: ["mythological_realism", "realistic", "oil_painting", "renaissance_fresco", "watercolor", "ink_wash", "ghibli_anime", "3d_pixar", "anime"],
+  // Audio & Dubbing
+  audio_to_video: ["realistic", "anime", "ghibli_anime", "3d_pixar", "oil_painting", "watercolor", "neon_synthwave", "storybook"],
+  video_dub: ["realistic"],
 };
+
+const BUILTIN_VISUAL_STYLES = [
+  ["realistic", "🎬 Realistic"],
+  ["vintage_35mm", "📽️ Vintage 35mm"],
+  ["anime", "🎌 2D Anime"],
+  ["ghibli_anime", "🍃 Studio Ghibli"],
+  ["3d_pixar", "🧸 3D Pixar"],
+  ["storybook", "📖 Picture Book"],
+  ["comic_book", "💥 Comic Book"],
+  ["mythological_realism", "🔱 Mythological"],
+    ["imax_epic", "⚔️ IMAX Epic Grandeur"],
+  ["oil_painting", "🖼️ Oil Painting"],
+  ["watercolor", "🖌️ Watercolor"],
+  ["ink_wash", "🖋️ Ink Wash"],
+  ["renaissance_fresco", "🏛️ Classical Fresco"],
+  ["psytrance_concert", "⚡ Psytrance"],
+  ["cyberpunk_scifi", "🌃 Cyberpunk"],
+  ["neon_synthwave", "🌆 Synthwave"],
+  ["cartoon", "🎨 Cartoon"],
+  ["claymation", "🧱 Claymation"],
+  ["miniature_diorama", "🏰 3D Diorama"],
+  ["papercraft", "✂️ Papercraft"],
+  ["noir", "🎞️ Film Noir"],
+];
+
+function _getAllVisualStylesCatalog() {
+  const custom = Array.isArray(state.customVisualStyles) ? state.customVisualStyles : [];
+  const merged = [...BUILTIN_VISUAL_STYLES];
+  const seen = new Set(merged.map(([id]) => id));
+  for (const cs of custom) {
+    if (!cs || !cs.id || seen.has(cs.id)) continue;
+    merged.push([cs.id, `${cs.emoji || "🎨"} ${cs.label || cs.id}`]);
+    seen.add(cs.id);
+  }
+  return merged;
+}
+
+function _getAllowedStylesForTab(tabId) {
+  const overrides = state.visualStyleTabOverrides || {};
+  if (Array.isArray(overrides[tabId]) && overrides[tabId].length) {
+    return overrides[tabId];
+  }
+  const base = [...(TAB_ALLOWED_STYLES[tabId] || ["realistic"])];
+  const custom = Array.isArray(state.customVisualStyles) ? state.customVisualStyles : [];
+  for (const cs of custom) {
+    if (cs && cs.id && Array.isArray(cs.tabs) && cs.tabs.includes(tabId) && !base.includes(cs.id)) {
+      base.push(cs.id);
+    }
+  }
+  return base;
+}
 
 const TOUR_GENRES = [
   ["city_tour", "City Tour"],
@@ -883,7 +1273,7 @@ const WORLD_LANDMARK_PRESETS = [
 ];
 
 function _renderWorldLandmarkPicker(tabId) {
-  const defaultCat = tabId === "art_culture" ? "heritage" : "parks";
+  const defaultCat = (tabId === "art_culture" || tabId === "culture") ? "heritage" : "parks";
   const curCat = state.landmarkFilter || defaultCat;
   const curVal = state.selectedLandmark || "";
   const items = WORLD_LANDMARK_PRESETS.filter((x) => x.cat === curCat);
@@ -1009,7 +1399,12 @@ window.toggleConcertEnglishFusion = (checked) => { state.concertEnglishFusion = 
 window.toggleCustomScriptBox = () => { state.showCustomScript = !state.showCustomScript; render(); };
 window.onCreateCustomScriptInput = (v) => { state.createCustomScript = v; };
 window.toggleCreatePolishScript = (checked) => { state.createPolishScript = Boolean(checked); };
-window.setReelCategoryChip = (v) => { state.selectedReelCategory = v; render(); };
+window.setReelCategoryChip = (v) => {
+  state.selectedReelCategory = v;
+  if (v === "solo_lipsync_song") state.audioVoiceMode = "song";
+  else if (v === "offscreen_partner_pov") state.audioVoiceMode = "story";
+  render();
+};
 window.setReelSettingChip = (v) => { state.selectedReelSetting = v; render(); };
 window.setReelToneChip = (v) => { state.selectedReelTone = v; render(); };
 window.onCustomReelLocaleInput = (v) => { state.customReelLocale = v; };
@@ -1785,7 +2180,17 @@ window.submitCreateProduction = async () => {
     cinema: { video_type: "cinema", style: "realistic", suno: true },
     spiritual: { video_type: "spiritual", style: "realistic", suno: true },
     relaxation: { video_type: "relaxation", style: "realistic", suno: true },
+    yoga_fitness: { video_type: "yoga_fitness", style: "realistic", suno: true },
+    health_nutrition: { video_type: "health_nutrition", style: "realistic", suno: true },
+    senior_wellness: { video_type: "senior_wellness", style: "realistic", suno: true },
+    manufacturing: { video_type: "manufacturing", style: "realistic", suno: true },
+    mega_engineering: { video_type: "mega_engineering", style: "imax_epic", suno: true },
+    medical_edu: { video_type: "medical_edu", style: "3d_pixar", suno: true },
+    space_cosmos: { video_type: "space_cosmos", style: "imax_epic", suno: true },
+    astrology: { video_type: "astrology", style: "imax_epic", suno: true },
     art_culture: { video_type: "art_culture", style: "realistic", suno: true },
+    culture: { video_type: "culture", style: "realistic", suno: true },
+    folktales: { video_type: "folktales", style: "storybook", suno: true },
     audio_to_video: { video_type: "music", style: "realistic", suno: false },
     video_dub: { video_type: "video_dub", style: "realistic", suno: false },
     footage_enhance: { video_type: "footage_enhance", style: "realistic", suno: false },
@@ -1796,7 +2201,8 @@ window.submitCreateProduction = async () => {
     concert: { video_type: "concert", style: "psytrance_concert", suno: true },
     devotional: { video_type: "devotional", style: "mythological_realism", suno: true },
   };
-  const preset = tabMap[state.createTab] || tabMap.documentary;
+  const _dynStudio = (state.customStudios || []).find((cs) => cs.id === state.createTab);
+  const preset = tabMap[state.createTab] || (_dynStudio ? { video_type: _dynStudio.id, style: (_dynStudio.allowed_styles && _dynStudio.allowed_styles[0]) || "realistic", suno: true } : tabMap.documentary);
   const val = (id) => (document.getElementById(id)?.value || "").trim();
 
   let effVideoType = val("adv-subtype") || preset.video_type;
@@ -1850,14 +2256,35 @@ window.submitCreateProduction = async () => {
     extraTags = `${langTag} ${cGenre.toLowerCase()}, live ${ct.toLowerCase()}, ${perfTag}, ${regTag}, ${energyTag}${biTag}`;
   } else if (state.createTab === "skit" || state.createTab === "webseries") {
     const cPack = _getActiveCulturePack();
-    const allCats = [...(cPack?.reel_categories || []), ..._getUserPresets("skit", "reel_category")];
+    const allCats = [...(cPack?.reel_categories || []), ...[
+  {
+    id: "offscreen_partner_pov",
+    label: "🎙️ Off-Screen Partner POV",
+    prompt: "2-person candid smartphone banter where Partner A speaks playfully from OFF-CAMERA behind the phone (never visible on screen) while Partner B is the ONLY person on camera reacting with hilarious facial expressions, eye-rolls, micro-reactions, and witty lip-synced comebacks — keep camera strictly locked on the single on-screen actor"
+  },
+  {
+    id: "solo_lipsync_song",
+    label: "🎤 Solo Lip-Sync Song",
+    prompt: "single charismatic performer on camera in an aesthetic vertical 9:16 smartphone frame, moving lips in exact lip-sync to the background song with expressive eyes, natural smile, head tilts, hand gestures, and rhythmic body movements aligned with the music beat and vocal emotion — strictly 1 solo performer on screen"
+  }
+], ..._getUserPresets("skit", "reel_category")];
     const allSets = [...(cPack?.reel_settings || []), ..._getUserPresets("skit", "everyday_setting")];
     const allTones = [...(cPack?.reel_tones || []), ..._getUserPresets("skit", "humor_tone")];
     const catObj = allCats.find((x) => x.id === state.selectedReelCategory) || allCats[0];
     const setObj = allSets.find((x) => x.id === state.selectedReelSetting) || allSets[0];
     const toneObj = allTones.find((x) => x.id === state.selectedReelTone) || allTones[0];
     const effLocale = (state.customReelLocale || "").trim() || cPack?.default_locale || `an authentic everyday ${primLang} setting`;
-    const catDesc = catObj?.prompt || "relatable everyday characters";
+    let catDesc = catObj?.prompt || "relatable everyday characters";
+    if (state.selectedReelCategory === "offscreen_partner_pov") {
+      const onScr = state.povOnScreen || "Wife (Female)";
+      const offScr = state.povOffScreen || "Husband (Male)";
+      catDesc = `2-person candid smartphone POV banter: ${offScr} speaks playfully from OFF-CAMERA behind the phone (never visible on screen) while ${onScr} is the ONLY person on camera, reacting with hilarious facial expressions, eye-rolls, micro-reactions, and witty lip-synced comebacks`;
+    } else if (state.selectedReelCategory === "solo_lipsync_song") {
+      const perfG = state.lipSyncGender || "Female";
+      const useTrend = state.lipSyncTrending !== false;
+      const trendHint = useTrend ? `inspired by the #1 trending ${primLang} YouTube Music Charts viral hit sound & rhythm (original copyright-safe Suno vocal track)` : "matching the selected background song";
+      catDesc = `single charismatic ${perfG} performer on camera in an aesthetic 9:16 smartphone frame, moving lips in exact lip-sync to a catchy song ${trendHint}, with expressive eyes, smile, head tilts, hand gestures, and rhythmic body movements — strictly 1 solo ${perfG} performer on screen`;
+    }
     const setDesc = setObj?.prompt || "a lived-in everyday home setting";
     const toneDesc = toneObj?.prompt || "playful relatable humor";
     const _fmtKind = state.createTab === "webseries" ? (state.selectedFormat === "short" ? "9:16 Web Series Reel episode" : "Web Series episode") : "viral Reel";
@@ -1873,6 +2300,8 @@ window.submitCreateProduction = async () => {
     const spRel = state.spReligion || "Hinduism";
     const spFmt = state.spFormat || "Morning Prayer & Reflection";
     const spAtm = state.spAtmosphere || "Warm Dawn Sacred Light";
+    const spScrip = state.spScripture ? ` from ${state.spScripture}` : "";
+    const spMoral = state.spIncludeMoral !== false ? " Conclude with a clear, heartfelt modern life message and timeless spiritual takeaway." : "";
     const fmtTag = state.selectedFormat === "short" ? "9:16 Spiritual Short" : "16:9 Spiritual Film";
     const iconGuard = spRel.toLowerCase().includes("islam") ? " Strictly respect Islamic aniconic tradition: use glowing Arabic calligraphy, lantern-lit mosque courtyards, geometric light, and serene nature with zero figurative prophet depictions." : "";
     extraThemeHint = `Reverent ${primLang} ${fmtTag} rooted in ${spRel} (${spFmt}) set in ${spAtm}, with soothing narration, peaceful sacred ambience, and authentic cultural reverence.${iconGuard}`;
@@ -1882,6 +2311,54 @@ window.submitCreateProduction = async () => {
     const rLoc = (state.relLocation || "").trim();
     const fmtTag = state.selectedFormat === "short" ? "9:16 Calm Reel" : "16:9 Ambient Scenic Video";
     extraThemeHint = `Tranquil ${fmtTag} for ${rPurp} featuring ultra-crisp scenic visuals of ${rScene}${rLoc ? ` in ${rLoc}` : ""}, with soothing uninterrupted ambient music, gentle natural atmosphere, zero jarring cuts, and museum-grade nature photography.`;
+  } else if (state.createTab === "manufacturing") {
+    const mTop = state.mfgTopic || "Semiconductor Chip Fabrication";
+    extraThemeHint = `How It's Made industrial documentary on ${mTop}, showing raw material to precision robotic assembly, crisp macro machinery close-ups, and clear step-by-step engineering narration.`;
+  } else if (state.createTab === "mega_engineering") {
+    const eTop = state.engTopic || "Colossal Suspension Bridges";
+    extraThemeHint = `MegaStructures IMAX documentary on ${eTop}, showcasing monumental structural scale, extreme geological/wind forces overcome by engineers, aerial crane shots, and dramatic narration.`;
+  } else if (state.createTab === "medical_edu") {
+    const medTop = state.medTopic || "3D Human Heart & Circulatory System";
+    extraThemeHint = `Crystal-clear 3D medical education explainer on ${medTop}, with accurate clean anatomical cutaways, intuitive clinical narration for students and patients, and a brief educational medical disclaimer.`;
+  } else if (state.createTab === "space_cosmos") {
+    const spTop = state.spaceTopic || "Black Holes & Event Horizons";
+    extraThemeHint = `IMAX astrophysics & space documentary on ${spTop}, featuring photorealistic cosmic vistas, volumetric rocket/nebula lighting, scientifically grounded explanations, and awe-inspiring narration.`;
+  } else if (state.createTab === "astrology") {
+    const aTrad = state.astroTradition || "Vedic Jyotish & Rashi Phalalu";
+    const aGenre = state.astroGenre || "Daily / Weekly / Monthly Horoscope";
+    const aSign = state.astroSign || "All 12 Signs Cosmic Overview";
+    const aLang = (state.selectedLangs && state.selectedLangs[0]) || "English";
+    extraThemeHint = `${aTrad} — ${aGenre} focusing on ${aSign} in ${aLang}. Feature luminous celestial starfields, authentic cultural astrological symbols, clear uplifting guidance on career, love, lucky colors/numbers, and a warm empowering closing message.`;
+  } else if (_dynStudio) {
+    const chosen = (_dynStudio.preset_groups || []).map((g) => {
+      const val = (state.customStudioSelections && state.customStudioSelections[_dynStudio.id] && state.customStudioSelections[_dynStudio.id][g.key]) || (g.items && g.items[0]) || "";
+      return val ? `${g.label.replace(/^\d+\.\s*/, "")}: ${val}` : "";
+    }).filter(Boolean).join(" • ");
+    extraThemeHint = `${_dynStudio.label} production${chosen ? " — " + chosen : ""}. ${_dynStudio.role_desc || ""}`.trim();
+  } else if (state.createTab === "health_nutrition") {
+    const hTop = state.hlthTopic || "Diabetic-Friendly Recipes";
+    const hDiet = state.hlthDiet || "Indian Healthy Home Cooking";
+    extraThemeHint = `Educational wellness & nutrition video on ${hTop} (${hDiet} style), showcasing fresh appetizing ingredients, clear practical health tips, warm daylight visuals, and a brief responsible medical disclaimer at the end.`;
+  } else if (state.createTab === "senior_wellness") {
+    const sTop = state.senTopic || "Knee & Joint Pain Relief Stretches";
+    const sFmt = state.senFormat || "Gentle Seated / Chair-Supported Routine";
+    extraThemeHint = `Warm, unhurried senior wellness guide for ${sTop} (${sFmt}), featuring safe supported postures, encouraging clear narration for older adults and caregivers, and a gentle safety reminder.`;
+  } else if (state.createTab === "yoga_fitness") {
+    const yPrac = state.yogaPractice || "Surya Namaskar (Sun Salutation)";
+    const ySet = state.yogaSetting || "Sunlit Wooden Yoga Studio";
+    const yLvl = state.yogaLevel || "All Levels / Beginner Friendly";
+    extraThemeHint = `Follow-along ${yPrac} guided wellness session (${yLvl}) in a ${ySet}, with calm step-by-step posture and breathing cues, anatomically accurate full-body poses, and peaceful morning light.`;
+  } else if (state.createTab === "culture") {
+    const cTop = state.cultTopic || "Festivals & Celebrations";
+    const cReg = state.cultRegion || "Indian & South Asian";
+    const cSty = state.cultStyle || "Immersive Heritage Documentary";
+    extraThemeHint = `${cSty} celebrating ${cReg} ${cTop}, with authentic regional attire, vibrant cultural rituals, sensory local details, and warm storytelling narration.`;
+  } else if (state.createTab === "folktales") {
+    const fLang = (state.selectedLangs && state.selectedLangs[0]) || "Telugu";
+    const fTrad = state.folkTradition || (fLang === "Telugu" ? "Chandamama Kathalu" : fLang === "Hindi" ? "Panchatantra" : "Aesop's Fables");
+    const fTone = state.folkTone || "Warm Grandparent Storyteller";
+    const fMoral = state.folkIncludeMoral !== false ? " End with a heartwarming, memorable moral and timeless life lesson." : "";
+    extraThemeHint = `Classic ${fLang} cultural folk tale in the beloved '${fTrad}' tradition (${fTone} tone), with authentic traditional costumes, rich storybook village/palace atmosphere, charming characters, and engaging 3-act fable pacing.${fMoral}`;
   } else if (state.createTab === "art_culture") {
     const aFoc = state.artFocus || "Fine Art & Painting";
     const aReg = state.artRegion || "Auto / Global";
@@ -1910,9 +2387,12 @@ window.submitCreateProduction = async () => {
     const aProd = (state.adProductName || "").trim() || "the featured product";
     extraThemeHint = `${primLang} Commercial Advertisement (${aStyle}) for ${aProd} with scroll-stopping 3-second hook, tactile real-world demonstration, aspirational payoff, and clean visuals ready for '${aCta}' CTA`;
   } else if (state.createTab === "diy") {
-    const dCat = state.diyCategory || "Cooking & Recipes";
+    const dCat = state.diyCategory || "Household Item Fixes";
+    const dFix = state.diyFixTopic || "Leaky Faucet & Sink";
+    const dReg = state.diyRegion || "Auto / Global Home";
     const dCam = state.diyCamera || "Overhead Top-Down Step-by-Step";
-    extraThemeHint = `${primLang} DIY & How-To Tutorial (${dCat}) shot in ${dCam} style showing materials laid out, clear chronological hands-on steps, and final finished result reveal`;
+    const fmtTag = state.selectedFormat === "short" ? "9:16 Quick DIY Fix Reel" : "16:9 Step-by-Step DIY Tutorial";
+    extraThemeHint = `${primLang} ${fmtTag} (${dCat} • ${dFix}) set in an authentic ${dReg} environment, shot in ${dCam} style showing required tools & safety check first, clear chronological hands-on repair steps, and tested working result reveal`;
   } else if (state.createTab === "training_hr") {
     const tTopic = state.hrTopic || "New Employee Onboarding";
     const tSet = state.hrSet || "Modern Corporate Office";
@@ -1966,7 +2446,7 @@ window.submitCreateProduction = async () => {
     extraThemeHint = `${primLang} Cinematic Celebration & Event Film (${evType}, ${evMood} mood) featuring heartfelt candid moments, smooth romantic gimbal slow-motion glides, rich cultural venue details, and emotional soaring soundtrack`;
   }
   const rawTheme = val("prod-theme") || (state.createTheme || "").trim();
-  const _lmAnchor = (["documentary", "tour", "relaxation", "art_culture"].includes(state.createTab) && (state.selectedLandmark || "").trim())
+  const _lmAnchor = (["documentary", "tour", "relaxation", "yoga_fitness", "art_culture", "culture"].includes(state.createTab) && (state.selectedLandmark || "").trim())
     ? ` [LOCATION & GPS ANCHOR: ${state.selectedLandmark.trim()} — use exact real-world geography, iconic landmarks, and accurate GPS map coordinates]`
     : "";
   let finalTheme = (extraThemeHint ? (rawTheme ? `${rawTheme} [${extraThemeHint}]` : extraThemeHint) : rawTheme) + _lmAnchor;
@@ -2010,18 +2490,20 @@ window.submitCreateProduction = async () => {
     city: effCity,
     days: effDays,
     itinerary_type: effItinType,
-    suno: ["skit", "webseries", "shortfilm"].includes(state.createTab) ? false : Boolean(state.advSettings.suno ?? preset.suno),
-    suno_bgm: ["skit", "webseries", "shortfilm", "cinema", "spiritual", "relaxation", "art_culture"].includes(state.createTab) ? Boolean(state.advSettings.suno ?? true) : false,
-    suno_tags: (state.advSettings.suno_tags || state.createSunoTags || finalSunoTags || "").trim(),
+    suno: (state.audioVoiceMode || _getDefaultAudioVoiceMode(state.createTab)) === "song",
+    suno_bgm: (state.audioVoiceMode || _getDefaultAudioVoiceMode(state.createTab)) !== "song" ? Boolean(state.advSettings.suno ?? true) : false,
+    suno_tags: [state.advSettings.suno_tags || state.createSunoTags || finalSunoTags || "", ((state.audioVoiceMode || _getDefaultAudioVoiceMode(state.createTab)) === "song" && state.songSubStyle) ? state.songSubStyle : ""].filter(Boolean).join(", ").trim(),
     narrator: state.advSettings.narrator || "auto",
     tts_narrator: state.advSettings.tts_narrator || "gemini",
-    tts_dialogue: document.getElementById("create-tts-dialogue") ? document.getElementById("create-tts-dialogue").checked : null,
+    tts_dialogue: (state.audioVoiceMode || _getDefaultAudioVoiceMode(state.createTab)) === "story" ? true : ((state.audioVoiceMode || _getDefaultAudioVoiceMode(state.createTab)) === "narration" || (state.audioVoiceMode || _getDefaultAudioVoiceMode(state.createTab)) === "song" ? false : (document.getElementById("create-tts-dialogue") ? Boolean(document.getElementById("create-tts-dialogue").checked) : null)),
     static_camera: (state.createTab === "skit" || (state.createTab === "webseries" && state.selectedFormat === "short")) ? Boolean(document.getElementById("create-static-camera")?.checked ?? true) : false,
     custom_script: (document.getElementById("prod-custom-script")?.value || state.createCustomScript || "").trim(),
     polish_script: Boolean(document.getElementById("create-polish-script")?.checked ?? state.createPolishScript),
     auto_production: Boolean(document.getElementById("create-auto-production")?.checked ?? state.autoProduction),
-    output_mode: ["spiritual", "devotional", "music", "relaxation", "art_culture", "audio_to_video"].includes(state.createTab) ? (state.outputMode || (state.createTab === "relaxation" ? "static_slideshow" : "full_motion")) : "full_motion",
+    output_mode: ["spiritual", "devotional", "music", "relaxation", "art_culture", "audio_to_video"].includes(state.createTab) ? (state.outputMode || "full_motion") : "full_motion",
     video_backend: state.videoBackend || "vast_ltx25",
+    loop_broadcast_sec: state.createTab === "relaxation" ? Number(state.loopBroadcastSec || 0) : 0,
+    ai_stages: state.aiStages || { script: true, music: true, voices: true, images: true, video: true, assembly: true },
     studio_mode: state.studioMode || state.advSettings.studio_mode || "prod",
     create_short: state.selectedFormat === "long" ? Boolean(document.getElementById("create-auto-short")?.checked ?? state.advSettings.create_short ?? true) : false,
     character_mode: state.createCharMode,
@@ -2038,8 +2520,21 @@ window.submitCreateProduction = async () => {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });
-  const data = await r.json();
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    showToast(data.detail || `Could not start production (HTTP ${r.status})`, "error");
+    if (r.status === 402 && typeof openBuyCreditsModal === "function") {
+      openBuyCreditsModal(data.detail || "You have run out of AI credits on your plan. Add a credit pack to continue.");
+    }
+    return;
+  }
   if (data.ok) {
+    if (typeof data.remaining_credits === "number" && state.billingWallet) {
+      state.billingWallet.ai_credits = data.remaining_credits;
+      state.billingWallet.balance_usd = Number((data.remaining_credits / 100).toFixed(2));
+      if (typeof renderTopBarWallet === "function") renderTopBarWallet();
+    }
+    if (typeof loadBillingWallet === "function") loadBillingWallet();
     state.createTheme = "";
     state.createRefMaterials = [];
     state.createCustomScript = "";
@@ -2050,9 +2545,48 @@ window.submitCreateProduction = async () => {
     state.createRegion = "";
     state.createCountry = "";
     state.createCity = "";
-    navigate("workflow", { jobId: data.job_id });
+    if (data.layout_only && data.prod_id) {
+      showToast(`📐 Created "$0 Layout Only" project (${data.scene_count || 5} scene placeholders) — upload your own artifacts!`, "success");
+      await loadDashboard();
+      navigate("workflow", { prodId: data.prod_id });
+    } else {
+      if (data.reserved_credits > 0) {
+        showToast(`⚡ Deducted ${data.reserved_credits} AI credits upfront — Resume on failure is free; recreating existing clips charges per clip.`, "info");
+      }
+      navigate("workflow", { jobId: data.job_id });
+    }
   }
 };
+
+function _getDefaultAudioVoiceMode(tabId) {
+  if (["music", "concert", "dance", "relaxation", "audio_to_video"].includes(tabId)) return "song";
+  if (["cinema", "webseries", "shortfilm", "skit"].includes(tabId)) return "story";
+  return "narration";
+}
+
+function _getSongSubStyles(tabId, lang, religion) {
+  const isFaith = ["devotional", "spiritual"].includes(tabId);
+  const l = String(lang || "English").toLowerCase();
+  const isIndian = ["telugu", "hindi", "tamil", "kannada", "malayalam", "marathi", "bengali"].some((x) => l.includes(x));
+  const rel = String(religion || "").toLowerCase();
+  if (isFaith) {
+    if (rel.includes("christian")) return ["Gospel Choir", "Worship Solo", "Acoustic Hymn", "Cathedral Instrumental"];
+    if (rel.includes("islam")) return ["Nasheed (Vocals Only)", "Sufi Qasida / Qawwali", "Hamd", "Ambient Oud Instrumental"];
+    if (rel.includes("buddh")) return ["Monastery Chant", "Singing Bowls Meditation", "Peaceful Flute Instrumental"];
+    if (rel.includes("sikh")) return ["Shabad Kirtan", "Gurbani Solo", "Harmonium & Tabla Instrumental"];
+    if (isIndian || rel.includes("hindu") || tabId === "devotional") {
+      return ["Bhajan", "Vedic Mantra / Stotra", "Kirtan Choir", "Suprabhatam / Aarti", "Devotional Solo", "Classical Instrumental (Flute / Veena)"];
+    }
+    return ["Sacred Choir", "Devotional Solo", "Meditation Chant", "Ambient Instrumental"];
+  }
+  if (tabId === "relaxation") {
+    return ["432Hz Ambient Instrumental", "Soothing Piano & Rain", "Flute & Nature Soundscape", "528Hz Deep Sleep Pads"];
+  }
+  if (isIndian) {
+    return ["Solo Vocal", "Duet", "Folk Song", "Classical Carnatic / Hindustani", "Epic Choir / Anthem", "Instrumental / BGM Only"];
+  }
+  return ["Solo Vocal", "Duet", "Choir / Anthem", "Folk / Acoustic Song", "Instrumental / BGM Only"];
+}
 
 function renderCreate() {
   const effAccess = _getEffectiveAccess();
@@ -2070,7 +2604,17 @@ function renderCreate() {
     ["devotional", "flame", t("tab_devotional")],
     ["spiritual", "sun", "Spiritual & Faith"],
     ["relaxation", "trees", "Relaxation & Sleep"],
-    ["art_culture", "palette", "Art & Culture"],
+    ["yoga_fitness", "heart-pulse", "Yoga & Fitness"],
+    ["health_nutrition", "apple", "Health & Nutrition"],
+    ["senior_wellness", "accessibility", "Senior Care & Mobility"],
+    ["manufacturing", "factory", "Manufacturing"],
+    ["mega_engineering", "hard-hat", "Mega Engineering"],
+    ["medical_edu", "stethoscope", "Medical Education"],
+    ["space_cosmos", "rocket", "Space & Cosmos"],
+    ["astrology", "moon-star", "Astrology & Horoscopes"],
+    ["art_culture", "palette", "Fine Art"],
+    ["culture", "landmark", "World Culture"],
+    ["folktales", "book-open", "Folk Tales & Classics"],
     ["podcast", "mic", "Podcast"],
     ["product_review", "package-check", "Product Review"],
     ["advertising", "megaphone", "Advertising"],
@@ -2089,30 +2633,95 @@ function renderCreate() {
     ["video_dub", "languages", "Video Dub & Lip-Sync"],
     ["footage_enhance", "wand-2", "Raw Footage Enhancer"],
   ];
-  const tabs = allowedTabSet.size ? allTabs.filter(([id]) => allowedTabSet.has(id)) : allTabs;
+  // Merge AI-created Custom Studios (Global + Org-Private; Draft visible to Admins only)
+  const _customList = Array.isArray(state.customStudios) ? state.customStudios : [];
+  const _customById = Object.fromEntries(_customList.map((cs) => [cs.id, cs]));
+  _customList.forEach((cs) => {
+    if (!allTabs.some(([id]) => id === cs.id)) {
+      allTabs.push([cs.id, cs.icon || "sparkles", cs.label || cs.id]);
+    }
+    if (cs.allowed_styles && cs.allowed_styles.length) {
+      TAB_ALLOWED_STYLES[cs.id] = cs.allowed_styles;
+    }
+  });
+  const _hiddenTabSet = new Set(Array.isArray(state.hiddenStudioTabs) ? state.hiddenStudioTabs : []);
+  state._allKnownTabs = allTabs.map(([id, icon, label]) => ({ id, icon, label }));
+  const tabs = (allowedTabSet.size ? allTabs.filter(([id]) => allowedTabSet.has(id) || Boolean(_customById[id])) : allTabs)
+    .filter(([id]) => !_hiddenTabSet.has(id));
   if (tabs.length && !tabs.some(([id]) => id === state.createTab)) {
     state.createTab = tabs[0][0];
   }
   const tabMap = Object.fromEntries(tabs.map((item) => [item[0], item]));
-  const studioCategories = [
+  const _baseCategories = [
     { id: "cinema", label: "Cinema & Viral", icon: "clapperboard", tabs: ["cinema", "shortfilm", "webseries", "skit", "documentary", "tour"] },
-    { id: "music", label: "Music", icon: "music", tabs: ["music", "dance", "concert"] },
+    { id: "music", label: "Music", icon: "music", tabs: ["music", "concert"] },
+    { id: "dance", label: "Dance", icon: "sparkles", tabs: ["dance"] },
     { id: "faith", label: "Faith & Spiritual", icon: "sun", tabs: ["spiritual", "devotional"] },
-    { id: "calm", label: "Calm & Relaxation", icon: "trees", tabs: ["relaxation"] },
-    { id: "art_culture", label: "Art & Culture", icon: "palette", tabs: ["art_culture"] },
+    { id: "astrology", label: "Astrology", icon: "moon-star", tabs: ["astrology"] },
+    { id: "calm", label: "Calm & Yoga", icon: "trees", tabs: ["relaxation", "yoga_fitness"] },
+    { id: "health_nutrition", label: "Health & Nutrition", icon: "apple", tabs: ["health_nutrition"] },
+    { id: "senior_care", label: "Senior Care", icon: "accessibility", tabs: ["senior_wellness"] },
+    { id: "science_space", label: "Science, Space & Eng", icon: "rocket", tabs: ["manufacturing", "mega_engineering", "medical_edu", "space_cosmos"] },
+    { id: "art", label: "Art", icon: "palette", tabs: ["art_culture"] },
+    { id: "culture", label: "Culture", icon: "landmark", tabs: ["culture", "folktales"] },
     { id: "creator", label: "Creator & Media", icon: "mic", tabs: ["podcast", "product_review", "advertising", "diy", "news_briefing"] },
     { id: "learning", label: "Learning & Ed", icon: "graduation-cap", tabs: ["education", "virtual_teacher", "tutoring", "tutorial", "tech_training"] },
     { id: "business", label: "Business & B2B", icon: "briefcase", tabs: ["training_hr", "explainer", "real_estate"] },
     { id: "events_enhance", label: "Events & Enhancer", icon: "wand-2", tabs: ["event_film", "footage_enhance"] },
     { id: "audio_dub", label: "Audio & Dubbing", icon: "languages", tabs: ["audio_to_video", "video_dub"] },
-  ]
+  ];
+  // Attach custom studios into existing or new categories
+  _customList.forEach((cs) => {
+    const cid = cs.category_id || "custom_studios";
+    let cat = _baseCategories.find((c) => c.id === cid);
+    if (!cat) {
+      cat = { id: cid, label: cs.category_label || "Custom Studios", icon: cs.icon || "sparkles", tabs: [] };
+      _baseCategories.push(cat);
+    }
+    if (!cat.tabs.includes(cs.id)) cat.tabs.push(cs.id);
+  });
+  const studioCategories = _baseCategories
     .map((c) => ({ ...c, tabs: c.tabs.filter((id) => tabMap[id]) }))
     .filter((c) => c.tabs.length > 0);
+  // Configurable NEW badge helper (default 60 days, admin-configurable)
+  const _newDays = Number.isFinite(Number(state.customStudioNewBadgeDays)) ? Number(state.customStudioNewBadgeDays) : 60;
+  const _BUILTIN_LAUNCH_DATES = {
+    astrology: "2026-12-24",
+    manufacturing: "2026-12-24",
+    mega_engineering: "2026-12-24",
+    medical_edu: "2026-12-24",
+    space_cosmos: "2026-12-24",
+    health_nutrition: "2026-12-24",
+    senior_wellness: "2026-12-24",
+    yoga_fitness: "2026-12-24",
+    folktales: "2026-12-24",
+    dance: "2026-12-24",
+    culture: "2026-12-24",
+  };
+  const _planMaxTabs = Number(effAccess.max_tabs || 0);
+  const _planMaxLangs = Number(effAccess.max_languages || 0);
+  const _pickedTabs = Array.isArray(effAccess.selected_tabs) && effAccess.selected_tabs.length
+    ? effAccess.selected_tabs
+    : (_planMaxTabs > 0 ? tabs.slice(0, _planMaxTabs).map(([id]) => id) : []);
+  const _pickedTabSet = new Set(_pickedTabs);
+  const _isTabLocked = (id) => _planMaxTabs > 0 && !_pickedTabSet.has(id);
+  const _isTabNew = (id) => {
+    if (_newDays <= 0) return false;
+    const cs = _customById[id];
+    if (cs) return Boolean(cs.is_new);
+    const dt = _BUILTIN_LAUNCH_DATES[id];
+    if (!dt) return false;
+    const ageDays = (Date.now() - Date.parse(dt + "T00:00:00Z")) / 86400000;
+    return ageDays >= -2 && ageDays <= _newDays;
+  };
+  const _isTabDraft = (id) => Boolean(_customById[id] && _customById[id].status !== "approved");
+  const _catHasNew = (cat) => cat.tabs.some((id) => _isTabNew(id));
+  const _catHasDraft = (cat) => cat.tabs.some((id) => _isTabDraft(id));
   const activeCat = studioCategories.find((c) => c.tabs.includes(state.createTab)) || studioCategories[0];
   const activeTabInfo = tabMap[state.createTab] || tabs[0] || ["skit", "smartphone", "Reel"];
   const hasBlueprintSection = !["shortfilm", "devotional"].includes(state.createTab);
   const hasCastSection = (
-    ["cinema", "webseries", "shortfilm", "skit", "devotional", "spiritual", "art_culture", "music", "dance", "concert", "podcast", "advertising", "diy", "training_hr", "explainer", "news_briefing", "education", "virtual_teacher", "event_film"].includes(state.createTab)
+    ["cinema", "webseries", "shortfilm", "skit", "devotional", "spiritual", "yoga_fitness", "health_nutrition", "senior_wellness", "art_culture", "culture", "folktales", "music", "dance", "concert", "podcast", "advertising", "diy", "training_hr", "explainer", "news_briefing", "education", "virtual_teacher", "event_film"].includes(state.createTab)
     || (state.createTab === "product_review" && state.revPresenterMode === "on_camera")
     || (state.createTab === "real_estate" && state.reMode === "on_camera")
     || (state.createTab === "tutoring" && (state.tuMode || "on_camera") === "on_camera")
@@ -2136,7 +2745,11 @@ function renderCreate() {
   if (state.createTab === "documentary" && TOUR_ONLY_MODES.has(state.selectedDocMode)) {
     state.selectedDocMode = docModes[0] || "nature";
   }
-  const langs = state.meta?.languages || ["English", "Telugu", "Hindi", "Tamil", "Spanish", "French", "Japanese"];
+  const _allMetaLangs = state.meta?.languages || ["English", "Telugu", "Hindi", "Tamil", "Spanish", "French", "Japanese"];
+  const _userLangs = (state.userAccess?.selected_languages && state.userAccess.selected_languages.length && !state.showAllCultures)
+    ? state.userAccess.selected_languages
+    : _allMetaLangs;
+  const langs = _userLangs.length ? _userLangs : _allMetaLangs;
   const seriesList = state.meta?.webseries || [];
   const durLabel = state.selectedFormat === "short"
     ? `${state.selectedDuration}s`
@@ -2161,6 +2774,12 @@ function renderCreate() {
         </div>
         <!-- 1-Click Gear Settings + Save Default + Test / Prod Mode Switch -->
         <div class="flex flex-wrap items-center gap-2 shrink-0">
+          <button type="button" onclick="openMyPlanStudiosModal()" title="Manage your plan's Languages & Pick-Your-N Studios or Upgrade Plan" class="px-2.5 py-2 rounded-xl bg-slate-900/80 hover:bg-slate-800 border border-indigo-500/40 hover:border-indigo-400 text-indigo-300 text-xs font-bold transition flex items-center gap-1.5 shadow-sm cursor-pointer">
+            <span>🎯 ${effAccess.plan_label || "Plan"} (${_planMaxLangs > 0 ? _planMaxLangs + " Lang" : "∞ Lang"} • ${_planMaxTabs > 0 ? _planMaxTabs + " Studios" : "All Studios"})</span>
+          </button>
+          <button type="button" onclick="openBuyCreditsModal()" title="Buy additional AI Credit packs anytime" class="px-2.5 py-2 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-400 text-xs font-bold transition flex items-center gap-1.5 shadow-sm cursor-pointer">
+            <span>⚡ + Add Credits</span>
+          </button>
           <button type="button" onclick="saveCurrentTabAsDefault()" title="Save all current options on this tab as your personal default" class="px-2.5 py-2 rounded-xl bg-slate-900/80 hover:bg-slate-800 border border-slate-700/80 hover:border-amber-400 text-amber-400 text-xs font-bold transition flex items-center gap-1.5 shadow-sm cursor-pointer">
             <span>⭐ Save Default</span>
           </button>
@@ -2187,6 +2806,8 @@ function renderCreate() {
         <div class="flex flex-wrap items-center gap-1.5 border-b border-slate-800/70 pb-2.5">
           ${studioCategories.map((cat) => {
             const isAct = activeCat && activeCat.id === cat.id;
+            const hasNew = _catHasNew(cat);
+            const hasDraft = _catHasDraft(cat);
             return `
               <button onclick="selectCreateTab('${cat.tabs[0]}')" class="px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition ${
                 isAct
@@ -2195,21 +2816,37 @@ function renderCreate() {
               }">
                 <i data-lucide="${cat.icon}" class="w-3.5 h-3.5"></i>
                 <span>${cat.label}</span>
-                <span class="text-[10px] px-1.5 py-0.2 rounded-full ${isAct ? "bg-white/20 text-white" : "bg-slate-800 text-slate-400"}">${cat.tabs.length}</span>
+                ${hasDraft ? `<span class="text-[9px] px-1.5 py-0.5 rounded-full font-extrabold bg-amber-500 text-slate-950">DRAFT</span>` : (hasNew ? `<span class="text-[9px] px-1.5 py-0.5 rounded-full font-extrabold bg-emerald-500 text-white">NEW</span>` : `<span class="text-[10px] px-1.5 py-0.2 rounded-full ${isAct ? "bg-white/20 text-white" : "bg-slate-800 text-slate-400"}">${cat.tabs.length}</span>`)}
               </button>`;
           }).join("")}
+          ${state.canManageCustomStudios ? `
+            <div class="ml-auto flex items-center gap-1.5">
+              <button type="button" onclick="openOrgCustomRolesModal()" title="Create custom roles with specific Studio Tabs, Languages, and Produce / Edit / View-Only permissions" class="px-3 py-1.5 rounded-xl text-xs font-extrabold flex items-center gap-1.5 bg-slate-800 hover:bg-slate-700 border border-indigo-500/40 text-indigo-300 shadow-sm cursor-pointer">
+                <span>👥 Custom Roles</span>
+              </button>
+              <button type="button" onclick="openAiStudioBuilderModal()" title="Create, test, tweak, and approve new Studio Tabs using AI — no code needed" class="px-3 py-1.5 rounded-xl text-xs font-extrabold flex items-center gap-1.5 bg-gradient-to-r from-fuchsia-600 to-indigo-600 hover:from-fuchsia-500 hover:to-indigo-500 text-white shadow-sm cursor-pointer">
+                <span>✨ AI Studio Builder</span>
+              </button>
+            </div>` : ""}
         </div>
         <div class="flex flex-wrap items-center gap-2">
           ${(activeCat ? activeCat.tabs : []).map((id) => {
             const [, icon, label] = tabMap[id];
             const isSel = state.createTab === id;
+            const isNew = _isTabNew(id);
+            const isDraft = _isTabDraft(id);
+            const isLocked = _isTabLocked(id);
             return `
-              <button onclick="selectCreateTab('${id}')" class="px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 border transition ${
-                isSel
-                  ? "lumina-grad text-white border-transparent shadow-md shadow-indigo-500/20"
-                  : "bg-slate-900/60 text-slate-300 hover:text-white border-slate-700/70 hover:border-indigo-400/60"
+              <button onclick="${isLocked ? `openMyPlanStudiosModal('${id}')` : `selectCreateTab('${id}')`}" class="px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 border transition ${
+                isLocked
+                  ? "bg-slate-900/40 text-slate-500 border-slate-800 hover:border-amber-500/50 hover:text-amber-300"
+                  : isSel
+                    ? "lumina-grad text-white border-transparent shadow-md shadow-indigo-500/20"
+                    : "bg-slate-900/60 text-slate-300 hover:text-white border-slate-700/70 hover:border-indigo-400/60"
               }">
-                <i data-lucide="${icon}" class="w-3.5 h-3.5"></i> ${label}
+                <i data-lucide="${icon}" class="w-3.5 h-3.5"></i>
+                <span>${label}</span>
+                ${isLocked ? `<span class="text-[10px]">🔒</span>` : (isDraft ? `<span class="text-[9px] px-1.5 py-0.5 rounded-full font-extrabold bg-amber-400 text-slate-950">DRAFT</span>` : (isNew ? `<span class="text-[9px] px-1.5 py-0.5 rounded-full font-extrabold bg-emerald-500 text-white">NEW</span>` : ""))}
               </button>`;
           }).join("")}
         </div>
@@ -2237,7 +2874,7 @@ function renderCreate() {
             <div class="p-5 space-y-4">` : ""}
         ${state.createTab === "cinema" ? (() => {
           const cPack = _getActiveCulturePack();
-          const cinGenres = ["Action Thriller", "Sci-Fi Epic", "Romantic Drama", "Crime Noir", "Historical / Period Epic", "Fantasy / Mythology", "Psychological Thriller", "Family Drama", "Comedy-Drama"];
+          const cinGenres = ["Action & Adventure", "Horror & Supernatural", "Thriller & Mystery", "Sci-Fi & Fantasy", "Mythological Epic", "War & Historical Epic", "Crime & Gangster Noir", "Drama", "Comedy", "Romance", "Animation & Family", "Musical & Dance", "Western & Frontier", "Sports & Underdog"];
           const cinLooks = ["35mm Anamorphic Theatrical", "IMAX Grand Scale", "Neo-Noir Moody Shadows", "Golden Hour Naturalism", "Handheld Indie Realism", "Stylized High-Contrast"];
           const cinArcs = ["3-Act Feature Scene", "High-Tension Climax", "Theatrical Teaser / Trailer", "Dramatic Confrontation", "Emotional Montage"];
           const localeHint = cPack?.locale_placeholder || "Auto: Authentic theatrical location (or type e.g. Neo-Tokyo, Hyderabad 1980s, London Rain...)";
@@ -2511,6 +3148,22 @@ function renderCreate() {
             { id: "couple", label: "💑 Couple / Relationship" },
             { id: "office", label: "💼 Office / WFH" },
           ];
+          if (state.createTab === "skit") {
+            for (const _ec of [
+  {
+    id: "offscreen_partner_pov",
+    label: "🎙️ Off-Screen Partner POV",
+    prompt: "2-person candid smartphone banter where Partner A speaks playfully from OFF-CAMERA behind the phone (never visible on screen) while Partner B is the ONLY person on camera reacting with hilarious facial expressions, eye-rolls, micro-reactions, and witty lip-synced comebacks — keep camera strictly locked on the single on-screen actor"
+  },
+  {
+    id: "solo_lipsync_song",
+    label: "🎤 Solo Lip-Sync Song",
+    prompt: "single charismatic performer on camera in an aesthetic vertical 9:16 smartphone frame, moving lips in exact lip-sync to the background song with expressive eyes, natural smile, head tilts, hand gestures, and rhythmic body movements aligned with the music beat and vocal emotion — strictly 1 solo performer on screen"
+  }
+]) {
+              if (!reelCats.some((x) => x.id === _ec.id)) reelCats.push(_ec);
+            }
+          }
           const reelSets = cPack?.reel_settings || [
             { id: "kitchen", label: "🏡 Kitchen" },
             { id: "living_room", label: "🛋️ Living Room" },
@@ -2538,6 +3191,43 @@ function renderCreate() {
                 `).join("")}
                 ${_renderUserPresetChips("skit", "reel_category", state.selectedReelCategory, "setReelCategoryChip", "Reel Category", true)}
               </div>
+              ${state.createTab === "skit" && state.selectedReelCategory === "offscreen_partner_pov" ? (() => {
+                const roles = ["Wife (Female)", "Husband (Male)", "Mom", "Dad", "Best Friend (F)", "Best Friend (M)", "Coworker"];
+                const curOn = state.povOnScreen || "Wife (Female)";
+                const curOff = state.povOffScreen || "Husband (Male)";
+                return `<div class="mt-2 p-2.5 rounded-xl bg-indigo-500/10 border border-indigo-500/30 grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <div>
+                    <div class="text-[10px] font-bold uppercase text-indigo-400 mb-1">🎥 On-Screen (Reacting &amp; Speaking)</div>
+                    <select onchange="state.povOnScreen=this.value;render();" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-white">
+                      ${roles.map((r) => `<option value="${r}" ${curOn === r ? "selected" : ""}>${r}</option>`).join("")}
+                    </select>
+                  </div>
+                  <div>
+                    <div class="text-[10px] font-bold uppercase text-amber-400 mb-1">🎙️ Off-Camera Voice (Behind Phone)</div>
+                    <select onchange="state.povOffScreen=this.value;render();" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-white">
+                      ${roles.map((r) => `<option value="${r}" ${curOff === r ? "selected" : ""}>${r}</option>`).join("")}
+                    </select>
+                  </div>
+                </div>`;
+              })() : ""}
+              ${state.createTab === "skit" && state.selectedReelCategory === "solo_lipsync_song" ? (() => {
+                const curG = state.lipSyncGender || "Female";
+                const useTr = state.lipSyncTrending !== false;
+                const primL = (state.selectedLangs && state.selectedLangs[0]) || "English";
+                return `<div class="mt-2 p-2.5 rounded-xl bg-fuchsia-500/10 border border-fuchsia-500/30 space-y-2">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div class="flex items-center gap-1.5">
+                      <span class="text-[10px] font-bold uppercase text-fuchsia-400">🎤 Performer:</span>
+                      <button type="button" onclick="state.lipSyncGender='Female';render();" class="chip px-2.5 py-1 rounded-lg text-[11px] font-bold border ${curG === "Female" ? "chip-active border-transparent" : "border-slate-700 bg-slate-900 text-slate-300"}">👩 Female</button>
+                      <button type="button" onclick="state.lipSyncGender='Male';render();" class="chip px-2.5 py-1 rounded-lg text-[11px] font-bold border ${curG === "Male" ? "chip-active border-transparent" : "border-slate-700 bg-slate-900 text-slate-300"}">👨 Male</button>
+                    </div>
+                    <label class="flex items-center gap-1.5 text-[11px] font-bold text-emerald-400 cursor-pointer">
+                      <input type="checkbox" ${useTr ? "checked" : ""} onchange="state.lipSyncTrending=this.checked;render();" class="accent-emerald-500 w-3.5 h-3.5" />
+                      <span>🔥 Auto-Pick Trending ${escapeHtml(primL)} YouTube Charts Vibe (Copyright-Safe)</span>
+                    </label>
+                  </div>
+                </div>`;
+              })() : ""}
             </div>
             <div class="space-y-1.5">
               <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">2. Everyday Setting</div>
@@ -2580,6 +3270,17 @@ function renderCreate() {
           const curRel = state.spReligion || "Hinduism";
           const fmtList = SPIRITUAL_PRESETS[curRel] || SPIRITUAL_PRESETS["Universal Mindfulness"];
           const curFmt = state.spFormat || fmtList[0];
+          const SCRIPTURE_SOURCES = {
+            "Hinduism": ["Shrimad Bhagavatam", "Ramayana", "Mahabharata", "Bhagavad Gita", "Vedas & Upanishads", "Vishnu Purana", "Shiva Purana", "Devi Mahatmyam", "Panchatantra / Dharma Tales"],
+            "Christianity": ["Gospels & Parables of Jesus", "Old Testament Epics", "Psalms & Proverbs", "Acts & Lives of Saints"],
+            "Islam": ["Stories of the Prophets", "Quranic Parables", "Seerah", "Hadith Wisdom", "Rumi / Sufi Tales"],
+            "Buddhism": ["Jataka Tales", "Life of Buddha", "Dhammapada", "Zen Parables", "Lotus Sutra"],
+            "Sikhism": ["Janamsakhi (Guru Nanak)", "Stories of the Ten Gurus", "Guru Granth Sahib Wisdom", "Khalsa Valor"],
+            "Judaism": ["Torah Stories", "Talmud & Midrash Parables", "Psalms & Prophets"],
+            "Universal Mindfulness": ["Ancient Wisdom Fables", "Virtue & Dharma Parables", "Stoic Reflections"],
+          };
+          const scripList = SCRIPTURE_SOURCES[curRel] || SCRIPTURE_SOURCES["Universal Mindfulness"];
+          const curScrip = state.spScripture || scripList[0];
           const atmList = ["Warm Dawn Sacred Light", "Temple Brass Lamps & Incense", "Sunlit Cathedral Stained Glass", "Lantern-Lit Mosque Courtyard", "Mountain Monastery at Sunrise", "Golden Gurdwara Sarovar", "Candlelit Peaceful Study", "Serene Nature & Flowing River"];
           const curAtm = state.spAtmosphere || atmList[0];
           const relSlug = curRel.toLowerCase().replace(/[^a-z0-9]+/g, "_");
@@ -2606,7 +3307,21 @@ function renderCreate() {
               </div>
             </div>
             <div class="space-y-1.5">
-              <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">3. Sacred Setting &amp; Atmosphere</div>
+              <div class="flex items-center justify-between gap-2">
+                <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">3. Sacred Scripture / Literature Source (1-Click Story)</div>
+                <label class="flex items-center gap-1.5 text-[10px] font-bold text-emerald-400 cursor-pointer">
+                  <input type="checkbox" ${state.spIncludeMoral !== false ? "checked" : ""} onchange="state.spIncludeMoral=this.checked;render();" class="accent-emerald-500 w-3 h-3" />
+                  <span>Include Timeless Life Message / Moral</span>
+                </label>
+              </div>
+              <div class="flex flex-wrap gap-1.5">
+                ${scripList.map((sc) => `
+                  <button onclick="state.spScripture='${sc.replace(/'/g, "\'")}';render();" class="chip px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-slate-700/80 ${curScrip === sc ? "chip-active" : "bg-slate-900/70 text-slate-300"}">${sc}</button>`).join("")}
+                ${_renderUserPresetChips("spiritual", "sp_scripture_" + relSlug, curScrip, "setSpScriptureCustom", curRel + " Scripture", false)}
+              </div>
+            </div>
+            <div class="space-y-1.5">
+              <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">4. Sacred Setting &amp; Atmosphere</div>
               <div class="flex flex-wrap gap-1.5">
                 ${atmList.map((a) => `
                   <button onclick="setSpAtmosphereCustom('${a.replace(/'/g, "\'")}')" class="chip px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-slate-700/80 ${curAtm === a ? "chip-active" : "bg-slate-900/70 text-slate-300"}">${a}</button>`).join("")}
@@ -2647,6 +3362,356 @@ function renderCreate() {
             <div class="space-y-1.5">
               <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">3. Specific Place / Country / Mood Hint (Optional)</div>
               <input value="${String(state.relLocation || "").replace(/"/g, "&quot;")}" oninput="state.relLocation=this.value" placeholder="e.g. Kyoto bamboo forest in soft rain, Swiss Alps chalet at twilight, Maldives sunset lagoon..." class="w-full bg-slate-900 border border-slate-700/80 rounded-xl px-3 py-1.5 text-xs text-white focus:outline-none focus:border-teal-500" />
+            </div>
+          </div>`;
+        })() : ""}
+
+        ${state.createTab === "manufacturing" ? (() => {
+          const list = ["Semiconductor Chip Fabrication", "EV Battery & Gigafactory", "Jet Engine & Aerospace Assembly", "Steel Mill & Metallurgy", "Industrial Robotics & CNC", "Luxury Mechanical Watchmaking", "Pharmaceutical Cleanroom", "Artisan Chocolate & Coffee Roasting", "Glassblowing & Fiber Optics"];
+          const cur = state.mfgTopic || list[0];
+          return `<div class="p-4 rounded-2xl bg-slate-900/40 border border-amber-500/30 space-y-2.5">
+            <div class="flex items-center justify-between"><label class="text-xs font-bold uppercase tracking-wider text-amber-400">🏭 Manufacturing &amp; How It's Made Studio</label><span class="text-[10px] text-slate-400">16:9 &amp; 9:16 • + Add custom factories/processes</span></div>
+            <div class="flex flex-wrap gap-1.5">
+              ${list.map((t) => `<button onclick="state.mfgTopic='${t.replace(/'/g, "\'")}';render();" class="chip px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-slate-700/80 ${cur === t ? "chip-active" : "bg-slate-900/70 text-slate-300"}">${t}</button>`).join("")}
+              ${_renderUserPresetChips("manufacturing", "mfg_topic", cur, "setMfgTopicCustom", "Manufacturing Topic", false)}
+            </div>
+          </div>`;
+        })() : ""}
+
+        ${state.createTab === "mega_engineering" ? (() => {
+          const list = ["Colossal Suspension Bridges", "Deep-Sea Subsea Tunnels", "Supertall Skyscrapers (Burj / Jeddah)", "Mega Hydroelectric Dams", "Bullet Trains & High-Speed Rail", "Offshore Wind & Oil Platforms", "Panama / Suez Canal Super-Locks", "Underground Metro Mega-TBM"];
+          const cur = state.engTopic || list[0];
+          return `<div class="p-4 rounded-2xl bg-slate-900/40 border border-orange-500/30 space-y-2.5">
+            <div class="flex items-center justify-between"><label class="text-xs font-bold uppercase tracking-wider text-orange-400">🏗️ Mega Engineering &amp; MegaStructures Studio</label><span class="text-[10px] text-slate-400">IMAX scale • + Add custom megaprojects</span></div>
+            <div class="flex flex-wrap gap-1.5">
+              ${list.map((t) => `<button onclick="state.engTopic='${t.replace(/'/g, "\'")}';render();" class="chip px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-slate-700/80 ${cur === t ? "chip-active" : "bg-slate-900/70 text-slate-300"}">${t}</button>`).join("")}
+              ${_renderUserPresetChips("mega_engineering", "eng_topic", cur, "setEngTopicCustom", "Mega Project", false)}
+            </div>
+          </div>`;
+        })() : ""}
+
+        ${state.createTab === "medical_edu" ? (() => {
+          const list = ["3D Human Heart & Circulatory System", "Brain & Neural Pathways", "Immune System vs Viruses", "How Diabetes Affects Cells", "Surgical Procedure Overview", "Pharmacology: How Medicines Work", "Spine, Discs & Orthopedics", "Lungs & Respiratory Mechanics", "First Aid & CPR Visual Guide"];
+          const cur = state.medTopic || list[0];
+          return `<div class="p-4 rounded-2xl bg-slate-900/40 border border-cyan-500/30 space-y-2.5">
+            <div class="flex items-center justify-between"><label class="text-xs font-bold uppercase tracking-wider text-cyan-400">🩺 Medical Education &amp; 3D Anatomy Studio</label><span class="text-[10px] text-slate-400">Clean 3D cutaways • Educational disclaimer • + Add topics</span></div>
+            <div class="flex flex-wrap gap-1.5">
+              ${list.map((t) => `<button onclick="state.medTopic='${t.replace(/'/g, "\'")}';render();" class="chip px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-slate-700/80 ${cur === t ? "chip-active" : "bg-slate-900/70 text-slate-300"}">${t}</button>`).join("")}
+              ${_renderUserPresetChips("medical_edu", "med_topic", cur, "setMedTopicCustom", "Medical Topic", false)}
+            </div>
+          </div>`;
+        })() : ""}
+
+        ${state.createTab === "space_cosmos" ? (() => {
+          const list = ["Black Holes & Event Horizons", "NASA / ISRO / SpaceX Rocket Missions", "Journey Across the Solar System", "Mars & Lunar Colony Architecture", "James Webb Deep-Space Discoveries", "Exoplanets & Alien Worlds", "Neutron Stars & Supernovae", "Astronaut Life on the ISS", "Time Dilation & Wormholes"];
+          const cur = state.spaceTopic || list[0];
+          return `<div class="p-4 rounded-2xl bg-slate-900/40 border border-violet-500/30 space-y-2.5">
+            <div class="flex items-center justify-between"><label class="text-xs font-bold uppercase tracking-wider text-violet-400">🌌 Space, Cosmos &amp; Astrophysics Studio</label><span class="text-[10px] text-slate-400">IMAX cosmic scale • + Add custom missions/topics</span></div>
+            <div class="flex flex-wrap gap-1.5">
+              ${list.map((t) => `<button onclick="state.spaceTopic='${t.replace(/'/g, "\'")}';render();" class="chip px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-slate-700/80 ${cur === t ? "chip-active" : "bg-slate-900/70 text-slate-300"}">${t}</button>`).join("")}
+              ${_renderUserPresetChips("space_cosmos", "space_topic", cur, "setSpaceTopicCustom", "Space Topic", false)}
+            </div>
+          </div>`;
+        })() : ""}
+
+        ${state.createTab === "astrology" ? (() => {
+          const selLangs = (state.selectedLangs && state.selectedLangs.length ? state.selectedLangs : ["English"]).map((l) => String(l).toLowerCase());
+          const langLabel = (state.selectedLangs && state.selectedLangs.length ? state.selectedLangs : ["English"]).join(", ");
+          const hasIndic = selLangs.some((l) => ["telugu", "hindi", "tamil", "kannada", "malayalam", "marathi", "bengali", "gujarati", "punjabi", "sanskrit"].some((k) => l.includes(k)));
+          const hasEastAsian = selLangs.some((l) => ["chinese", "mandarin", "japanese", "korean", "vietnamese"].some((k) => l.includes(k)));
+          const hasWestern = selLangs.some((l) => ["english", "spanish", "french", "german", "italian", "portuguese", "russian"].some((k) => l.includes(k)));
+          const showAll = Boolean(state.showAllCultures);
+          const traditions = showAll
+            ? ["Vedic Jyotish & Rashi Phalalu", "Nakshatra & Panchangam", "Graha Gocharam (Planetary Transits)", "Western Zodiac & Horoscope", "Chinese Zodiac (Shengxiao) & Bazi", "Mayan Tzolkin Calendar", "Celtic Tree Astrology", "Numerology & Tarot"]
+            : (hasIndic && !hasWestern && !hasEastAsian)
+              ? ["Vedic Jyotish & Rashi Phalalu", "Nakshatra & Panchangam", "Graha Gocharam (Planetary Transits)", "Kundali & Vastu Shastra", "Numerology & Palmistry"]
+              : (hasEastAsian && !hasIndic && !hasWestern)
+                ? ["Chinese Zodiac (Shengxiao)", "Bazi Four Pillars & Five Elements", "Feng Shui Energy Forecast", "Numerology & Lunar Calendar"]
+                : (hasIndic && hasWestern)
+                  ? ["Vedic Jyotish & Rashi Phalalu", "Nakshatra & Panchangam", "Graha Gocharam (Planetary Transits)", "Western Zodiac & Horoscope", "Numerology & Tarot"]
+                  : ["Western Zodiac & Horoscope", "Birth Chart & Planetary Transits", "Tarot & Numerology", "Celtic Tree Astrology"];
+          const curTrad = traditions.includes(state.astroTradition) ? state.astroTradition : traditions[0];
+          const isVedic = /vedic|rashi|nakshatra|graha|kundali/i.test(curTrad);
+          const isChinese = /chinese|bazi|feng shui|shengxiao/i.test(curTrad);
+          const genres = isVedic
+            ? ["Daily / Weekly / Monthly Rashi Phalalu", "Shani / Guru / Rahu-Ketu Transit Alert", "Nakshatra Personality & Destiny", "Vivaha / Love & Marriage Compatibility", "Festival Muhurtham & Auspicious Timings", "Lucky Colors, Mantras & Remedies", "Year-Ahead Ugadi / Samvatsara Forecast"]
+            : isChinese
+              ? ["Yearly & Monthly Animal Sign Forecast", "Five Elements (Wood/Fire/Earth/Metal/Water) Balance", "Feng Shui Wealth & Home Harmony", "Love & Career Compatibility", "Lucky Numbers, Colors & Directions", "Lunar New Year Special Forecast"]
+              : ["Daily / Weekly / Monthly Horoscope", "Mercury Retrograde & Planetary Transit Alert", "Zodiac Sign Deep Dive & Hidden Traits", "Love & Soulmate Compatibility", "Full Moon / New Moon Manifestation", "Tarot Pick-a-Card Reading", "Year-Ahead Cosmic Forecast"];
+          const signs = isVedic
+            ? ["All 12 Rashis Overview", "Mesha (Aries)", "Vrishabha (Taurus)", "Mithuna (Gemini)", "Karka (Cancer)", "Simha (Leo)", "Kanya (Virgo)", "Tula (Libra)", "Vrishchika (Scorpio)", "Dhanu (Sagittarius)", "Makara (Capricorn)", "Kumbha (Aquarius)", "Meena (Pisces)"]
+            : isChinese
+              ? ["All 12 Zodiac Animals", "Rat", "Ox", "Tiger", "Rabbit", "Dragon", "Snake", "Horse", "Goat", "Monkey", "Rooster", "Dog", "Pig"]
+              : ["All 12 Zodiac Signs", "Aries ♈", "Taurus ♉", "Gemini ♊", "Cancer ♋", "Leo ♌", "Virgo ♍", "Libra ♎", "Scorpio ♏", "Sagittarius ♐", "Capricorn ♑", "Aquarius ♒", "Pisces ♓"];
+          const curGenre = genres.includes(state.astroGenre) ? state.astroGenre : genres[0];
+          const curSign = signs.includes(state.astroSign) ? state.astroSign : signs[0];
+          return `
+          <div class="p-4 rounded-2xl bg-slate-900/40 border border-purple-500/30 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <label class="text-xs font-bold uppercase tracking-wider text-purple-400">🌙 Astrology, Horoscopes &amp; Cosmic Guidance Studio (16:9 &amp; 9:16 Reels)</label>
+              <div class="flex items-center gap-2">
+                <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-purple-500/15 text-purple-300 border border-purple-500/30">🌐 ${showAll ? "All Cultures" : "Filtered to " + langLabel}</span>
+                <button type="button" onclick="state.showAllCultures=!state.showAllCultures;render();" class="text-[10px] font-bold text-indigo-400 hover:underline cursor-pointer">${showAll ? "Filter to My Language" : "Show All Global"}</button>
+              </div>
+            </div>
+            <div class="space-y-1.5">
+              <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">1. Cultural Astrology Tradition</div>
+              <div class="flex flex-wrap gap-1.5">
+                ${traditions.map((tr) => `<button onclick="state.astroTradition='${tr.replace(/'/g, "\'")}';state.astroGenre='';state.astroSign='';render();" class="chip px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-slate-700/80 ${curTrad === tr ? "chip-active" : "bg-slate-900/70 text-slate-300"}">${tr}</button>`).join("")}
+                ${_renderUserPresetChips("astrology", "astro_tradition", curTrad, "setAstroTraditionCustom", "Tradition", false)}
+              </div>
+            </div>
+            <div class="space-y-1.5">
+              <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">2. Culture-Specific Genre / Forecast Format</div>
+              <div class="flex flex-wrap gap-1.5">
+                ${genres.map((gn) => `<button onclick="state.astroGenre='${gn.replace(/'/g, "\'")}';render();" class="chip px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-slate-700/80 ${curGenre === gn ? "chip-active" : "bg-slate-900/70 text-slate-300"}">${gn}</button>`).join("")}
+                ${_renderUserPresetChips("astrology", "astro_genre", curGenre, "setAstroGenreCustom", "Genre", false)}
+              </div>
+            </div>
+            <div class="space-y-1.5">
+              <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">3. Zodiac Sign / Rashi / Animal Focus</div>
+              <div class="flex flex-wrap gap-1.5">
+                ${signs.map((sg) => `<button onclick="state.astroSign='${sg.replace(/'/g, "\'")}';render();" class="chip px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-slate-700/80 ${curSign === sg ? "chip-active" : "bg-slate-900/70 text-slate-300"}">${sg}</button>`).join("")}
+              </div>
+            </div>
+          </div>`;
+        })() : ""}
+
+        ${_customById[state.createTab] ? (() => {
+          const cs = _customById[state.createTab];
+          if (!state.customStudioSelections) state.customStudioSelections = {};
+          if (!state.customStudioSelections[cs.id]) state.customStudioSelections[cs.id] = {};
+          const sels = state.customStudioSelections[cs.id];
+          const isDraft = cs.status !== "approved";
+          return `
+          <div class="p-4 rounded-2xl bg-slate-900/40 border ${isDraft ? "border-amber-500/45" : "border-fuchsia-500/35"} space-y-3">
+            ${state.canManageCustomStudios ? `
+              <div class="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-800/70">
+                <div class="flex items-center gap-2">
+                  <span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold ${isDraft ? "bg-amber-400 text-slate-950" : "bg-emerald-500 text-white"}">${isDraft ? "🧪 DRAFT • ADMIN TEST ONLY" : "✅ PUBLISHED"}</span>
+                  <span class="text-[11px] text-slate-400">Scope: <strong class="text-slate-200">${cs.scope === "global" ? "Global (All Orgs)" : cs.scope}</strong></span>
+                </div>
+                <div class="flex items-center gap-1.5">
+                  <button type="button" onclick="openAiStudioBuilderModal('${cs.id}')" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-indigo-300 cursor-pointer">✏️ Tweak Studio</button>
+                  ${isDraft
+                    ? `<button type="button" onclick="approveCustomStudio('${cs.id}', true)" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white cursor-pointer">✅ Approve &amp; Publish</button>`
+                    : `<button type="button" onclick="approveCustomStudio('${cs.id}', false)" class="px-2.5 py-1 rounded-lg bg-amber-600/80 hover:bg-amber-500 text-xs font-bold text-white cursor-pointer">⏸️ Back to Draft</button>`}
+                </div>
+              </div>` : ""}
+            ${(cs.preset_groups || []).map((g) => {
+              const items = Array.isArray(g.items) ? g.items : [];
+              const curVal = sels[g.key] || items[0] || "";
+              return `
+                <div class="space-y-1.5">
+                  <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">${g.label || g.key}</div>
+                  <div class="flex flex-wrap gap-1.5">
+                    ${items.map((it) => `<button onclick="setCustomStudioVal('${cs.id}','${g.key}','${String(it).replace(/'/g, "\'")}')" class="chip px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-slate-700/80 ${curVal === it ? "chip-active" : "bg-slate-900/70 text-slate-300"}">${it}</button>`).join("")}
+                  </div>
+                </div>`;
+            }).join("")}
+          </div>`;
+        })() : ""}
+
+        ${state.createTab === "health_nutrition" ? (() => {
+          const hTopics = ["Diabetic-Friendly Recipes", "Heart-Healthy Diet", "Weight Loss & Fat Burn", "High-Protein Strength Meals", "Anti-Inflammatory Foods", "Gut Health & Digestion", "Immunity & Vitamins", "BP / Thyroid / Cholesterol Nutrition", "Daily Strength & Longevity"];
+          const _hlLangs = (state.selectedLangs && state.selectedLangs.length ? state.selectedLangs : ["English"]).map((l) => String(l).toLowerCase());
+          const _hlIndic = _hlLangs.some((l) => ["telugu","hindi","tamil","kannada","malayalam","marathi","bengali","gujarati","punjabi"].some((k) => l.includes(k)));
+          const _hlEast = _hlLangs.some((l) => ["chinese","mandarin","japanese","korean","vietnamese"].some((k) => l.includes(k)));
+          const hDiets = state.showAllCultures
+            ? ["Indian Healthy Home Cooking", "Mediterranean", "East Asian Balanced", "Plant-Based / Vegetarian", "Low-Carb / Keto", "Global Balanced"]
+            : _hlIndic
+              ? [(_hlLangs[0].charAt(0).toUpperCase() + _hlLangs[0].slice(1)) + " Healthy Home Cooking", "Indian Ayurvedic / Satvik", "Plant-Based / Vegetarian", "Low-Carb / Keto", "Global Balanced"]
+              : _hlEast
+                ? ["East Asian Balanced Diet", "Plant-Based / Vegetarian", "Low-Carb / Keto", "Global Balanced"]
+                : ["Mediterranean", "Plant-Based / Vegetarian", "Low-Carb / Keto", "Global Balanced"];
+          const curT = state.hlthTopic || hTopics[0];
+          const curD = state.hlthDiet || hDiets[0];
+          return `
+          <div class="p-4 rounded-2xl bg-slate-900/40 border border-lime-500/30 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <label class="text-xs font-bold uppercase tracking-wider text-lime-400">🥗 Health, Diet &amp; Nutrition Studio (16:9 &amp; 9:16 Reels)</label>
+              <span class="text-[10px] text-slate-400">Includes responsible educational wellness disclaimer • + Add custom topics</span>
+            </div>
+            <div class="space-y-1.5">
+              <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">1. Health / Nutrition Focus</div>
+              <div class="flex flex-wrap gap-1.5">
+                ${hTopics.map((tp) => `<button onclick="state.hlthTopic='${tp.replace(/'/g, "\'")}';render();" class="chip px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-slate-700/80 ${curT === tp ? "chip-active" : "bg-slate-900/70 text-slate-300"}">${tp}</button>`).join("")}
+                ${_renderUserPresetChips("health_nutrition", "hlth_topic", curT, "setHlthTopicCustom", "Health Topic", false)}
+              </div>
+            </div>
+            <div class="space-y-1.5">
+              <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">2. Regional Diet / Cuisine Style</div>
+              <div class="flex flex-wrap gap-1.5">
+                ${hDiets.map((dt) => `<button onclick="state.hlthDiet='${dt.replace(/'/g, "\'")}';render();" class="chip px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-slate-700/80 ${curD === dt ? "chip-active" : "bg-slate-900/70 text-slate-300"}">${dt}</button>`).join("")}
+                ${_renderUserPresetChips("health_nutrition", "hlth_diet", curD, "setHlthDietCustom", "Diet Style", false)}
+              </div>
+            </div>
+          </div>`;
+        })() : ""}
+
+        ${state.createTab === "senior_wellness" ? (() => {
+          const sTopics = ["Knee & Joint Pain Relief Stretches", "Lower Back & Sciatica Relief", "Neck & Shoulder Stiffness", "Gentle Chair Yoga & Balance", "Arthritis-Friendly Movements", "Senior Diabetic & Heart Recipes", "Bone Strength & Fall Prevention", "Brain Health & Active Aging"];
+          const sFmts = ["Gentle Seated / Chair-Supported Routine", "Standing with Wall/Chair Support", "Easy Senior Kitchen Recipe", "Daily Active Aging Tips"];
+          const curT = state.senTopic || sTopics[0];
+          const curF = state.senFormat || sFmts[0];
+          return `
+          <div class="p-4 rounded-2xl bg-slate-900/40 border border-sky-500/30 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <label class="text-xs font-bold uppercase tracking-wider text-sky-400">👵 Senior Care, Pain Relief &amp; Mobility Studio (16:9 &amp; 9:16)</label>
+              <span class="text-[10px] text-slate-400">Safe supported posture • Unhurried warm narration • + Add custom topics</span>
+            </div>
+            <div class="space-y-1.5">
+              <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">1. Pain Relief, Mobility or Senior Health Topic</div>
+              <div class="flex flex-wrap gap-1.5">
+                ${sTopics.map((tp) => `<button onclick="state.senTopic='${tp.replace(/'/g, "\'")}';render();" class="chip px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-slate-700/80 ${curT === tp ? "chip-active" : "bg-slate-900/70 text-slate-300"}">${tp}</button>`).join("")}
+                ${_renderUserPresetChips("senior_wellness", "sen_topic", curT, "setSenTopicCustom", "Senior Topic", false)}
+              </div>
+            </div>
+            <div class="space-y-1.5">
+              <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">2. Accessibility &amp; Support Format</div>
+              <div class="flex flex-wrap gap-1.5">
+                ${sFmts.map((fm) => `<button onclick="state.senFormat='${fm.replace(/'/g, "\'")}';render();" class="chip px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-slate-700/80 ${curF === fm ? "chip-active" : "bg-slate-900/70 text-slate-300"}">${fm}</button>`).join("")}
+              </div>
+            </div>
+          </div>`;
+        })() : ""}
+
+        ${state.createTab === "yoga_fitness" ? (() => {
+          const yPractices = ["Surya Namaskar (Sun Salutation)", "Hatha & Vinyasa Yoga", "Pranayama & Breathwork", "Morning Stretch & Mobility", "Desk / Office Posture Fix", "Home HIIT & Bodyweight", "Pilates & Core Flow", "Senior Gentle Chair Yoga", "Post-Workout Cooldown"];
+          const ySettings = ["Sunlit Wooden Yoga Studio", "Rishikesh Riverbank at Dawn", "Peaceful Beachfront Sunrise", "Cozy Home Living Room Mat", "Misty Mountain Terrace", "Modern Minimalist Gym"];
+          const yLevels = ["All Levels / Beginner Friendly", "Intermediate Flow", "Gentle / Restorative", "High-Energy Cardio"];
+          const curP = state.yogaPractice || yPractices[0];
+          const curS = state.yogaSetting || ySettings[0];
+          const curL = state.yogaLevel || yLevels[0];
+          return `
+          <div class="p-4 rounded-2xl bg-slate-900/40 border border-emerald-500/30 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <label class="text-xs font-bold uppercase tracking-wider text-emerald-400">🧘 Yoga, Pranayama &amp; Fitness Studio (Follow-Along 16:9 &amp; 9:16 Reels)</label>
+              <span class="text-[10px] text-slate-400">Guided breath &amp; posture cues • + Add your own routines</span>
+            </div>
+            <div class="space-y-1.5">
+              <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">1. Practice / Exercise Routine</div>
+              <div class="flex flex-wrap gap-1.5">
+                ${yPractices.map((pr) => `<button onclick="state.yogaPractice='${pr.replace(/'/g, "\'")}';render();" class="chip px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-slate-700/80 ${curP === pr ? "chip-active" : "bg-slate-900/70 text-slate-300"}">${pr}</button>`).join("")}
+                ${_renderUserPresetChips("yoga_fitness", "yoga_practice", curP, "setYogaPracticeCustom", "Yoga / Exercise", false)}
+              </div>
+            </div>
+            <div class="space-y-1.5">
+              <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">2. Studio / Outdoor Environment</div>
+              <div class="flex flex-wrap gap-1.5">
+                ${ySettings.map((st) => `<button onclick="state.yogaSetting='${st.replace(/'/g, "\'")}';render();" class="chip px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-slate-700/80 ${curS === st ? "chip-active" : "bg-slate-900/70 text-slate-300"}">${st}</button>`).join("")}
+                ${_renderUserPresetChips("yoga_fitness", "yoga_setting", curS, "setYogaSettingCustom", "Wellness Setting", false)}
+              </div>
+            </div>
+            <div class="space-y-1.5">
+              <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">3. Intensity / Skill Level</div>
+              <div class="flex flex-wrap gap-1.5">
+                ${yLevels.map((lv) => `<button onclick="state.yogaLevel='${lv.replace(/'/g, "\'")}';render();" class="chip px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-slate-700/80 ${curL === lv ? "chip-active" : "bg-slate-900/70 text-slate-300"}">${lv}</button>`).join("")}
+              </div>
+            </div>
+            ${_renderWorldLandmarkPicker("yoga_fitness")}
+          </div>`;
+        })() : ""}
+
+        ${state.createTab === "culture" ? (() => {
+          const cTopics = ["Festivals & Celebrations", "Traditional Cuisine & Street Food", "Heritage Rituals & Ceremonies", "Handloom Textiles & Royal Costumes", "UNESCO Heritage Sites", "Ancient Architecture & Temples", "Traditional Music & Folk Arts", "Living Village Crafts", "World Languages & Scripts"];
+          const _cuLangs = (state.selectedLangs && state.selectedLangs.length ? state.selectedLangs : ["English"]).map((l) => String(l).toLowerCase());
+          const _cuIndic = _cuLangs.some((l) => ["telugu","hindi","tamil","kannada","malayalam","marathi","bengali","gujarati","punjabi"].some((k) => l.includes(k)));
+          const _cuEast = _cuLangs.some((l) => ["chinese","mandarin","japanese","korean","vietnamese"].some((k) => l.includes(k)));
+          const _cuEuro = _cuLangs.some((l) => ["french","german","italian","russian","portuguese"].some((k) => l.includes(k)));
+          const _cuLat = _cuLangs.some((l) => ["spanish","portuguese"].some((k) => l.includes(k)));
+          const _cuArab = _cuLangs.some((l) => ["arabic","persian","turkish"].some((k) => l.includes(k)));
+          const cRegions = state.showAllCultures
+            ? ["Indian & South Asian", "East Asian (Japan / China / Korea)", "Middle Eastern & Arabian", "European & Mediterranean", "African & Tribal Heritage", "Latin American & Andean", "Global / Multi-Cultural"]
+            : _cuIndic
+              ? [(_cuLangs[0].charAt(0).toUpperCase() + _cuLangs[0].slice(1)) + " Regional Heritage", "Indian & South Asian"]
+              : _cuEast ? ["East Asian (Japan / China / Korea)"]
+              : _cuArab ? ["Middle Eastern & Arabian"]
+              : _cuLat ? ["Latin American & Andean", "European & Mediterranean"]
+              : _cuEuro ? ["European & Mediterranean"]
+              : ["Global / Multi-Cultural", "European & Mediterranean", "Indian & South Asian", "East Asian (Japan / China / Korea)"];
+          const cStyles = ["Immersive Heritage Documentary", "Festival Night Celebration", "Culinary & Street Food Tour", "Artisan Behind-the-Craft", "Historical Living Timeline"];
+          const curT = state.cultTopic || cTopics[0];
+          const curR = state.cultRegion || cRegions[0];
+          const curS = state.cultStyle || cStyles[0];
+          return `
+          <div class="p-4 rounded-2xl bg-slate-900/40 border border-rose-500/30 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <label class="text-xs font-bold uppercase tracking-wider text-rose-400">🏛️ World Culture &amp; Heritage Builder (Festivals, Cuisine, Textiles &amp; UNESCO Sites)</label>
+              <span class="text-[10px] text-slate-400">Dedicated Culture Studio • + Add your own traditions</span>
+            </div>
+            <div class="space-y-1.5">
+              <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">1. Cultural Focus</div>
+              <div class="flex flex-wrap gap-1.5">
+                ${cTopics.map((tp) => `<button onclick="state.cultTopic='${tp.replace(/'/g, "\'")}';render();" class="chip px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-slate-700/80 ${curT === tp ? "chip-active" : "bg-slate-900/70 text-slate-300"}">${tp}</button>`).join("")}
+                ${_renderUserPresetChips("culture", "cult_topic", curT, "setCultTopicCustom", "Cultural Focus", false)}
+              </div>
+            </div>
+            <div class="space-y-1.5">
+              <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">2. Region / Heritage</div>
+              <div class="flex flex-wrap gap-1.5">
+                ${cRegions.map((rg) => `<button onclick="state.cultRegion='${rg.replace(/'/g, "\'")}';render();" class="chip px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-slate-700/80 ${curR === rg ? "chip-active" : "bg-slate-900/70 text-slate-300"}">${rg}</button>`).join("")}
+                ${_renderUserPresetChips("culture", "cult_region", curR, "setCultRegionCustom", "Cultural Region", false)}
+              </div>
+            </div>
+            <div class="space-y-1.5">
+              <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">3. Storytelling Style</div>
+              <div class="flex flex-wrap gap-1.5">
+                ${cStyles.map((st) => `<button onclick="state.cultStyle='${st.replace(/'/g, "\'")}';render();" class="chip px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-slate-700/80 ${curS === st ? "chip-active" : "bg-slate-900/70 text-slate-300"}">${st}</button>`).join("")}
+              </div>
+            </div>
+            ${_renderWorldLandmarkPicker("culture")}
+          </div>`;
+        })() : ""}
+
+        ${state.createTab === "folktales" ? (() => {
+          const FOLK_BY_LANG = {
+            "Telugu": ["Chandamama Kathalu", "Tenali Ramakrishna Tales", "Vikram & Betal", "Pedda Bala Siksha", "Bommala Kathalu", "Panchatantra (Telugu)"],
+            "Hindi": ["Panchatantra", "Akbar & Birbal", "Vikram & Betal", "Hitopadesha", "Jataka Tales", "Simhasan Battisi"],
+            "Tamil": ["Thenali Raman Kathaigal", "Vikramaditya Kathaigal", "Avvaiyar Moral Stories", "Mariyathai Raman", "Panchatantra (Tamil)"],
+            "Kannada": ["Tenali Rama Kathegalu", "Janapada Folk Tales", "Panchatantra (Kannada)", "Vikram & Betal"],
+            "Malayalam": ["Aithihyamala", "Malabar Folk Tales", "Panchatantra (Malayalam)", "Kunjunni Moral Stories"],
+            "Japanese": ["Mukashibanashi (Japanese Folk Tales)", "Momotaro & Legends", "Kaguya & Moon Tales", "Zen Parables"],
+            "Korean": ["Jeonrae Donghwa (Korean Folk Tales)", "Heungbu & Nolbu Style", "Mountain Spirit Tales"],
+            "Arabic": ["Arabian Nights (1001 Nights)", "Nasreddin Hodja Wit Tales", "Kalila wa Dimna"],
+            "Spanish": ["Latin American Leyendas", "Classic Fábulas Morales", "Andean & Maya Folk Tales"],
+            "French": ["La Fontaine's Fables", "Charles Perrault Fairy Tales", "Classic Provençal Lore"],
+            "German": ["Grimm's Fairy Tales", "Alpine Folk Legends", "Classic Moral Fables"],
+            "English": ["Aesop's Fables", "Grimm's Fairy Tales", "Hans Christian Andersen", "Anansi Folk Tales (Africa)", "Celtic & Norse Lore", "Chandamama Kathalu (English)", "Panchatantra (English)"],
+          };
+          const primLang = (state.selectedLangs && state.selectedLangs[0]) || "English";
+          const tradList = FOLK_BY_LANG[primLang] || FOLK_BY_LANG["English"];
+          const curTrad = (state.folkTradition && (tradList.includes(state.folkTradition) || state.folkCustomSet)) ? state.folkTradition : tradList[0];
+          const toneList = ["Warm Grandparent Storyteller", "Classic Illustrated Magazine", "Playful Kids Bedtime Fable", "Witty Royal Court Satire", "Mystical Moonlight Folklore"];
+          const curTone = state.folkTone || toneList[0];
+          const langSlug = primLang.toLowerCase().replace(/[^a-z0-9]+/g, "_");
+          return `
+          <div class="p-4 rounded-2xl bg-slate-900/40 border border-amber-500/30 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <label class="text-xs font-bold uppercase tracking-wider text-amber-400">📚 Cultural Folk Tales &amp; Classics (${escapeHtml(primLang)} Traditions)</label>
+              <span class="text-[10px] text-slate-400">Auto-adapts to Language (switch to Telugu for Chandamama Kathalu!) • + Add your own</span>
+            </div>
+            <div class="space-y-1.5">
+              <div class="flex items-center justify-between gap-2">
+                <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">1. ${escapeHtml(primLang)} Classic Story Tradition</div>
+                <label class="flex items-center gap-1.5 text-[10px] font-bold text-emerald-400 cursor-pointer">
+                  <input type="checkbox" ${state.folkIncludeMoral !== false ? "checked" : ""} onchange="state.folkIncludeMoral=this.checked;render();" class="accent-emerald-500 w-3 h-3" />
+                  <span>End with Moral / Life Lesson</span>
+                </label>
+              </div>
+              <div class="flex flex-wrap gap-1.5">
+                ${tradList.map((tr) => `
+                  <button onclick="state.folkTradition='${tr.replace(/'/g, "\'")}';state.folkCustomSet=false;render();" class="chip px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-slate-700/80 ${curTrad === tr ? "chip-active" : "bg-slate-900/70 text-slate-300"}">${tr}</button>`).join("")}
+                ${_renderUserPresetChips("folktales", "folk_trad_" + langSlug, curTrad, "setFolkTradCustom", primLang + " Story Tradition", false)}
+              </div>
+            </div>
+            <div class="space-y-1.5">
+              <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">2. Storyteller Voice &amp; Mood</div>
+              <div class="flex flex-wrap gap-1.5">
+                ${toneList.map((tn) => `
+                  <button onclick="state.folkTone='${tn.replace(/'/g, "\'")}';render();" class="chip px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-slate-700/80 ${curTone === tn ? "chip-active" : "bg-slate-900/70 text-slate-300"}">${tn}</button>`).join("")}
+                ${_renderUserPresetChips("folktales", "folk_tone", curTone, "setFolkToneCustom", "Storyteller Tone", false)}
+              </div>
             </div>
           </div>`;
         })() : ""}
@@ -2699,8 +3764,8 @@ function renderCreate() {
         ${state.createTab === "audio_to_video" ? `
           <div class="p-4 rounded-2xl bg-slate-900/40 border border-fuchsia-500/30 space-y-3">
             <div class="flex flex-wrap items-center justify-between gap-2">
-              <span class="text-xs font-bold uppercase tracking-wider text-fuchsia-400">🎙️ Audio → Video Converter (Auto-Transcribe → Live Workflow)</span>
-              <span class="text-[10px] text-slate-400">Powered by lumina-ingest-dub (:8784) → runs in Live Workflow</span>
+              <span class="text-xs font-bold uppercase tracking-wider text-fuchsia-400">🎙️ Audio → Video Converter (Auto-Transcribe → Production Pipeline)</span>
+              <span class="text-[10px] text-slate-400">Powered by lumina-ingest-dub (:8784) → runs in Production Pipeline</span>
             </div>
             <div class="p-3 rounded-xl bg-slate-950/60 border border-slate-800 space-y-2">
               <label class="text-[11px] font-bold text-white block">1. Upload Audio File (.mp3, .wav, .m4a, .ogg)</label>
@@ -2708,15 +3773,15 @@ function renderCreate() {
                 <input id="tf-a2v-file" type="file" accept="audio/*,.mp3,.wav,.m4a,.ogg" onchange="uploadTransformAudioToScript()" class="flex-1 text-xs text-slate-300" />
                 <button type="button" onclick="uploadTransformAudioToScript()" class="px-3 py-1.5 rounded-lg bg-fuchsia-600 hover:bg-fuchsia-500 text-white text-xs font-bold shrink-0">Auto-Transcribe</button>
               </div>
-              ${state.tfA2vFileName ? `<div class="text-[11px] text-emerald-400 font-semibold">✓ Transcribed "${escapeHtml(state.tfA2vFileName)}" into Custom Script below — pick an Output Mode ($0 GPU Static+VFX/Lyrics or Full Motion) and click Create Production!</div>` : `<div class="text-[10px] text-slate-400">Uploads to lumina-ingest-dub, extracts the exact script/lyrics into Section 03, and launches directly in Live Workflow.</div>`}
+              ${state.tfA2vFileName ? `<div class="text-[11px] text-emerald-400 font-semibold">✓ Transcribed "${escapeHtml(state.tfA2vFileName)}" into Custom Script below — pick an Output Mode ($0 GPU Static+VFX/Lyrics or Full Motion) and click Create Production!</div>` : `<div class="text-[10px] text-slate-400">Uploads to lumina-ingest-dub, extracts the exact script/lyrics into Section 03, and launches directly in Production Pipeline.</div>`}
             </div>
           </div>` : ""}
 
         ${state.createTab === "video_dub" ? `
           <div class="p-4 rounded-2xl bg-slate-900/40 border border-sky-500/30 space-y-3">
             <div class="flex flex-wrap items-center justify-between gap-2">
-              <span class="text-xs font-bold uppercase tracking-wider text-sky-400">🌍 Video Dubbing &amp; Lip-Sync Studio (Bridged to Live Workflow)</span>
-              <span class="text-[10px] text-slate-400">Powered by lumina-ingest-dub (:8784) • auto-opens in Live Workflow</span>
+              <span class="text-xs font-bold uppercase tracking-wider text-sky-400">🌍 Video Dubbing &amp; Lip-Sync Studio (Bridged to Production Pipeline)</span>
+              <span class="text-[10px] text-slate-400">Powered by lumina-ingest-dub (:8784) • auto-opens in Production Pipeline</span>
             </div>
             <div class="p-3 rounded-xl bg-slate-950/60 border border-slate-800 space-y-2">
               <label class="text-[11px] font-bold text-white block">1. Upload Video to Dub (.mp4, .mov, .mkv)</label>
@@ -2740,7 +3805,7 @@ function renderCreate() {
                 <span><strong>Preserve Original BGM</strong></span>
               </label>
             </div>
-            <div class="text-[11px] text-slate-400">Pick your target language in <strong>04 Output &amp; Delivery</strong> on the right, then click <strong>Create Production</strong> — the dubbed video automatically opens in <strong>Live Workflow</strong>!</div>
+            <div class="text-[11px] text-slate-400">Pick your target language in <strong>04 Output &amp; Delivery</strong> on the right, then click <strong>Create Production</strong> — the dubbed video automatically opens in <strong>Production Pipeline</strong>!</div>
           </div>` : ""}
 
         ${state.createTab === "footage_enhance" ? (() => {
@@ -2755,8 +3820,8 @@ function renderCreate() {
           return `
           <div class="p-4 rounded-2xl bg-slate-900/40 border border-amber-500/30 space-y-3">
             <div class="flex flex-wrap items-center justify-between gap-2">
-              <span class="text-xs font-bold uppercase tracking-wider text-amber-400">💍 Wedding &amp; Raw Footage Enhancer (Bridged to Live Workflow)</span>
-              <span class="text-[10px] text-slate-400">Powered by lumina-footage-enhancer (:8785) • auto-opens in Live Workflow</span>
+              <span class="text-xs font-bold uppercase tracking-wider text-amber-400">💍 Wedding &amp; Raw Footage Enhancer (Bridged to Production Pipeline)</span>
+              <span class="text-[10px] text-slate-400">Powered by lumina-footage-enhancer (:8785) • auto-opens in Production Pipeline</span>
             </div>
             <div class="p-3 rounded-xl bg-slate-950/60 border border-slate-800 space-y-2">
               <label class="text-[11px] font-bold text-white block">1. Upload Raw Wedding / Event / Phone Footage (.mp4, .mov, .jpg, .png)</label>
@@ -2770,7 +3835,7 @@ function renderCreate() {
                 ${_renderUserPresetChips("footage_enhance", "enh_preset", curEnh, "setTfEnhPresetCustom", "Enhancement Preset", false)}
               </div>
             </div>
-            <div class="text-[11px] text-slate-400">Click <strong>Create Production</strong> — enhances your raw footage and automatically opens the finished master inside <strong>Live Workflow</strong> for preview &amp; publishing!</div>
+            <div class="text-[11px] text-slate-400">Click <strong>Create Production</strong> — enhances your raw footage and automatically opens the finished master inside <strong>Production Pipeline</strong> for preview &amp; publishing!</div>
           </div>`;
         })() : ""}
 
@@ -2896,28 +3961,56 @@ function renderCreate() {
             </div>
           </div>` : ""}
 
-        ${state.createTab === "diy" ? `
+        ${state.createTab === "diy" ? (() => {
+          const cats = ["Household Item Fixes", "Plumbing & Bathroom", "Electrical & Lighting", "Kitchen & Appliances", "Home Improvement & Woodwork", "Cooking & Recipes", "Electronics & Smart Home", "Gardening & Plants", "Car Maintenance", "Arts & Crafts"];
+          const fixes = ["Leaky Faucet & Sink", "Clogged Drain", "Running Toilet", "Squeaky Door & Hinges", "Wall Patch & Paint", "Ceiling Fan / Light Switch", "AC Filter & Thermostat", "Washer / Dryer Fix", "Mixer / Microwave / Appliance", "Wi-Fi & Smart Home"];
+          const regions = ["Auto / Global Home", "US / North American Home", "Indian Home (230V / Local Fixtures)", "European / UK Apartment", "East Asian Home", "Middle Eastern Villa"];
+          const curCat = state.diyCategory || cats[0];
+          const curFix = state.diyFixTopic || fixes[0];
+          const curReg = state.diyRegion || regions[0];
+          return `
           <div class="p-4 rounded-2xl bg-slate-900/40 border border-amber-500/30 space-y-3">
-            <span class="text-xs font-bold uppercase tracking-wider text-amber-400">🛠️ DIY &amp; How-To Tutorial Builder</span>
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="text-xs font-bold uppercase tracking-wider text-amber-400">🛠️ DIY &amp; Household Fixes Builder (Regional + Custom Topics)</span>
+              <span class="text-[10px] text-slate-400">Click + Add to save your own household repair topics</span>
+            </div>
             <div>
-              <label class="text-[10px] font-bold uppercase text-slate-400 block mb-1">DIY Category</label>
+              <label class="text-[10px] font-bold uppercase text-slate-400 block mb-1">1. DIY Category</label>
               <div class="flex flex-wrap gap-1.5">
-                ${["Cooking & Recipes", "Home Improvement & Woodwork", "Electronics & Maker", "Gardening & Plants", "Arts & Crafts", "Fitness Form Guide", "Car Maintenance"].map((c) => `
-                  <button onclick="state.diyCategory='${c}'; render();" class="chip px-2.5 py-1 rounded-lg text-xs font-semibold border border-slate-700/80 ${(state.diyCategory || "Cooking & Recipes") === c ? "chip-active" : "bg-slate-900/70 text-slate-300"}">${c}</button>`).join("")}
+                ${cats.map((c) => `
+                  <button onclick="setDiyCategoryCustom('${c.replace(/'/g, "\\'")}')" class="chip px-2.5 py-1 rounded-lg text-xs font-semibold border border-slate-700/80 ${curCat === c ? "chip-active" : "bg-slate-900/70 text-slate-300"}">${c}</button>`).join("")}
+                ${_renderUserPresetChips("diy", "diy_category", curCat, "setDiyCategoryCustom", "DIY Category", false)}
               </div>
             </div>
             <div>
-              <label class="text-[10px] font-bold uppercase text-slate-400 block mb-1">Camera Framing</label>
+              <label class="text-[10px] font-bold uppercase text-slate-400 block mb-1">2. Common Household Fix / Topic</label>
+              <div class="flex flex-wrap gap-1.5">
+                ${fixes.map((fx) => `
+                  <button onclick="setDiyFixTopicCustom('${fx.replace(/'/g, "\\'")}')" class="chip px-2.5 py-1 rounded-lg text-xs font-semibold border border-slate-700/80 ${curFix === fx ? "chip-active" : "bg-slate-900/70 text-slate-300"}">${fx}</button>`).join("")}
+                ${_renderUserPresetChips("diy", "diy_fix_topic", curFix, "setDiyFixTopicCustom", "Household Fix Topic", false)}
+              </div>
+            </div>
+            <div>
+              <label class="text-[10px] font-bold uppercase text-slate-400 block mb-1">3. Home Region / Area Style (Matches Local Outlets, Fixtures &amp; Tools)</label>
+              <div class="flex flex-wrap gap-1.5">
+                ${regions.map((rg) => `
+                  <button onclick="setDiyRegionCustom('${rg.replace(/'/g, "\\'")}')" class="chip px-2.5 py-1 rounded-lg text-xs font-semibold border border-slate-700/80 ${curReg === rg ? "chip-active" : "bg-slate-900/70 text-slate-300"}">${rg}</button>`).join("")}
+                ${_renderUserPresetChips("diy", "diy_region", curReg, "setDiyRegionCustom", "Home Region", false)}
+              </div>
+            </div>
+            <div>
+              <label class="text-[10px] font-bold uppercase text-slate-400 block mb-1">4. Camera Framing</label>
               <div class="flex flex-wrap gap-1.5">
                 ${["Overhead Top-Down Step-by-Step", "Over-the-Shoulder Workbench", "Host Demo + Macro Cutaways"].map((cam) => `
                   <button onclick="state.diyCamera='${cam}'; render();" class="chip px-2.5 py-1 rounded-lg text-xs font-semibold border border-slate-700/80 ${(state.diyCamera || "Overhead Top-Down Step-by-Step") === cam ? "chip-active" : "bg-slate-900/70 text-slate-300"}">${cam}</button>`).join("")}
               </div>
             </div>
             <div class="p-2.5 rounded-xl bg-slate-950/60 border border-slate-800">
-              <div class="text-[10px] font-bold text-amber-400 mb-1">📷 Optional Finished Project / Reference Photo</div>
+              <div class="text-[10px] font-bold text-amber-400 mb-1">📷 Optional Broken Item / Finished Project Reference Photo</div>
               <input id="diy-ref-file" type="file" accept="image/*" onchange="_quickUploadRefPhoto('diy-ref-file', 'DIY Reference', 'diy,reference')" class="text-[11px] text-slate-300 w-full" />
             </div>
-          </div>` : ""}
+          </div>`;
+        })() : ""}
 
         ${state.createTab === "training_hr" ? `
           <div class="p-4 rounded-2xl bg-slate-900/40 border border-indigo-500/30 space-y-3">
@@ -3179,7 +4272,7 @@ function renderCreate() {
             </div>
             ${evMode === "enhance" ? `
             <div class="p-3 rounded-xl bg-slate-950/60 border border-amber-500/30 space-y-1.5">
-              <label class="text-[11px] font-bold text-amber-400 block">🎥 Upload Raw Event Video / Clips (.mp4, .mov) — auto slow-mo, color grade &amp; audio polish → Live Workflow</label>
+              <label class="text-[11px] font-bold text-amber-400 block">🎥 Upload Raw Event Video / Clips (.mp4, .mov) — auto slow-mo, color grade &amp; audio polish → Production Pipeline</label>
               <input id="tf-enh-file" type="file" accept="video/*,image/*,audio/*" class="text-xs text-slate-300 w-full" />
             </div>` : `
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -3378,6 +4471,24 @@ function renderCreate() {
                     }).join("")}
                   </div>` : ""}
               </div>
+              ${(() => {
+                const boughtScripts = [
+                  ...(state.purchasedVault || []).filter((x) => x.category === "script" && (x.script_text || "").trim()),
+                  ...(state.sharedWithMe || []).filter((x) => x.category === "script" && (x.script_text || "").trim()),
+                ];
+                if (!boughtScripts.length) return "";
+                return `
+                <div class="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 space-y-2">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="text-[11px] font-bold uppercase tracking-wider text-emerald-400">🛒 Purchased &amp; Shared Scripts (${boughtScripts.length})</span>
+                    <button type="button" onclick="navigate('purchased_vault')" class="text-[10px] font-semibold text-emerald-400 hover:underline">Open Vault &rarr;</button>
+                  </div>
+                  <div class="flex flex-wrap gap-1.5">
+                    ${boughtScripts.slice(0, 8).map((bs) => `
+                      <button type="button" onclick="loadVaultScriptIntoCreate('${bs.id}')" class="px-2.5 py-1 rounded-lg bg-slate-900/80 border border-emerald-500/30 hover:border-emerald-400 text-[11px] font-semibold text-white transition">📝 ${escapeHtml(bs.title)}</button>`).join("")}
+                  </div>
+                </div>`;
+              })()}
               <div>
                 <button type="button" onclick="toggleCustomScriptBox()" class="text-xs font-semibold text-indigo-400 hover:text-indigo-300 flex items-center gap-1.5">
                   <span>${state.showCustomScript || (state.createCustomScript || "").trim() ? "▾" : "▸"}</span>
@@ -3438,10 +4549,10 @@ function renderCreate() {
                   </div>
                   ${state.createTab === "skit"
                     ? `<button onclick="setFormatChip('short')" class="chip w-full py-2 rounded-xl text-xs font-bold border border-transparent chip-active">📱 9:16 Vertical Shorts / Reels</button>`
-                    : ["webseries", "spiritual", "relaxation", "art_culture"].includes(state.createTab)
+                    : ["webseries", "spiritual", "relaxation", "yoga_fitness", "health_nutrition", "senior_wellness", "manufacturing", "mega_engineering", "medical_edu", "space_cosmos", "art_culture", "culture", "folktales", "diy"].includes(state.createTab)
                       ? `<div class="grid grid-cols-2 gap-1.5">
                           <button type="button" onclick="setFormatChip('long')" class="chip py-2 rounded-xl text-xs font-bold border ${state.selectedFormat === "long" ? "border-transparent chip-active" : "border-slate-700/80 bg-slate-900/70 text-slate-300"}">${state.createTab === "webseries" ? "🖥️ 16:9 Episode" : "🖥️ 16:9 Widescreen"}</button>
-                          <button type="button" onclick="setFormatChip('short')" class="chip py-2 rounded-xl text-xs font-bold border ${state.selectedFormat === "short" ? "border-transparent chip-active" : "border-slate-700/80 bg-slate-900/70 text-slate-300"}">${state.createTab === "spiritual" ? "📱 9:16 Spiritual Short" : state.createTab === "relaxation" ? "📱 9:16 Calm Reel" : state.createTab === "art_culture" ? "📱 9:16 Art Reel" : "📱 9:16 Series Reel"}</button>
+                          <button type="button" onclick="setFormatChip('short')" class="chip py-2 rounded-xl text-xs font-bold border ${state.selectedFormat === "short" ? "border-transparent chip-active" : "border-slate-700/80 bg-slate-900/70 text-slate-300"}">${state.createTab === "spiritual" ? "📱 9:16 Spiritual Short" : state.createTab === "relaxation" ? "📱 9:16 Calm Reel" : state.createTab === "art_culture" ? "📱 9:16 Art Reel" : state.createTab === "diy" ? "📱 9:16 Quick Fix Reel" : "📱 9:16 Series Reel"}</button>
                         </div>`
                       : `<button onclick="setFormatChip('long')" class="chip w-full py-2 rounded-xl text-xs font-bold border border-transparent chip-active">🖥️ 16:9 YouTube Widescreen</button>`}
                   ${state.createTab !== "skit" && state.selectedFormat !== "short" ? `
@@ -3480,33 +4591,87 @@ function renderCreate() {
                 </div>
               </div>
 
-              ${["spiritual", "devotional", "music", "relaxation", "art_culture", "audio_to_video"].includes(state.createTab) ? `
+              ${!["video_dub", "footage_enhance"].includes(state.createTab) ? (() => {
+                const curAvm = state.audioVoiceMode || _getDefaultAudioVoiceMode(state.createTab);
+                const primL = (state.selectedLangs && state.selectedLangs[0]) || "English";
+                const songSubs = _getSongSubStyles(state.createTab, primL, state.spReligion || "");
+                const curSub = (state.songSubStyle && songSubs.includes(state.songSubStyle)) ? state.songSubStyle : songSubs[0];
+                const modes = state.createTab === "relaxation"
+                  ? [["song", "🎵 Instrumental / Music", "Ambient 432Hz / BGM"], ["narration", "🎙️ Guided Narration", "Calm meditation voice"]]
+                  : [["story", "🗣️ Story (TTS)", "Dialogue & Lip-Sync"], ["narration", "🎙️ Narration", "Voiceover storyteller"], ["song", "🎵 Song", "Suno vocals / music"]];
+                return `
+              <div class="pt-3 border-t border-slate-800/70 space-y-2">
+                <div class="flex items-center justify-between">
+                  <label class="text-[11px] font-bold uppercase tracking-wider text-indigo-400">🎙️ Audio &amp; Voice Mode</label>
+                  <span class="text-[10px] text-slate-400">${curAvm === "story" ? "Character Dialogue + Lip-Sync" : (curAvm === "narration" ? "Studio Narrator Voiceover" : "Suno Song / Music Track")}</span>
+                </div>
+                <div class="grid grid-cols-${modes.length} gap-1.5">
+                  ${modes.map(([id, lbl, sub]) => {
+                    const act = curAvm === id;
+                    return `<button type="button" onclick="state.audioVoiceMode='${id}';render();" class="chip px-2 py-1.5 rounded-xl text-left border transition ${act ? "chip-active border-transparent" : "border-slate-700/80 bg-slate-900/70 text-slate-300"}">
+                      <div class="text-[11px] font-bold truncate">${lbl}</div>
+                      <div class="text-[9px] truncate ${act ? "text-white/80" : "text-slate-400"}">${sub}</div>
+                    </button>`;
+                  }).join("")}
+                </div>
+                ${curAvm === "song" ? `
+                  <div class="pt-1 space-y-1">
+                    <div class="text-[10px] font-bold uppercase tracking-wider text-amber-400">🎵 ${escapeHtml(primL)} Song / Music Style</div>
+                    <div class="flex flex-wrap gap-1">
+                      ${songSubs.map((ss) => `<button type="button" onclick="state.songSubStyle='${ss.replace(/'/g, "\'")}';render();" class="chip px-2 py-1 rounded-lg text-[10px] font-semibold border border-slate-700/80 ${curSub === ss ? "chip-active" : "bg-slate-900/70 text-slate-300"}">${ss}</button>`).join("")}
+                      ${_renderUserPresetChips(state.createTab, "song_substyle", curSub, "setSongSubStyleCustom", "Song Style", false)}
+                    </div>
+                  </div>` : ""}
+              </div>`;
+              })() : ""}
+
+                            ${["spiritual", "devotional", "music", "relaxation", "art_culture", "audio_to_video"].includes(state.createTab) ? `
               <!-- Production Output Mode ($0 GPU Static+VFX / Lyrics vs Full Motion) -->
               <div class="pt-4 border-t border-slate-800/70">
                 <div class="flex items-center justify-between mb-2">
                   <label class="text-[11px] font-bold uppercase tracking-wider text-amber-400">Output Mode</label>
                   <span class="text-[10px] font-semibold ${(state.outputMode || "full_motion") !== "full_motion" ? "text-emerald-400" : "text-slate-400"}">${(state.outputMode || "full_motion") !== "full_motion" ? "$0 GPU • Fast (~45s)" : "LTX-2.5 GPU Motion"}</span>
                 </div>
-                <div class="grid grid-cols-1 gap-1.5">
+                <div class="grid grid-cols-2 gap-1.5">
                   ${[
-                    ["static_slideshow", "🎞️ Multi-Image Scenic Slideshow", "$0 GPU • 4–8 scenic images + smooth crossfade"],
-                    ["static_vfx", "🖼️ Single Image + Ambient VFX", "$0 GPU • 1 hero image + slow zoom & glow"],
-                    ["static_vfx_lyrics", "📝 Static Image + VFX + Lyrics", "$0 GPU • Art + VFX + synced native lyrics"],
-                    ["audio_lyrics", "🎧 Audio + Lyrics Only (MP3 + Video)", "$0 GPU • Minimalist lyrics + studio MP3"],
-                    ["full_motion", "🎬 Full AI Motion Video (GPU)", "Animated multi-scene LTX-2.5 video"],
+                    ["full_motion", "🎬 Full AI Motion", "LTX-2.5 living video"],
+                    ["static_slideshow", "🎞️ Scenic Slideshow", "$0 GPU • Crossfade"],
+                    ["static_vfx", "🖼️ Image + VFX", "$0 GPU • Slow zoom"],
+                    ["static_vfx_lyrics", "📝 Art + Lyrics", "$0 GPU • Synced lyrics"],
+                    ["audio_lyrics", "🎧 Audio + Lyrics", "$0 GPU • Studio MP3"],
                   ].map(([id, lbl, sub]) => {
                     const act = (state.outputMode || "full_motion") === id;
-                    return `<button type="button" onclick="state.outputMode='${id}'; render();" class="chip px-3 py-2 rounded-xl text-left border transition ${act ? "chip-active border-transparent" : "border-slate-700/80 bg-slate-900/70 text-slate-300"}">
-                      <div class="text-xs font-bold">${lbl}</div>
-                      <div class="text-[10px] ${act ? "text-white/80" : "text-slate-400"}">${sub}</div>
+                    return `<button type="button" onclick="state.outputMode='${id}'; render();" class="chip px-2.5 py-1.5 rounded-xl text-left border transition ${act ? "chip-active border-transparent" : "border-slate-700/80 bg-slate-900/70 text-slate-300"}">
+                      <div class="text-[11px] font-bold truncate">${lbl}</div>
+                      <div class="text-[9px] truncate ${act ? "text-white/80" : "text-slate-400"}">${sub}</div>
                     </button>`;
                   }).join("")}
                 </div>
               </div>` : ""}
 
 
-              <!-- Hybrid Motion Engine Router (Vast.ai LTX-2.5 vs Fast Cloud Motion) -->
-              ${(!["spiritual", "devotional", "music", "relaxation", "art_culture", "audio_to_video"].includes(state.createTab) || (state.outputMode || (state.createTab === "relaxation" ? "static_slideshow" : "full_motion")) === "full_motion") && !["video_dub", "footage_enhance"].includes(state.createTab) ? `
+              ${state.createTab === "relaxation" ? `
+              <div class="pt-4 border-t border-slate-800/70">
+                <div class="flex items-center justify-between mb-1.5">
+                  <label class="text-[11px] font-bold uppercase tracking-wider text-emerald-400">🔁 Living Motion Broadcast Loop</label>
+                  <span class="text-[10px] text-slate-400">3–4 LTX-2.5 clips + Suno → 3hr ($0 extra GPU!)</span>
+                </div>
+                <div class="grid grid-cols-5 gap-1.5">
+                  ${[
+                    [0, "Off"],
+                    [900, "15 min"],
+                    [1800, "30 min"],
+                    [3600, "1 Hour"],
+                    [10800, "3 Hour"],
+                  ].map(([sec, lbl]) => {
+                    const active = Number(state.loopBroadcastSec || 0) === sec;
+                    return `<button type="button" onclick="state.loopBroadcastSec=${sec};render();" class="px-2 py-1.5 rounded-xl text-[11px] font-bold border transition ${active ? "bg-emerald-600 text-white border-emerald-400 shadow-sm" : "bg-slate-900/70 border-slate-700 text-slate-300 hover:border-emerald-400"}">${lbl}</button>`;
+                  }).join("")}
+                </div>
+              </div>` : ""}
+
+                            <!-- Hybrid Motion Engine Router (Vast.ai LTX-2.5 vs Fast Cloud Motion) -->
+              ${(!["spiritual", "devotional", "music", "relaxation", "art_culture", "audio_to_video"].includes(state.createTab) || (state.outputMode || "full_motion") === "full_motion") && !["video_dub", "footage_enhance"].includes(state.createTab) ? `
               <div class="pt-4 border-t border-slate-800/70">
                 <div class="flex items-center justify-between mb-1.5">
                   <label class="text-[11px] font-bold uppercase tracking-wider text-sky-400">⚡ Motion Engine</label>
@@ -3521,34 +4686,16 @@ function renderCreate() {
                 </select>
               </div>` : ""}
 
-              <!-- Visual Style (20 Curated Styles — Only Applicable Styles Shown) -->
+              <!-- Visual Style (Curated Per Tab + SaaS Admin Customizable) -->
               <div class="pt-4 border-t border-slate-800/70">
-                <label class="text-[11px] font-bold uppercase tracking-wider text-slate-400 block mb-2">Visual Style</label>
+                <div class="flex items-center justify-between gap-2 mb-2">
+                  <label class="text-[11px] font-bold uppercase tracking-wider text-slate-400">Visual Style</label>
+                  ${_isCurrentUserAdmin() ? `<button type="button" onclick="openVisualStylesModal()" class="text-[10px] font-bold text-indigo-400 hover:text-indigo-300 px-2 py-0.5 rounded-lg bg-indigo-500/10 border border-indigo-500/30 transition">⚙️ Manage Styles</button>` : ""}
+                </div>
                 <div class="flex flex-wrap gap-1.5">
                   ${(() => {
-                    const allowed = TAB_ALLOWED_STYLES[state.createTab] || ["realistic"];
-                    const styleCatalog = [
-                      ["realistic", "🎬 Realistic"],
-                      ["vintage_35mm", "📽️ Vintage 35mm"],
-                      ["anime", "🎌 2D Anime"],
-                      ["ghibli_anime", "🍃 Studio Ghibli"],
-                      ["3d_pixar", "🧸 3D Pixar"],
-                      ["storybook", "📖 Picture Book"],
-                      ["comic_book", "💥 Comic Book"],
-                      ["mythological_realism", "🔱 Mythological"],
-                      ["oil_painting", "🖼️ Oil Painting"],
-                      ["watercolor", "🖌️ Watercolor"],
-                      ["ink_wash", "🖋️ Ink Wash"],
-                      ["renaissance_fresco", "🏛️ Classical Fresco"],
-                      ["psytrance_concert", "⚡ Psytrance"],
-                      ["cyberpunk_scifi", "🌃 Cyberpunk"],
-                      ["neon_synthwave", "🌆 Synthwave"],
-                      ["cartoon", "🎨 Cartoon"],
-                      ["claymation", "🧱 Claymation"],
-                      ["miniature_diorama", "🏰 3D Diorama"],
-                      ["papercraft", "✂️ Papercraft"],
-                      ["noir", "🎞️ Film Noir"],
-                    ].filter(([id]) => allowed.includes(id));
+                    const allowed = _getAllowedStylesForTab(state.createTab);
+                    const styleCatalog = _getAllVisualStylesCatalog().filter(([id]) => allowed.includes(id));
                     return styleCatalog.map(([id, label]) => {
                       const active = state.selectedStyle === id;
                       return `<button onclick="setStyleChip('${id}')" class="chip px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition ${
@@ -3561,26 +4708,45 @@ function renderCreate() {
             </div>
           </section>
 
-          <!-- Production Summary & Launch CTA -->
-          <div class="glass rounded-2xl p-4 space-y-3 border border-indigo-500/25">
-            <div class="grid grid-cols-2 gap-2 text-[11px]">
-              <div class="p-2 rounded-xl bg-slate-900/50 border border-slate-800/70">
-                <div class="text-[10px] text-slate-400 uppercase font-semibold">Studio</div>
-                <div class="font-bold text-white truncate">${activeTabInfo[2]}</div>
-              </div>
-              <div class="p-2 rounded-xl bg-slate-900/50 border border-slate-800/70">
-                <div class="text-[10px] text-slate-400 uppercase font-semibold">Quality</div>
-                <div class="font-bold text-white truncate">${state.studioMode === "prod" ? "🚀 Prod 1080p" : "🧪 Test 720p"}</div>
-              </div>
-              <div class="p-2 rounded-xl bg-slate-900/50 border border-slate-800/70">
-                <div class="text-[10px] text-slate-400 uppercase font-semibold">Language</div>
-                <div class="font-bold text-white truncate">${(state.selectedLangs || ["English"]).join(", ")}</div>
-              </div>
-              <div class="p-2 rounded-xl bg-slate-900/50 border border-slate-800/70">
-                <div class="text-[10px] text-slate-400 uppercase font-semibold">Length</div>
-                <div class="font-bold text-white truncate">${state.selectedFormat === "short" ? "9:16" : "16:9"} • ${durLabel}</div>
-              </div>
+          <!-- Compact Production Summary & Launch CTA -->
+          <div class="glass rounded-2xl p-3.5 space-y-2.5 border border-indigo-500/25">
+            <div class="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
+              <span class="px-2 py-0.5 rounded-lg bg-indigo-500/15 text-indigo-400">${activeTabInfo[2]}</span>
+              <span class="px-2 py-0.5 rounded-lg bg-slate-800/70 text-slate-200">${state.studioMode === "prod" ? "🚀 1080p" : "🧪 720p"}</span>
+              <span class="px-2 py-0.5 rounded-lg bg-slate-800/70 text-slate-200">🌐 ${(state.selectedLangs || ["English"]).join(", ")}</span>
+              <span class="px-2 py-0.5 rounded-lg bg-slate-800/70 text-slate-200">${state.selectedFormat === "short" ? "9:16" : "16:9"} • ${durLabel}</span>
             </div>
+            <!-- Compact Collapsible AI Stages Control -->
+            ${(() => {
+              const st = state.aiStages || { script: true, music: true, voices: true, images: true, video: true, assembly: true };
+              const items = [
+                ["script", "📋 Storyboard"],
+                ["music", "🎵 Music / BGM"],
+                ["voices", "🎙️ Voices / TTS"],
+                ["images", "🖼️ Images"],
+                ["video", "🎬 Motion"],
+                ["assembly", "🎞️ Assembly"],
+              ];
+              const onCnt = items.filter(([k]) => st[k] !== false).length;
+              const isLayoutOnly = st.script === false;
+              return `
+              <details class="rounded-xl bg-slate-900/50 border border-slate-800/80 px-2.5 py-2">
+                <summary class="flex items-center justify-between gap-2 cursor-pointer list-none">
+                  <span class="text-[10px] font-bold uppercase tracking-wider text-indigo-400">🎛️ AI Stages (${onCnt}/6) ▾</span>
+                  <div class="flex items-center gap-1" onclick="event.stopPropagation()">
+                    <button type="button" onclick="setAllAiStages(true)" class="px-2 py-0.5 rounded-md text-[10px] font-bold ${onCnt === 6 ? "bg-indigo-600 text-white" : "bg-slate-800 text-slate-300 hover:text-white"}">All AI</button>
+                    <button type="button" onclick="setAllAiStages(false)" class="px-2 py-0.5 rounded-md text-[10px] font-bold ${isLayoutOnly ? "bg-emerald-600 text-white" : "bg-slate-800 text-slate-300 hover:text-white"}">Layout ($0)</button>
+                  </div>
+                </summary>
+                <div class="grid grid-cols-3 gap-1.5 mt-2 pt-2 border-t border-slate-800/60">
+                  ${items.map(([k, lbl]) => `
+                    <label class="flex items-center gap-1 px-1.5 py-1 rounded-lg bg-slate-950/60 border border-slate-800/80 text-[10px] text-slate-200 cursor-pointer hover:border-indigo-500/40">
+                      <input type="checkbox" ${st[k] !== false ? "checked" : ""} onchange="toggleAiStage('${k}', this.checked)" class="accent-indigo-500 w-3 h-3 shrink-0" />
+                      <span class="truncate">${lbl}</span>
+                    </label>`).join("")}
+                </div>
+              </details>`;
+            })()}
             <label class="flex items-start gap-2.5 p-2.5 rounded-xl bg-slate-900/50 border ${state.autoProduction ? "border-indigo-500/50" : "border-slate-800/80"} cursor-pointer hover:border-indigo-500/40 transition">
               <input id="create-auto-production" type="checkbox" ${state.autoProduction ? "checked" : ""} onchange="state.autoProduction=this.checked; render();" class="accent-indigo-500 w-3.5 h-3.5 mt-0.5 shrink-0" />
               <span class="min-w-0">
@@ -3588,6 +4754,13 @@ function renderCreate() {
                 <span class="text-[10px] text-slate-400 leading-snug block">${state.autoProduction ? "Runs all stages end-to-end automatically unless an error occurs." : "Off (Default): pauses after each stage for review & edits — click Resume to continue."}</span>
               </span>
             </label>
+            ${(() => {
+              const est = _computeLiveCreateEstimate();
+              return `<div class="px-3 py-2 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-between gap-2 text-[11px]">
+                <span class="font-semibold text-slate-300">Estimated Cost &amp; Time</span>
+                <span class="font-extrabold text-emerald-400">${est.costLabel} • ${est.timeLabel}</span>
+              </div>`;
+            })()}
             <button onclick="submitCreateProduction()" class="w-full py-3.5 rounded-xl lumina-grad text-sm font-extrabold text-white shadow-xl shadow-indigo-500/25 hover:opacity-95 transition flex items-center justify-center gap-2">
               <i data-lucide="sparkles" class="w-4 h-4"></i> ${t("create_btn")}
             </button>
@@ -3804,21 +4977,312 @@ window.regenerateArtifact = async (prodId, filename, model = "") => {
   }
 };
 window.deleteSingleArtifact = async (prodId, filename) => {
-  const ok = await showConfirmModal({
-    title: "Delete Artifact?",
-    message: `Permanently delete "${filename}"? You can recreate it anytime with Resume or a model pill.`,
-    confirmText: "Delete",
-    danger: true,
-  });
-  if (!ok) return;
-  await fetch(`/api/productions/${prodId}/regenerate-artifact`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ filename, delete_only: true }),
-  });
-  showToast(`Deleted "${filename}"`, "success");
+  document.getElementById("wf-del-artifact-modal")?.remove();
+  const low = String(filename || "").toLowerCase();
+  const kind = low.endsWith(".mp4") ? "video" : (low.endsWith(".mp3") || low.endsWith(".wav") ? "audio" : "image");
+  const mSc = low.match(/^scene_0*(\d+)_/);
+  const scNum = mSc ? Number(mSc[1]) : 0;
+  const modal = document.createElement("div");
+  modal.id = "wf-del-artifact-modal";
+  modal.className = "fixed inset-0 z-[95] flex items-center justify-center bg-black/75 backdrop-blur-sm p-4";
+  modal.innerHTML = `
+    <div class="glass w-full max-w-md rounded-2xl border border-rose-500/35 p-5 space-y-4 shadow-2xl">
+      <div class="flex items-center justify-between gap-2">
+        <h3 class="text-sm font-extrabold text-white">Delete "${escapeHtml(filename)}"</h3>
+        <button type="button" onclick="document.getElementById('wf-del-artifact-modal')?.remove()" class="text-xs text-slate-400 hover:text-white font-bold">✕</button>
+      </div>
+      <p class="text-xs text-slate-300 leading-relaxed">Choose whether Resume should regenerate this AI slot or skip it permanently to save GPU/API cost.</p>
+      <div class="space-y-2">
+        <button type="button" onclick="_execDeleteArtifact('${prodId}','${filename}','${kind}',${scNum},false)" class="w-full py-2.5 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-white text-left flex items-center justify-between">
+          <span>🗑️ Delete &amp; Allow Regenerate on Resume</span>
+          <span class="text-[10px] text-slate-400">Retry AI</span>
+        </button>
+        ${scNum > 0 ? `
+        <button type="button" onclick="_execDeleteArtifact('${prodId}','${filename}','${kind}',${scNum},true)" class="w-full py-2.5 px-3 rounded-xl bg-rose-600/90 hover:bg-rose-500 text-xs font-bold text-white text-left flex items-center justify-between">
+          <span>🚫 Delete &amp; Do Not Recreate on Resume</span>
+          <span class="text-[10px] text-white/80">$0 GPU/API</span>
+        </button>` : ""}
+      </div>
+    </div>`;
+  document.body.appendChild(modal);
+};
+
+window._execDeleteArtifact = async (prodId, filename, kind, sceneNum, skipRecreate) => {
+  document.getElementById("wf-del-artifact-modal")?.remove();
+  if (skipRecreate && sceneNum > 0) {
+    await fetch(`/api/productions/${encodeURIComponent(prodId)}/overrides/skip-recreate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ kind, scene_num: sceneNum, skip: true, delete_file: filename }),
+    });
+    showToast(`Deleted "${filename}" & marked Scene ${sceneNum} Do Not Recreate ($0 on Resume).`, "success");
+  } else {
+    await fetch(`/api/productions/${encodeURIComponent(prodId)}/regenerate-artifact`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ filename, delete_only: true }),
+    });
+    showToast(`Deleted "${filename}" — Resume will regenerate it.`, "success");
+  }
   pollWorkflow(true);
 };
+
+window.reenableSkippedScene = async (prodId, kind, sceneNum) => {
+  await fetch(`/api/productions/${encodeURIComponent(prodId)}/overrides/skip-recreate`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ kind, scene_num: sceneNum, skip: false }),
+  });
+  showToast(`Re-enabled Scene ${sceneNum} (${kind}) for AI generation on Resume.`, "success");
+  pollWorkflow(true);
+};
+
+window.toggleArtifactApproval = async (prodId, kind, filename, approved) => {
+  const r = await fetch(`/api/productions/${encodeURIComponent(prodId)}/overrides/approve`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ kind, filename, approved }),
+  });
+  if (!r.ok) return showToast("Could not update approval status", "error");
+  showToast(approved ? `✅ Approved "${filename}" (protected from Clear All)` : `Marked "${filename}" for review`, "success");
+  pollWorkflow(true);
+};
+
+window.runProductionQaGate = async (prodId) => {
+  showToast("🛡️ Running Vision + Audio QA Gate (checking anatomy, character consistency & resolution)...", "info");
+  const r = await fetch(`/api/productions/${encodeURIComponent(prodId)}/qa/inspect`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({}),
+  });
+  const d = await r.json();
+  if (!r.ok) return showToast(d.detail || "QA inspection failed", "error");
+  const total = Object.keys(d.artifacts || {}).length;
+  const okCnt = Object.values(d.artifacts || {}).filter((x) => x.passed).length;
+  showToast(`🛡️ QA Complete: ${okCnt}/${total} clips passed!`, okCnt === total ? "success" : "warning");
+  if (typeof pollWorkflow === "function") pollWorkflow(true);
+};
+
+window.toggleWfHideApproved = () => {
+  state.wfHideApproved = !state.wfHideApproved;
+  render();
+};
+
+window.openVideoInTimeline = async (prodId, filename) => {
+  state.timelineTargetFile = filename || "";
+  navigate("timeline", { prodId });
+  setTimeout(() => {
+    const tl = state.timelineData;
+    if (tl && Array.isArray(tl.clips) && filename) {
+      const idx = tl.clips.findIndex((c) => c.name === filename);
+      if (idx >= 0) {
+        state.selectedClipIdx = idx;
+        render();
+      }
+    }
+  }, 550);
+};
+
+window.openActiveTimelineVersionsModal = () => {
+  const prodId = state.timelineProdId || state.activeProductionId;
+  const tl = state.timelineData;
+  const selClip = tl?.clips?.[state.selectedClipIdx];
+  const fname = selClip?.name || tl?.finals?.[0]?.name || state.timelineTargetFile || "";
+  if (!prodId || !fname) return showToast("Select a video clip first.", "error");
+  window.openVideoVersionsModal(prodId, fname);
+};
+
+window.openVideoVersionsModal = async (prodId, filename) => {
+  document.getElementById("video-versions-modal")?.remove();
+  const r = await fetch(`/api/productions/${encodeURIComponent(prodId)}/video-versions/${encodeURIComponent(filename)}`);
+  const d = await r.json();
+  if (!r.ok) return showToast(d.detail || "Could not load video versions", "error");
+  const orig = d.original;
+  const vers = Array.isArray(d.versions) ? d.versions : [];
+  const activeId = d.active_version_id || "original";
+
+  const modal = document.createElement("div");
+  modal.id = "video-versions-modal";
+  modal.className = "fixed inset-0 z-[95] flex items-center justify-center bg-black/75 backdrop-blur-sm p-4";
+  modal.innerHTML = `
+    <div class="glass w-full max-w-2xl max-h-[88vh] overflow-y-auto rounded-2xl border border-sky-500/35 p-5 space-y-4 shadow-2xl">
+      <div class="flex items-center justify-between gap-2 border-b border-slate-800 pb-3">
+        <div class="min-w-0">
+          <h3 class="text-sm font-extrabold text-white truncate">🕒 Version History — ${escapeHtml(filename)}</h3>
+          <p class="text-[11px] text-slate-400">Protected <strong>Original (v0)</strong> + up to <strong>${d.max_versions || 10} saved versions</strong>. Switch to any version anytime with 1 click.</p>
+        </div>
+        <button type="button" onclick="document.getElementById('video-versions-modal')?.remove()" class="px-2.5 py-1 rounded-lg bg-slate-800 text-xs font-bold text-slate-300 shrink-0">✕ Close</button>
+      </div>
+
+      <!-- Save Current Edit as New Version -->
+      <div class="p-3.5 rounded-xl bg-slate-900/60 border border-slate-800 space-y-2">
+        <div class="text-xs font-bold text-sky-400 uppercase tracking-wider">💾 Save Current Video as Version (Auto-Locks Original v0)</div>
+        <div class="flex items-center gap-2">
+          <input id="vv-label-input" placeholder="Optional note (e.g. Tighter cut, Warmer grade, Final music mix)..." class="flex-1 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white" />
+          <button type="button" onclick="saveNewVideoVersion('${prodId}','${filename}')" class="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold shrink-0">💾 Save Version</button>
+        </div>
+        <div class="text-[10px] text-slate-400">Saved versions: <strong>${vers.length} / ${d.max_versions || 10}</strong> (Original v0 is permanently locked and never pruned; saving beyond ${d.max_versions || 10} rolls off the oldest edit).${d.can_upgrade_versions ? ` <button type="button" onclick="document.getElementById('video-versions-modal')?.remove(); navigate('billing',{billingTab:'plans'})" class="ml-1 text-amber-400 hover:underline font-bold">✨ Upgrade to Ultra/Ultimate for 20 versions &rarr;</button>` : ""}</div>
+      </div>
+
+      <!-- Protected Original (v0) -->
+      <div class="space-y-2">
+        <div class="text-xs font-bold uppercase tracking-wider text-emerald-400">🔒 Protected Original (v0)</div>
+        ${orig ? `
+          <div class="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div class="flex items-center gap-3 min-w-0">
+              <video src="${orig.url}" controls preload="metadata" class="w-36 h-20 rounded-lg bg-black object-contain shrink-0"></video>
+              <div class="min-w-0">
+                <div class="text-xs font-bold text-white flex items-center gap-1.5">
+                  <span>🔒 ${escapeHtml(orig.label || "Original (Locked)")}</span>
+                  ${activeId === "original" ? `<span class="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-400 text-[9px] font-bold">Active</span>` : ""}
+                </div>
+                <div class="text-[10px] text-slate-400 mt-0.5">${(Number(orig.size_bytes || 0) / 1048576).toFixed(2)} MB • Never overwritten</div>
+              </div>
+            </div>
+            <button type="button" onclick="restoreVideoVersion('${prodId}','${filename}','original')" class="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shrink-0">✓ Use Original</button>
+          </div>
+        ` : `
+          <div class="p-3 rounded-xl bg-slate-900/50 border border-slate-800 text-xs text-slate-400">
+            Click <strong>💾 Save Version</strong> above to lock the untouched Original (v0) and create your first saved version.
+          </div>
+        `}
+      </div>
+
+      <!-- Saved Edit Versions (Up to 10) -->
+      <div class="space-y-2">
+        <div class="text-xs font-bold uppercase tracking-wider text-indigo-400">Saved Edit Versions (${vers.length} / ${d.max_versions || 10})</div>
+        ${vers.length ? `
+          <div class="space-y-2">
+            ${vers.map((v) => `
+              <div class="p-3 rounded-xl bg-slate-900/60 border ${activeId === v.id ? "border-indigo-400" : "border-slate-800"} flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div class="flex items-center gap-3 min-w-0">
+                  <video src="${v.url}" controls preload="metadata" class="w-36 h-20 rounded-lg bg-black object-contain shrink-0"></video>
+                  <div class="min-w-0">
+                    <div class="text-xs font-bold text-white flex items-center gap-1.5">
+                      <span class="px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300 text-[10px] font-mono">v${v.version_num}</span>
+                      <span class="truncate">${escapeHtml(v.label || "Saved Edit")}</span>
+                      ${activeId === v.id ? `<span class="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-400 text-[9px] font-bold">Active</span>` : ""}
+                    </div>
+                    <div class="text-[10px] text-slate-400 mt-0.5">${new Date((v.created_at || 0) * 1000).toLocaleString()} • ${(Number(v.size_bytes || 0) / 1048576).toFixed(2)} MB</div>
+                  </div>
+                </div>
+                <div class="flex items-center gap-1.5 shrink-0">
+                  <button type="button" onclick="restoreVideoVersion('${prodId}','${filename}','${v.id}')" class="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold">✓ Use as Version</button>
+                  <button type="button" onclick="deleteVideoVersion('${prodId}','${filename}','${v.id}')" title="Delete this saved version" class="p-1.5 rounded-xl text-slate-400 hover:text-rose-400"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
+                </div>
+              </div>`).join("")}
+          </div>
+        ` : `<div class="text-xs text-slate-400">No edit versions saved yet.</div>`}
+      </div>
+    </div>`;
+  document.body.appendChild(modal);
+  if (typeof lucide !== "undefined") lucide.createIcons();
+};
+
+window.saveNewVideoVersion = async (prodId, filename) => {
+  const label = (document.getElementById("vv-label-input")?.value || "").trim();
+  const r = await fetch(`/api/productions/${encodeURIComponent(prodId)}/video-versions/${encodeURIComponent(filename)}/save`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ label }),
+  });
+  const d = await r.json();
+  if (!r.ok) return showToast(d.detail || "Failed to save version", "error");
+  showToast(`Saved new version of "${filename}" (Original v0 locked)!`, "success");
+  window.openVideoVersionsModal(prodId, filename);
+};
+
+window.restoreVideoVersion = async (prodId, filename, versionId) => {
+  const r = await fetch(`/api/productions/${encodeURIComponent(prodId)}/video-versions/${encodeURIComponent(filename)}/restore`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ version_id: versionId }),
+  });
+  const d = await r.json();
+  if (!r.ok) return showToast(d.detail || "Failed to restore version", "error");
+  showToast(`Active video switched to ${versionId === "original" ? "Original (v0)" : versionId}!`, "success");
+  window.openVideoVersionsModal(prodId, filename);
+  if (state.view === "workflow" && typeof pollWorkflow === "function") pollWorkflow(true);
+  if (state.view === "timeline" && typeof loadTimeline === "function") loadTimeline(prodId);
+};
+
+
+window.openManualPreProdModal = (prodId, docType) => {
+  document.getElementById("manual-preprod-modal")?.remove();
+  const titles = {
+    storyboard: "📋 Upload Manual Storyboard",
+    screenplay: "📜 Upload Manual Screenplay",
+    cinematography: "🎥 Upload Cinematography & Shot List",
+  };
+  const placeholders = {
+    storyboard: "Paste storyboard JSON ({\"scenes\":[...]}) OR plain text separated by Scene 1: / Scene 2: ...",
+    screenplay: "Paste your screenplay (INT./EXT. headings, dialogue, action lines)...",
+    cinematography: "Paste camera lenses, lighting, framing & movement per scene (1 line per scene, e.g. 35mm anamorphic golden hour slow dolly-in)...",
+  };
+  const modal = document.createElement("div");
+  modal.id = "manual-preprod-modal";
+  modal.className = "fixed inset-0 z-[95] flex items-center justify-center bg-black/75 backdrop-blur-sm p-4";
+  modal.innerHTML = `
+    <div class="glass w-full max-w-xl rounded-2xl border border-indigo-500/35 p-5 space-y-4 shadow-2xl">
+      <div class="flex items-center justify-between gap-2 border-b border-slate-800 pb-3">
+        <div>
+          <h3 class="text-sm font-extrabold text-white">${titles[docType] || "Upload Pre-Production"}</h3>
+          <p class="text-[11px] text-slate-400">Upload a file (.json, .pdf, .docx, .txt, .md, .fountain, .csv) or paste directly below.</p>
+        </div>
+        <button type="button" onclick="document.getElementById('manual-preprod-modal')?.remove()" class="px-2.5 py-1 rounded-lg bg-slate-800 text-xs font-bold text-slate-300">✕ Close</button>
+      </div>
+
+      <div class="space-y-3">
+        <div>
+          <label class="text-[10px] font-bold uppercase text-slate-400 block mb-1">1. Upload File (Optional)</label>
+          <input id="mpp-file" type="file" accept=".json,.txt,.md,.pdf,.docx,.fountain,.csv" class="w-full text-xs text-slate-300" />
+        </div>
+        <div>
+          <label class="text-[10px] font-bold uppercase text-slate-400 block mb-1">2. Or Paste Directly</label>
+          <textarea id="mpp-text" rows="6" placeholder="${placeholders[docType] || ""}" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white font-mono"></textarea>
+        </div>
+        <label class="flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
+          <input id="mpp-apply" type="checkbox" checked class="accent-indigo-500 w-3.5 h-3.5" />
+          <span><strong>Apply directly to active Storyboard</strong> (used by Voices, Visuals &amp; Video Render on Resume; AI backup saved automatically)</span>
+        </label>
+      </div>
+
+      <div class="flex justify-end gap-2">
+        <button type="button" onclick="document.getElementById('manual-preprod-modal')?.remove()" class="px-3.5 py-2 rounded-xl bg-slate-800 text-xs font-semibold text-slate-300">Cancel</button>
+        <button type="button" onclick="submitManualPreProd('${prodId}','${docType}')" class="px-4 py-2 rounded-xl lumina-grad text-xs font-bold text-white shadow">Save &amp; Apply</button>
+      </div>
+    </div>`;
+  document.body.appendChild(modal);
+};
+
+window.submitManualPreProd = async (prodId, docType) => {
+  const fileEl = document.getElementById("mpp-file");
+  const textVal = (document.getElementById("mpp-text")?.value || "").trim();
+  const apply = Boolean(document.getElementById("mpp-apply")?.checked);
+  if ((!fileEl || !fileEl.files || !fileEl.files[0]) && !textVal) {
+    return showToast("Upload a file or paste text first.", "error");
+  }
+  const fd = new FormData();
+  fd.append("doc_type", docType);
+  fd.append("text", textVal);
+  fd.append("apply_to_storyboard", apply ? "true" : "false");
+  if (fileEl && fileEl.files && fileEl.files[0]) fd.append("file", fileEl.files[0]);
+  const r = await fetch(`/api/productions/${encodeURIComponent(prodId)}/pre-production/upload`, { method: "POST", body: fd });
+  const d = await r.json();
+  if (!r.ok) return showToast(d.detail || "Upload failed", "error");
+  document.getElementById("manual-preprod-modal")?.remove();
+  showToast(`Saved manual ${docType}${d.scenes_updated ? ` (${d.scenes_updated} scenes updated)` : ""}! Click Resume to render.`, "success");
+  if (typeof pollWorkflow === "function") pollWorkflow(true);
+};
+
+window.deleteVideoVersion = async (prodId, filename, versionId) => {
+  const r = await fetch(`/api/productions/${encodeURIComponent(prodId)}/video-versions/${encodeURIComponent(filename)}/${encodeURIComponent(versionId)}`, { method: "DELETE" });
+  const d = await r.json();
+  if (!r.ok) return showToast(d.detail || "Could not delete version", "error");
+  showToast("Deleted saved version.", "success");
+  window.openVideoVersionsModal(prodId, filename);
+};
+
 window.clearStageArtifacts = async (prodId, stageId, label) => {
   const ok = await showConfirmModal({
     title: `Clear All ${label}?`,
@@ -3849,6 +5313,16 @@ window.stopActiveJob = async (jobId, prodId = "") => {
 };
 
 window.deleteProduction = async (prodId, title = "") => {
+  if (String(prodId || "").startsWith("__job__")) {
+    const jid = String(prodId).replace("__job__", "");
+    await fetch(`/api/jobs/${encodeURIComponent(jid)}`, { method: "DELETE" });
+    if (state.activeJobId === jid) state.activeJobId = null;
+    await loadDashboard();
+    if (state.view === "workflow") pollWorkflow(true);
+    render();
+    showToast("Dismissed failed job.", "info");
+    return;
+  }
   const label = title || prodId;
   const retDays = state.trashData?.retention_days || 7;
   const ok = await showConfirmModal({
@@ -3960,8 +5434,57 @@ window.selectCastVariation = async (prodId, charIdx, charName, varFilename) => {
   await pollWorkflow(true);
   loadReferenceLibrary();
   loadUserPresets();
+  loadVisualStyles();
+  loadPurchasedVault();
   loadUserPreferences();
 };
+
+function _describeAssemblyArtifact(filename, fallbackLang = "English") {
+  const fn = String(filename || "").toLowerCase();
+  const knownLangs = ["telugu", "hindi", "tamil", "kannada", "malayalam", "spanish", "french", "japanese", "korean", "german", "arabic", "english", "portuguese", "italian", "marathi", "bengali"];
+  let lang = String(fallbackLang || "English").trim() || "English";
+  for (const l of knownLangs) {
+    if (fn.includes("_" + l) || fn.includes("-" + l)) {
+      lang = l.charAt(0).toUpperCase() + l.slice(1);
+      break;
+    }
+  }
+  if (fn.includes("shorts_hook")) {
+    return { badge: "🔥 Shorts Hook Cover (9:16)", kind: "reel", recommended: true, sub: "Same video + Frame 0–2.5s hook title for YT Shorts", lang };
+  }
+  if (fn.includes("9x16") || fn.startsWith("final_short")) {
+    return { badge: "🎬 Reel / Shorts (9:16)", kind: "reel", recommended: true, sub: "Vertical cut for YouTube Shorts, IG Reels & TikTok", lang };
+  }
+  if (fn.includes("captioned")) {
+    return { badge: "✓ Upload Ready (Captions)", kind: "upload", recommended: true, sub: "Primary upload with burned-in captions", lang };
+  }
+  if (fn.includes("branded")) {
+    return { badge: "✓ Upload Ready (Logo)", kind: "upload", recommended: true, sub: "Primary upload with channel watermark", lang };
+  }
+  if (fn.includes("16x9")) {
+    return { badge: "📺 16:9 YouTube Widescreen", kind: "variant", recommended: false, sub: "Landscape reframe for standard YouTube", lang };
+  }
+  if (fn.includes("1x1")) {
+    return { badge: "⬜ 1:1 Square Feed", kind: "variant", recommended: false, sub: "Instagram Feed / LinkedIn / X square cut", lang };
+  }
+  if (fn.includes("4x5")) {
+    return { badge: "🖼️ 4:5 Portrait Feed", kind: "variant", recommended: false, sub: "Instagram / Facebook portrait feed cut", lang };
+  }
+  if (fn.includes("with_bgm")) {
+    return { badge: "✓ Main Master (Upload)", kind: "upload", recommended: true, sub: "Primary full master with BGM & audio mix", lang };
+  }
+  if (fn === "final_story.mp4" || fn.startsWith("final_story_")) {
+    return { badge: "✓ Main Master (Upload)", kind: "upload", recommended: true, sub: "Primary clean master ready for upload", lang };
+  }
+  return { badge: "🎬 Video Cut", kind: "variant", recommended: false, sub: "", lang };
+}
+
+function _asmBadgeStyle(meta) {
+  if (!meta) return "background:#1e293b;color:#ffffff;";
+  if (meta.kind === "reel") return "background:#db2777;color:#ffffff;border:1px solid #f472b6;";
+  if (meta.kind === "upload") return "background:#059669;color:#ffffff;border:1px solid #34d399;";
+  return "background:#1e293b;color:#ffffff;border:1px solid #475569;";
+}
 
 function renderWorkflow() {
   const allProds = state.dashboard?.productions || [];
@@ -4088,7 +5611,7 @@ function renderWorkflow() {
                     : `<span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-indigo-500/20 text-indigo-400 border border-indigo-500/30">🚀 Prod Mode</span>`}
                 </div>
                 <div class="text-xs text-slate-400 mt-1">
-                  Workflow progress: <strong class="text-white">${doneStages} / ${activeStages} stages completed</strong> • Elapsed: <strong id="wf-elapsed" class="text-white">${fmtSec(wf.elapsed_sec)}</strong> • Est: <strong class="text-white">~${fmtSec(wf.expected_total_sec)}</strong>
+                  Pipeline progress: <strong class="text-white">${doneStages} / ${activeStages} stages completed</strong> • Elapsed: <strong id="wf-elapsed" class="text-white">${fmtSec(wf.elapsed_sec)}</strong> • Est: <strong class="text-white">~${fmtSec(wf.expected_total_sec)}</strong>
                 </div>
               </div>
               </div>
@@ -4164,7 +5687,8 @@ function renderWorkflow() {
                   const lblMap = { visual_assets: "Images", video_render: "Videos", tts_narration: "Voices", assembly: "Finals" };
                   const lbl = lblMap[selStage.id];
                   const disabled = wf.status === "running";
-                  return `<button ${disabled ? `disabled title="Click Stop first to clear ${lbl}"` : `onclick="clearStageArtifacts('${wf.production_id}','${selStage.id}','${lbl}')"`} class="px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 border transition ${
+                  const addImgBtn = selStage.id === "visual_assets" ? `<button type="button" onclick="openWorkflowImagePickerModal('${wf.production_id}', '__new__', ${(wf.scenes_summary || []).length || 4})" class="px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 border bg-emerald-500/10 hover:bg-emerald-500/20 border-emerald-500/30 text-emerald-500 transition"><i data-lucide="image-plus" class="w-3 h-3"></i> + Add Image</button>` : (selStage.id === "video_render" ? `<button type="button" onclick="openWorkflowVideoPickerModal('${wf.production_id}', 'insert', '', ${(wf.scenes_summary || []).length || 4})" class="px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 border bg-indigo-500/10 hover:bg-indigo-500/20 border-indigo-500/30 text-indigo-400 transition"><i data-lucide="video" class="w-3 h-3"></i> + Add Video</button>` : (selStage.id === "tts_narration" ? `<button type="button" onclick="openWorkflowAudioUploadModal('${wf.production_id}', ${(wf.scenes_summary || []).length || 4})" class="px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 border bg-amber-500/10 hover:bg-amber-500/20 border-amber-500/30 text-amber-400 transition"><i data-lucide="music" class="w-3 h-3"></i> + Add Audio</button>` : ""));
+                  return addImgBtn + `<button ${disabled ? `disabled title="Click Stop first to clear ${lbl}"` : `onclick="clearStageArtifacts('${wf.production_id}','${selStage.id}','${lbl}')"`} class="px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 border transition ${
                     disabled ? "bg-slate-800/50 border-slate-700 text-slate-500 cursor-not-allowed opacity-60" : "bg-rose-500/10 hover:bg-rose-500/20 border-rose-500/30 text-rose-500 cursor-pointer"
                   }"><i data-lucide="trash-2" class="w-3 h-3"></i> Clear All ${lbl}</button>`;
                 })() : ""}
@@ -4191,7 +5715,31 @@ function renderWorkflow() {
             </div>
 
             ${state.wfDetailTab === "artifacts" && selStage ? (() => {
-              const sceneSteps = selStage.steps.filter((st) => /^Scene\s+\d+/i.test(String(st.name || "")));
+              let sceneSteps = selStage.steps.filter((st) => /^Scene\s+\d+/i.test(String(st.name || "")));
+              let castSetCount = 0;
+              let castSetDone = 0;
+              if (sceneSteps.length === 0 && selStage.id === "visual_assets") {
+                const arts = selStage.artifacts || [];
+                const castArts = arts.filter((a) => /^(char_|cast_|env_|actor_)/i.test(String(a.name || "")));
+                castSetCount = Math.max(castArts.length, 1);
+                castSetDone = castArts.length;
+                const castStep = (selStage.steps || []).find((st) => /character|cast|turnaround/i.test(String(st.name || "")));
+                const castSt = castArts.length > 0 ? "completed" : (castStep ? castStep.status : (selStage.status === "in_progress" ? "in_progress" : "not_started"));
+                const synth = [{ name: "Cast & Character Sheets", status: castSt, _isCast: true, expected_sec: 0 }];
+                let sawMissing = false;
+                (wf.scenes_summary || []).forEach((sc) => {
+                  const n = Number(sc.num);
+                  const hasImg = arts.some((a) => {
+                    const m = String(a.name || "").match(/^scene_0*(\d+)/i);
+                    return m && Number(m[1]) === n;
+                  });
+                  let st = "not_started";
+                  if (hasImg) st = "completed";
+                  else if (!sawMissing && selStage.status === "in_progress") { st = "in_progress"; sawMissing = true; }
+                  synth.push({ name: `Scene ${n}: ${sc.title || ""}`.trim(), status: st, _scNum: n, expected_sec: 0 });
+                });
+                sceneSteps = synth;
+              }
               const hasSceneSteps = sceneSteps.length > 0;
               const doneCnt = sceneSteps.filter((s) => s.status === "completed").length;
               const actCnt = sceneSteps.filter((s) => s.status === "in_progress").length;
@@ -4261,10 +5809,43 @@ function renderWorkflow() {
                     const labelTxt = `${st.status === "completed" ? "✓ " : st.status === "in_progress" ? "⟳ " : ""}${st.name}${st.expected_sec > 0 ? ` (~${fmtSec(st.expected_sec)})` : ""}`;
                     return `<span class="${cls}">${labelTxt}</span>`;
                   }).join("")}
+                  ${selStage.id === "visual_assets" && sceneSteps.length > 0 ? sceneSteps.map((st) => {
+                    if (st._isCast) {
+                      const cVis = state.wfStatusTab === "all" || st.status === state.wfStatusTab;
+                      const cCls = `px-2 py-0.5 rounded-md text-[11px] font-bold border transition cursor-pointer hover:ring-2 hover:ring-indigo-400 ${st.status === "completed" ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-500" : st.status === "in_progress" ? "bg-indigo-500/20 border-indigo-400 text-indigo-400 animate-pulse" : "bg-slate-900/70 border-slate-700 text-slate-400"}`;
+                      return `<button type="button" style="${cVis ? "" : "display:none"}" onclick="const d=document.querySelector('details');if(d){d.open=true;d.scrollIntoView({behavior:'smooth',block:'center'});}" title="Jump to Cast & Character Sheets (${castSetDone} ready)" class="${cCls}">${st.status === "completed" ? "✓ " : ""}🎭 Cast (${castSetDone})</button>`;
+                    }
+                    const scN = st._scNum;
+                    if (!scN) return "";
+                    const vis = _matchesSceneQuery(state.wfSceneFilter, scN, st.name) && (state.wfStatusTab === "all" || st.status === state.wfStatusTab);
+                    const chipCls = `px-2 py-0.5 rounded-md text-[11px] font-bold border transition cursor-pointer hover:ring-2 hover:ring-indigo-400 ${st.status === "completed" ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-500" : st.status === "in_progress" ? "bg-indigo-500/20 border-indigo-400 text-indigo-400 animate-pulse" : "bg-slate-900/70 border-slate-700 text-slate-400"}`;
+                    return `<button type="button" data-wf-scene-pill="1" data-sc-num="${scN}" style="${vis ? "" : "display:none"}" onclick="scrollToWfScene(${scN})" title="${String(st.name || "").replace(/"/g, "&quot;")}" class="${chipCls}">${st.status === "completed" ? "✓ " : st.status === "in_progress" ? "⟳ " : ""}${scN}</button>`;
+                  }).join("") : ""}
                 </div>
               </div>`;
             })() : ""}
 
+            ${(() => {
+              const kindMap = { visual_assets: "image", video_render: "video", tts_narration: "audio" };
+              const k = kindMap[selStage?.id];
+              const skipped = k ? (wf.overrides?.skip_recreate?.[k] || []) : [];
+              const approvedArr = k ? (wf.overrides?.approved?.[k] || []) : [];
+              const stageArts = (selStage?.artifacts || []).filter((x) => !x.name.endsWith(".json") && !x.name.endsWith(".txt"));
+              const apprBar = (k && stageArts.length && wf.production_id) ? `<div class="px-3 py-1.5 rounded-xl bg-emerald-500/10 border border-emerald-500/25 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div class="flex items-center gap-2">
+                  <span class="font-bold text-emerald-500">✅ Approved: ${approvedArr.length} / ${stageArts.length}</span>
+                  ${approvedArr.length >= stageArts.length && stageArts.length > 0 ? `<span class="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 text-[10px] font-bold">All Approved — Good to Go!</span>` : `<span class="text-[11px] text-slate-400">${Math.max(0, stageArts.length - approvedArr.length)} remaining to review</span>`}
+                </div>
+                <button type="button" onclick="runProductionQaGate('${wf.production_id}')" class="px-2.5 py-1 rounded-lg text-[11px] font-bold border bg-sky-500/10 hover:bg-sky-500/20 border-sky-500/35 text-sky-400 transition">🛡️ Run Vision QA Gate</button>
+                <button type="button" onclick="toggleWfHideApproved()" class="px-2.5 py-1 rounded-lg text-[11px] font-bold border transition ${state.wfHideApproved ? "bg-indigo-600 border-transparent text-white" : "bg-slate-900/70 border-slate-700 text-slate-300 hover:text-white"}">${state.wfHideApproved ? "🔍 Showing Needs Review Only ✓" : "🔍 Focus: Needs Review Only"}</button>
+              </div>` : "";
+              if (!skipped.length && !apprBar) return "";
+              const skipBar = (skipped.length && wf.production_id) ? `<div class="px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/30 flex flex-wrap items-center gap-2 text-xs">
+                <span class="font-bold text-amber-400">🚫 Do Not Recreate on Resume ($0 cost):</span>
+                ${skipped.map((sn) => `<span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-slate-900/70 border border-amber-500/30 text-[11px] text-white">Scene ${sn}.0.0 <button type="button" onclick="reenableSkippedScene('${wf.production_id}','${k}',${sn})" class="text-indigo-400 hover:underline font-bold">↺ Re-enable</button></span>`).join("")}
+              </div>` : "";
+              return apprBar + skipBar;
+            })()}
             <div id="wf-cards-scroll" class="${state.wfArtifactsExpanded ? "flex-1 min-h-0 overflow-y-auto pr-1 space-y-3" : "max-h-[calc(100vh-385px)] overflow-y-auto pr-1 space-y-3"}">
             ${state.wfDetailTab === "logs" ? `
               <pre id="wf-logs-pre" class="text-[11px] bg-slate-950 text-slate-200 rounded-xl p-4 max-h-[55vh] overflow-y-auto font-mono whitespace-pre-wrap">${(wf.logs || ["No live logs for completed archived production."]).join("\n")}</pre>
@@ -4313,6 +5894,20 @@ function renderWorkflow() {
                 </div>`;
               })() : ""}
 
+              <!-- Manual Pre-Production Upload (Storyboard, Screenplay, Cinematography) -->
+              ${selStage?.id === "pre_production" && wf.production_id ? `
+                <div class="p-3.5 rounded-xl bg-indigo-500/10 border border-indigo-500/25 flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <div class="text-xs font-bold text-indigo-400">✍️ Bring Your Own Pre-Production (Manual + Hybrid AI)</div>
+                    <div class="text-[11px] text-slate-400 mt-0.5">Upload or paste your own Storyboard, Screenplay, or Cinematography Shot List (.json, .pdf, .docx, .txt, .fountain) — original AI storyboard is backed up automatically.</div>
+                  </div>
+                  <div class="flex flex-wrap items-center gap-1.5 shrink-0">
+                    <button type="button" onclick="openManualPreProdModal('${wf.production_id}','storyboard')" class="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-bold transition">📋 Upload Storyboard</button>
+                    <button type="button" onclick="openManualPreProdModal('${wf.production_id}','screenplay')" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[11px] font-bold transition">📜 Upload Screenplay</button>
+                    <button type="button" onclick="openManualPreProdModal('${wf.production_id}','cinematography')" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[11px] font-bold transition">🎥 Upload Cinematography</button>
+                  </div>
+                </div>` : ""}
+
               <!-- Storyboard Summary when Pre-Production is selected -->
               ${selStage?.id === "pre_production" && wf.scenes_summary?.length ? (() => {
                 const matchSceneFilter = (scNum, textBlob) => {
@@ -4357,6 +5952,25 @@ function renderWorkflow() {
                 </div>`;
               })() : ""}
 
+              <!-- Creator Export Toolkit ($0 GPU): .SRT, Captioned Copy, Channel Branding & Multi-Ratio Social Export -->
+              ${selStage?.id === "assembly" && wf.production_id ? `
+                <div class="p-3.5 rounded-2xl bg-slate-900/50 border border-slate-800 space-y-2.5">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <span class="text-xs font-bold text-emerald-400">🚀 Creator Export Toolkit ($0 GPU • Clean Master Preserved)</span>
+                    <button type="button" onclick="remixProduction('${wf.production_id}')" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] font-bold text-slate-200">♻️ Remix Production</button>
+                  </div>
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    <a href="/api/productions/${encodeURIComponent(wf.production_id)}/subtitles.srt" download class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-white">📝 Download .SRT</a>
+                    <button type="button" onclick="exportCaptionedVideo('${wf.production_id}')" class="px-3 py-1.5 rounded-xl bg-indigo-600/90 hover:bg-indigo-500 text-xs font-bold text-white">💬 Export Captioned Copy</button>
+                    <button type="button" onclick="openBrandingModal('${wf.production_id}')" class="px-3 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-xs font-bold text-amber-400">🏷️ Logo Watermark</button>
+                    <span class="text-slate-600 px-1">|</span>
+                    <button type="button" onclick="exportMultiRatioVideo('${wf.production_id}','9:16')" class="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-indigo-600 text-[11px] font-bold text-slate-200 hover:text-white transition">📱 9:16 Reels</button>
+                    <button type="button" onclick="exportMultiRatioVideo('${wf.production_id}','1:1')" class="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-indigo-600 text-[11px] font-bold text-slate-200 hover:text-white transition">⬜ 1:1 Square</button>
+                    <button type="button" onclick="exportMultiRatioVideo('${wf.production_id}','4:5')" class="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-indigo-600 text-[11px] font-bold text-slate-200 hover:text-white transition">🖼️ 4:5 IG Feed</button>
+                    <button type="button" onclick="exportMultiRatioVideo('${wf.production_id}','16:9')" class="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-indigo-600 text-[11px] font-bold text-slate-200 hover:text-white transition">🖥️ 16:9 YouTube</button>
+                  </div>
+                </div>` : ""}
+
               <!-- Shortcut to dedicated Dubbing & Multi-Channel Distribution screen when Assembly & Mix is selected -->
               ${selStage?.id === "assembly" && wf.production_id ? `
                 <div class="p-3 rounded-2xl bg-indigo-500/10 border border-indigo-500/30 flex flex-wrap items-center justify-between gap-3">
@@ -4387,31 +6001,70 @@ function renderWorkflow() {
                     <button onclick="navigate('channels')" class="text-[11px] font-semibold text-indigo-400 hover:underline shrink-0">Manage Channels &rarr;</button>
                   </div>
 
-                  <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div class="space-y-4">
                     <div>
-                      <label class="text-[11px] text-slate-400 block mb-1">1. Select Final Video Artifact</label>
-                      <select id="pub-artifact-select" onchange="onPubArtifactChange(this.value)" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white">
-                        ${finals.length
-                          ? finals.map((f) => `<option value="${f}" ${f === activeArt ? "selected" : ""}>${f}</option>`).join("")
-                          : `<option value="">No assembled final_story*.mp4 yet</option>`}
-                      </select>
+                      <div class="flex items-center justify-between mb-2">
+                        <label class="text-[11px] font-bold uppercase tracking-wider text-slate-400">1. Select Final Video to Publish (Click Thumbnail)</label>
+                        <span class="text-[10px] font-bold flex items-center gap-2"><span style="background:#059669;color:#ffffff;" class="px-1.5 py-0.5 rounded">Green = Main Upload</span><span style="background:#db2777;color:#ffffff;" class="px-1.5 py-0.5 rounded">Pink = Shorts Hook / Reel</span></span>
+                      </div>
+                      <input type="hidden" id="pub-artifact-select" value="${activeArt}" />
+                      ${finals.length ? (() => {
+                        const _visSt = (wf.stages || []).find((s) => s.id === "visual_assets");
+                        const _visList = _visSt?.artifacts || [];
+                        const _pubPoster = (_visList.find((x) => x.name.toLowerCase() === "scene_01_keyframe.png") || _visList.find((x) => x.name.toLowerCase().startsWith("thumbnail")) || _visList[0])?.url || "";
+                        const _defLang = (wf.languages && wf.languages[0]) || wf.language || "English";
+                        return `<div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                          ${finals.map((f) => {
+                            const meta = _describeAssemblyArtifact(f, _defLang);
+                            const isSel = f === activeArt;
+                            const vidUrl = `/api/productions/${encodeURIComponent(wf.production_id)}/files/${encodeURIComponent(f)}`;
+                            return `
+                              <div onclick="onPubArtifactChange('${f}')" class="rounded-xl overflow-hidden border-2 cursor-pointer transition flex flex-col bg-slate-900/80 ${isSel ? "border-indigo-500 ring-2 ring-indigo-500/40 shadow-lg" : (meta.kind === "reel" ? "border-pink-500/70 hover:border-indigo-400" : (meta.kind === "upload" ? "border-emerald-500/70 hover:border-indigo-400" : "border-slate-700 hover:border-indigo-400"))}">
+                                <div class="relative h-32 bg-slate-950 overflow-hidden flex items-center justify-center">
+                                  <span style="${_asmBadgeStyle(meta)}" class="absolute top-1.5 left-1.5 z-20 px-2 py-0.5 rounded-full text-[9px] font-extrabold shadow">${meta.badge}</span>
+                                  ${isSel ? `<span style="background:#4f46e5;color:#ffffff;" class="absolute top-1.5 right-1.5 z-20 px-2 py-0.5 rounded-full text-[9px] font-extrabold shadow">✓ Selected</span>` : ""}
+                                  ${_pubPoster
+                                    ? `<img aria-hidden="true" src="${_pubPoster}" class="absolute inset-0 w-full h-full object-cover blur-md opacity-30 scale-110 pointer-events-none" /><img src="${_pubPoster}" class="relative z-10 w-full h-full object-contain" />`
+                                    : `<video preload="metadata" muted src="${vidUrl}" class="relative z-10 w-full h-full object-contain"></video>`}
+                                  <a href="${vidUrl}" target="_blank" onclick="event.stopPropagation()" title="Preview video in new tab" class="absolute bottom-1.5 right-1.5 z-20 w-7 h-7 rounded-full bg-black/75 hover:bg-indigo-600 text-white flex items-center justify-center text-xs shadow">&#9654;</a>
+                                </div>
+                                <div class="p-2 space-y-1">
+                                  <div class="text-[11px] font-bold text-white truncate" title="${f}">${f}</div>
+                                  <div class="flex items-center justify-between gap-1 text-[10px]">
+                                    <span style="background:#e0e7ff;color:#312e81;border:1px solid #a5b4fc;" class="px-1.5 py-0.5 rounded font-bold shrink-0">🌐 ${meta.lang}</span>
+                                    <span class="text-slate-400 truncate">${meta.sub}</span>
+                                  </div>
+                                </div>
+                              </div>`;
+                          }).join("")}
+                        </div>`;
+                      })() : `<div class="p-4 rounded-xl border border-dashed border-slate-700 text-xs text-slate-400 text-center">No assembled final_story*.mp4 yet — complete Assembly &amp; Mix first.</div>`}
                     </div>
+
                     <div>
-                      <label class="text-[11px] text-slate-400 block mb-1">2. Target Connected Channel(s)</label>
-                      <div class="flex flex-wrap gap-1.5">
+                      <div class="flex items-center justify-between mb-1.5">
+                        <label class="text-[11px] font-bold uppercase tracking-wider text-slate-400">2. Select Target Channel(s) to Publish</label>
+                        <button type="button" onclick="navigate('channels')" style="background:#4f46e5;color:#ffffff;" class="px-3 py-1 rounded-lg hover:opacity-90 text-[11px] font-bold shadow-sm">+ Connect / Manage Channels</button>
+                      </div>
+                      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
                         ${(state.dashboard?.channels || []).filter((c) => c.connected).length
                           ? (state.dashboard?.channels || []).filter((c) => c.connected).map((c) => {
                               const needsOAuth = c.platform === "youtube" && !c.oauth_authorized;
+                              const pIcon = c.platform === "youtube" ? "📺" : (c.platform === "instagram" ? "📸" : (c.platform === "tiktok" ? "🎵" : "🌐"));
                               return `
-                              <label class="px-2.5 py-1.5 rounded-lg bg-slate-900 border ${needsOAuth ? "border-amber-500/50" : "border-slate-700"} text-xs flex items-center gap-1.5 cursor-pointer hover:border-indigo-400">
-                                <input type="checkbox" class="pub-ch-cb accent-indigo-500" value="${c.id}" />
-                                <span class="uppercase text-[9px] font-bold text-indigo-400">${c.platform}</span>
-                                <span class="font-semibold">${c.name}</span>
-                                <span class="text-[10px] text-slate-400">(${c.language})</span>
-                                ${c.platform === "youtube" ? (c.oauth_authorized ? `<span class="text-[9px] px-1 rounded bg-emerald-500/20 text-emerald-500 font-bold">OAuth ✓</span>` : `<span class="text-[9px] px-1 rounded bg-amber-500/20 text-amber-500 font-bold">Auth Needed</span>`) : ""}
+                              <label class="p-2.5 rounded-xl bg-slate-900/80 border ${needsOAuth ? "border-amber-500/50" : "border-slate-700"} text-xs flex items-center justify-between gap-2 cursor-pointer hover:border-indigo-400 transition">
+                                <div class="flex items-center gap-2 min-w-0">
+                                  <input type="checkbox" class="pub-ch-cb accent-indigo-500 w-4 h-4 shrink-0" value="${c.id}" />
+                                  <span class="text-base shrink-0">${pIcon}</span>
+                                  <div class="min-w-0">
+                                    <div class="font-bold text-white truncate">${c.name}</div>
+                                    <div class="text-[10px] text-slate-400 uppercase font-semibold">${c.platform} • 🌐 ${c.language}</div>
+                                  </div>
+                                </div>
+                                ${c.platform === "youtube" ? (c.oauth_authorized ? `<span class="text-[9px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-400 font-bold shrink-0">OAuth ✓</span>` : `<span class="text-[9px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-400 font-bold shrink-0">Auth Needed</span>`) : `<span class="text-[9px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-400 font-bold shrink-0">Ready</span>`}
                               </label>`;
                             }).join("")
-                          : `<span class="text-xs text-slate-400">No connected channels yet — click "Manage Channels" above.</span>`}
+                          : `<div class="col-span-full p-3 rounded-xl bg-slate-900/50 border border-dashed border-slate-700 flex items-center justify-between gap-3"><span class="text-xs text-slate-400">No channels connected yet. Connect YouTube, Instagram, or TikTok to publish with 1 click.</span><button type="button" onclick="navigate('channels')" class="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold shrink-0">Connect Channel</button></div>`}
                       </div>
                     </div>
                   </div>
@@ -4636,6 +6289,16 @@ function renderWorkflow() {
                     : "";
                   const openLbBtn = (a.kind === "audio")
                     ? `<button onclick="openLightbox(${flatIdx})" title="Open in popup (tweak & recreate)" class="p-1 rounded hover:bg-indigo-500/20 text-slate-400 hover:text-indigo-400 transition shrink-0"><i data-lucide="maximize-2" class="w-3 h-3"></i></button>`
+                    : (a.kind === "image" && wf.production_id && selStage?.id === "visual_assets")
+                      ? `<button onclick="openWorkflowImagePickerModal('${wf.production_id}', '${a.name}')" title="Upload or replace from Reference Library / Purchased Vault" class="px-1.5 py-0.5 rounded bg-emerald-500/15 hover:bg-emerald-500/30 text-emerald-500 text-[9px] font-bold transition shrink-0">🖼️ Replace</button>`
+                      : (a.kind === "video" && wf.production_id && (selStage?.id === "video_render" || selStage?.id === "assembly"))
+                        ? `<button onclick="openVideoInTimeline('${wf.production_id}', '${a.name}')" title="Edit this video in Timeline Studio" class="px-1.5 py-0.5 rounded bg-violet-500/15 hover:bg-violet-500/30 text-violet-400 text-[9px] font-bold transition shrink-0">✂️ Edit</button><button onclick="openVideoVersionsModal('${wf.production_id}', '${a.name}')" title="Original + up to 10 saved versions" class="px-1.5 py-0.5 rounded bg-sky-500/15 hover:bg-sky-500/30 text-sky-400 text-[9px] font-bold transition shrink-0">🕒 Ver</button>` + (selStage?.id === "video_render" ? `<button onclick="openWorkflowVideoPickerModal('${wf.production_id}', 'replace', '${a.name}', ${(wf.scenes_summary || []).length || 4})" title="Replace this clip with your own upload or Purchased Vault clip" class="px-1.5 py-0.5 rounded bg-indigo-500/15 hover:bg-indigo-500/30 text-indigo-400 text-[9px] font-bold transition shrink-0">🎬 Replace</button>` : "")
+                        : "";
+                  const _apprKind = a.kind === "video" ? "video" : (a.kind === "audio" ? "audio" : (a.kind === "image" ? "image" : ""));
+                  const _isApproved = Boolean(_apprKind && (wf.overrides?.approved?.[_apprKind] || []).includes(a.name));
+                  if (_isApproved && state.wfHideApproved) return "";
+                  const approveBtn = (wf.production_id && _apprKind && ["visual_assets", "video_render", "tts_narration"].includes(selStage?.id))
+                    ? `<button type="button" onclick="toggleArtifactApproval('${wf.production_id}','${_apprKind}','${a.name}',${!_isApproved})" title="${_isApproved ? "Approved & protected — click to unapprove" : "Mark as Approved (good to go)"}" class="px-1.5 py-0.5 rounded text-[9px] font-bold border transition shrink-0 ${_isApproved ? "bg-emerald-500/20 border-emerald-500/50 text-emerald-400" : "bg-slate-800/80 border-slate-700 text-slate-300 hover:border-emerald-400 hover:text-emerald-400"}">${_isApproved ? "✅ Approved" : "○ Approve"}</button>`
                     : "";
                   const timeBadge = (a.elapsed_sec !== null && a.elapsed_sec !== undefined && Number(a.elapsed_sec) > 0)
                     ? `<span title="Actual render time" class="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-500 border border-emerald-500/30 text-[10px] font-bold shrink-0">⏱ ${fmtSec(a.elapsed_sec)}</span>`
@@ -4668,19 +6331,32 @@ function renderWorkflow() {
                   const thumbH = isDense ? "h-28" : "h-40";
                   const footerBar = isDense
                     ? `<div class="px-1.5 py-1 bg-slate-900 border-t border-slate-800 flex items-center justify-between gap-1"><div class="text-[10px] font-semibold truncate text-white" title="${a.name}">${a.name.replace(/^scene_/i, "S").replace(/_keyframe\.png$/i, "").replace(/\.mp4$/i, "")}</div>${timeBadge}</div>`
-                    : `<div class="p-2 bg-slate-900 border-t border-slate-800 space-y-1.5"><div class="flex items-center justify-between gap-1"><div class="text-[11px] font-semibold truncate text-white" title="${a.name}">${a.name}</div><div class="flex items-center gap-1 shrink-0">${timeBadge}${openLbBtn}${deleteOnlyBtn}</div></div>${pills ? `<div class="flex flex-wrap gap-1">${pills}</div>` : ""}</div>`;
+                    : `<div class="p-2 bg-slate-900 border-t border-slate-800 space-y-1.5"><div class="flex items-center justify-between gap-1"><div class="text-[11px] font-semibold truncate text-white flex items-center gap-1.5" title="${a.name}">${a.slot_label ? `<span class="px-1.5 py-0.5 rounded bg-indigo-500/20 border border-indigo-500/40 text-indigo-300 text-[9px] font-mono font-bold shrink-0">${a.slot_label}</span>` : ""}<span class="truncate">${a.name}</span></div><div class="flex items-center gap-1 shrink-0">${a.qa ? (a.qa.passed ? `<span title="Vision QA Passed (Score ${a.qa.score || 9}/10 — anatomy & character consistency verified)" class="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-emerald-400 text-[9px] font-bold shrink-0">🛡️ QA ✓</span>` : `<span title="QA Flag: ${escapeHtml((a.qa.issues || []).join('; '))}" class="px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/40 text-rose-400 text-[9px] font-bold shrink-0">⚠️ QA</span>`) : ""}${approveBtn}${timeBadge}${openLbBtn}${deleteOnlyBtn}</div></div>${pills ? `<div class="flex flex-wrap gap-1">${pills}</div>` : ""}</div>`;
                   if (a.kind === "image") {
-                    return `<div class="rounded-xl overflow-hidden border border-slate-800 hover:border-indigo-400 flex flex-col ${extraCls}"><button onclick="openLightbox(${flatIdx})" class="relative block w-full ${thumbH} bg-slate-900/90 overflow-hidden flex items-center justify-center"><img aria-hidden="true" loading="lazy" src="${a.url}" class="absolute inset-0 w-full h-full object-cover blur-md opacity-30 scale-110 pointer-events-none" /><img loading="lazy" src="${a.url}" class="relative z-10 w-full h-full object-contain cursor-zoom-in" /></button>${footerBar}</div>`;
+                    return `<div class="rounded-xl overflow-hidden border ${_isApproved ? "border-emerald-500/60 ring-1 ring-emerald-500/25" : "border-slate-800 hover:border-indigo-400"} flex flex-col ${extraCls}"><button onclick="openLightbox(${flatIdx})" class="relative block w-full ${thumbH} bg-slate-900/90 overflow-hidden flex items-center justify-center"><img aria-hidden="true" loading="lazy" src="${a.url}" class="absolute inset-0 w-full h-full object-cover blur-md opacity-30 scale-110 pointer-events-none" /><img loading="lazy" src="${a.url}" class="relative z-10 w-full h-full object-contain cursor-zoom-in" /></button>${footerBar}</div>`;
                   }
                   if (a.kind === "audio") {
                     return `<div class="rounded-xl overflow-hidden border border-slate-800 bg-slate-900/60 flex flex-col ${extraCls}"><div class="p-2.5"><audio src="${a.url}" controls class="w-full h-8"></audio></div>${footerBar}</div>`;
                   }
                   if (a.kind === "video") {
                     const posterUrl = _findPosterUrl(a.name);
+                    const isAsm = selStage?.id === "assembly" || a.name.startsWith("final_story") || a.name.startsWith("final_short");
+                    const asmMeta = isAsm ? _describeAssemblyArtifact(a.name, (wf.languages && wf.languages[0]) || wf.language || "English") : null;
+                    const asmTopBadge = asmMeta
+                      ? `<span title="${asmMeta.sub}" style="${_asmBadgeStyle(asmMeta)}" class="absolute top-2 left-2 z-30 px-2 py-0.5 rounded-full text-[10px] font-extrabold shadow-md">${asmMeta.badge}</span>`
+                      : "";
+                    const asmLangRow = asmMeta
+                      ? `<div class="px-2 pb-2 -mt-1 bg-slate-900 flex items-center justify-between gap-1 text-[10px]"><span style="background:#e0e7ff;color:#312e81;border:1px solid #a5b4fc;" class="px-1.5 py-0.5 rounded font-bold shrink-0">🌐 ${asmMeta.lang}</span><span class="text-slate-400 truncate" title="${asmMeta.sub}">${asmMeta.sub}</span></div>`
+                      : "";
                     const mediaEl = posterUrl
                       ? `<img aria-hidden="true" loading="lazy" src="${posterUrl}" class="absolute inset-0 w-full h-full object-cover blur-md opacity-30 scale-110 pointer-events-none" /><img loading="lazy" src="${posterUrl}" class="relative z-10 w-full h-full object-contain cursor-pointer" onclick="openLightbox(${flatIdx})" />`
                       : `<video preload="metadata" src="${a.url}" muted class="relative z-10 w-full h-full object-contain cursor-pointer" onclick="openLightbox(${flatIdx})"></video>`;
-                    return `<div class="rounded-xl overflow-hidden border border-slate-800 hover:border-indigo-400 bg-slate-900/60 flex flex-col relative ${extraCls}"><div class="relative w-full ${thumbH} bg-slate-900/90 overflow-hidden flex items-center justify-center">${mediaEl}<button onclick="openLightbox(${flatIdx})" title="Open Full Preview" class="absolute inset-0 z-20 flex items-center justify-center bg-black/15 hover:bg-black/35 transition"><span class="${isDense ? "w-7 h-7 text-xs" : "w-9 h-9 text-sm"} rounded-full bg-black/70 text-white flex items-center justify-center shadow-lg">&#9654;</span></button></div>${footerBar}</div>`;
+                    const cardBorder = (asmMeta && asmMeta.kind === "reel")
+                      ? "border-pink-500/75 ring-1 ring-pink-500/30"
+                      : (asmMeta && asmMeta.kind === "upload")
+                      ? "border-emerald-500/75 ring-1 ring-emerald-500/30"
+                      : (_isApproved ? "border-emerald-500/60 ring-1 ring-emerald-500/25" : "border-slate-800 hover:border-indigo-400");
+                    return `<div class="rounded-xl overflow-hidden border ${cardBorder} bg-slate-900/60 flex flex-col relative ${extraCls}"><div class="relative w-full ${thumbH} bg-slate-900/90 overflow-hidden flex items-center justify-center">${asmTopBadge}${mediaEl}<button onclick="openLightbox(${flatIdx})" title="Open Full Preview" class="absolute inset-0 z-20 flex items-center justify-center bg-black/15 hover:bg-black/35 transition"><span class="${isDense ? "w-7 h-7 text-xs" : "w-9 h-9 text-sm"} rounded-full bg-black/70 text-white flex items-center justify-center shadow-lg">&#9654;</span></button></div>${footerBar}${asmLangRow}</div>`;
                   }
                   return `<div class="p-3 rounded-xl border border-slate-800 hover:border-indigo-400 flex items-center gap-2 text-xs font-semibold ${extraCls}"><a href="${a.url}" target="_blank" class="flex items-center gap-2 min-w-0"><i data-lucide="file-code" class="w-4 h-4 text-indigo-400 shrink-0"></i><span class="truncate">${a.name}</span></a></div>`;
                 };
@@ -4835,10 +6511,15 @@ function renderWorkflow() {
                                 ⏱ <span id="wf-active-shot-elapsed" data-kind="${_shotKind}">${fmtSec(_shotElSec)}</span> / ~${fmtSec(_shotExpSec)}
                               </div>
                             </div>`
-                          : `<div class="rounded-xl border border-dashed border-slate-700/70 bg-slate-900/30 h-48 flex flex-col items-center justify-center gap-1.5 text-center p-4">
-                              <i data-lucide="${selStage.id === "video_render" ? "video" : "image"}" class="w-5 h-5 text-slate-500"></i>
-                              <div class="text-xs font-semibold text-slate-400">Queued — Waiting</div>
-                            </div>`;
+                          : (selStage.id === "visual_assets" && selStage.status === "completed" && g.sceneNum && g.sceneNum > 1)
+                            ? `<div class="rounded-xl border border-dashed border-indigo-400/50 bg-indigo-500/5 h-48 flex flex-col items-center justify-center gap-1.5 text-center p-4">
+                                <span class="px-2.5 py-0.5 rounded-full bg-indigo-500/15 border border-indigo-400/40 text-indigo-500 text-[11px] font-bold">🔗 Chained from Scene ${g.sceneNum - 1}</span>
+                                <div class="text-[11px] text-slate-400 max-w-[220px]">Continuous motion — starts from Scene ${g.sceneNum - 1}'s last video frame at render time.</div>
+                              </div>`
+                            : `<div class="rounded-xl border border-dashed border-slate-700/70 bg-slate-900/30 h-48 flex flex-col items-center justify-center gap-1.5 text-center p-4">
+                                <i data-lucide="${selStage.id === "video_render" ? "video" : "image"}" class="w-5 h-5 text-slate-500"></i>
+                                <div class="text-xs font-semibold text-slate-400">Queued — Waiting</div>
+                              </div>`;
                         return `
                           <fieldset data-wf-scene-card="1" data-sc-num="${g.sceneNum || ""}" data-sc-status="${st}" data-sc-text="${escScT}" style="${scVis ? "" : "display:none"}" ${g.sceneNum ? `id="wf-scene-card-${g.sceneNum}"` : ""} class="rounded-2xl border ${borderCls} px-3 pb-3 pt-2 min-w-0 transition-all duration-300">
                             <legend class="px-2 text-[11px] font-bold ${isRendering ? "text-indigo-400" : "text-indigo-500"} tracking-tight truncate max-w-full">${g.label}${multi ? ` <span class="text-[10px] font-semibold text-slate-400">(${g.items.length} shots)</span>` : ""}${isRendering ? ` <span class="text-[10px] font-semibold text-indigo-400">• In Progress</span>` : ""}</legend>
@@ -5387,10 +7068,13 @@ function renderTimeline() {
                     ? `<button onclick="stopTimelineSequence()" class="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold">⏹ Stop Sequence</button>`
                     : `<button onclick="playTimelineSequence(0)" class="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold">▶ Play Full Sequence</button>`}
                   <button onclick="splitClipAtPlayhead()" title="Split selected clip at current video playhead" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-semibold">✂️ Split</button>
+                  <button onclick="openActiveTimelineVersionsModal()" title="Save Original + up to 10 versions or restore any previous version" class="px-2.5 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/35 text-sky-400 text-xs font-bold">🕒 Versions</button>
+                  <button onclick="state.tlSafeZone=!state.tlSafeZone; render();" title="Toggle TikTok / Reels / Shorts UI Safe-Zone Guide" class="px-2.5 py-1.5 rounded-lg border text-xs font-bold transition ${state.tlSafeZone ? "bg-amber-500/20 border-amber-400 text-amber-300" : "bg-slate-800 border-slate-700 text-slate-300 hover:text-white"}">📐 Safe Zone</button>
                 </div>
               </div>
               <div class="relative w-full flex items-center justify-center bg-black rounded-xl overflow-hidden min-h-[260px]">
                 <video id="tl-player" src="${_isContinuousMasterMode() ? _getContinuousMasterUrl() : (selClip ? selClip.url : (tl.finals[0]?.url || ""))}" controls class="max-h-[360px] max-w-full bg-black"></video>
+                ${state.tlSafeZone ? `<div class="pointer-events-none absolute inset-0 flex items-center justify-center"><div class="h-full aspect-[9/16] max-w-full border-2 border-dashed border-amber-400/70 relative"><div class="absolute top-0 inset-x-0 h-[12%] bg-rose-500/20 border-b border-rose-400/50 text-[9px] text-rose-200 text-center pt-1 font-bold">Top UI Zone</div><div class="absolute right-0 bottom-[18%] w-[16%] h-[40%] bg-rose-500/20 border-l border-rose-400/50 flex items-center justify-center text-[8px] text-rose-200 font-bold">Icons</div><div class="absolute bottom-0 inset-x-0 h-[18%] bg-rose-500/20 border-t border-rose-400/50 text-[9px] text-rose-200 text-center pt-1 font-bold">Caption / Nav Zone</div></div></div>` : ""}
                 ${selClip?.overlay_text ? `<div class="pointer-events-none absolute bottom-10 left-4 right-4 px-3 py-1.5 rounded-lg bg-black/70 text-white text-center text-xs font-bold">${selClip.overlay_text}</div>` : ""}
               </div>
               ${tl.finals?.length ? `
@@ -6479,7 +8163,7 @@ window.uploadTransformAudioToScript = async () => {
     state.createTheme = state.createTheme || f.name.replace(/\.[^.]+$/, "");
     state.createCustomScript = job.script_text || job.transcript || "";
     state.showCustomScript = true;
-    showToast(`Transcribed "${f.name}" — script loaded! Click Create Production to launch in Live Workflow.`, "success");
+    showToast(`Transcribed "${f.name}" — script loaded! Click Create Production to launch in Production Pipeline.`, "success");
     render();
   } catch (err) {
     showToast(`Audio transcription failed: ${err.message}`, "error");
@@ -6517,7 +8201,7 @@ async function _submitTransformVideoDub() {
     });
     const regData = await reg.json();
     if (!reg.ok) throw new Error(regData.detail || "Workflow bridge failed");
-    showToast(`Dubbed video ready in Live Workflow!`, "success");
+    showToast(`Dubbed video ready in Production Pipeline!`, "success");
     navigate("workflow", { prodId: regData.prod_id });
   } catch (err) {
     showToast(`Video Dubbing failed: ${err.message}`, "error");
@@ -6546,7 +8230,7 @@ async function _submitTransformFootageEnhance() {
     });
     const regData = await reg.json();
     if (!reg.ok) throw new Error(regData.detail || "Workflow bridge failed");
-    showToast(`Enhanced footage ready in Live Workflow!`, "success");
+    showToast(`Enhanced footage ready in Production Pipeline!`, "success");
     navigate("workflow", { prodId: regData.prod_id });
   } catch (err) {
     showToast(`Enhancement failed: ${err.message}`, "error");
@@ -6558,6 +8242,20 @@ window.setRelSceneCustom = (v) => { state.relScene = v; render(); };
 window.setArtFocusCustom = (v) => { state.artFocus = v; render(); };
 window.setArtRegionCustom = (v) => { state.artRegion = v; render(); };
 window.setArtStyleCustom = (v) => { state.artStyle = v; render(); };
+window.setDiyCategoryCustom = (v) => { state.diyCategory = v; render(); };
+window.setDiyFixTopicCustom = (v) => { state.diyFixTopic = v; render(); };
+window.setDiyRegionCustom = (v) => { state.diyRegion = v; render(); };
+window.toggleAiStage = (key, val) => {
+  const cur = { script: true, music: true, voices: true, images: true, video: true, assembly: true, ...(state.aiStages || {}) };
+  cur[key] = Boolean(val);
+  state.aiStages = cur;
+  render();
+};
+window.setAllAiStages = (enabled) => {
+  const v = Boolean(enabled);
+  state.aiStages = { script: v, music: v, voices: v, images: v, video: v, assembly: v };
+  render();
+};
 window.setLandmarkFilter = (cat) => { state.landmarkFilter = cat; render(); };
 window.clearWorldLandmark = () => { state.selectedLandmark = ""; render(); };
 window.selectWorldLandmark = (id) => {
@@ -6589,6 +8287,20 @@ window.selectCustomWorldLandmark = (v) => {
   render();
 };
 window.setSpReligionCustom = (v) => { state.spReligion = v; state.spFormat = ""; render(); };
+window.setSpScriptureCustom = (v) => { state.spScripture = v; render(); };
+window.setFolkTradCustom = (v) => { state.folkTradition = v; state.folkCustomSet = true; render(); };
+window.setFolkToneCustom = (v) => { state.folkTone = v; render(); };
+window.setCultTopicCustom = (v) => { state.cultTopic = v; render(); };
+window.setCultRegionCustom = (v) => { state.cultRegion = v; render(); };
+window.setYogaPracticeCustom = (v) => { state.yogaPractice = v; render(); };
+window.setYogaSettingCustom = (v) => { state.yogaSetting = v; render(); };
+window.setHlthTopicCustom = (v) => { state.hlthTopic = v; render(); };
+window.setHlthDietCustom = (v) => { state.hlthDiet = v; render(); };
+window.setSenTopicCustom = (v) => { state.senTopic = v; render(); };
+window.setMfgTopicCustom = (v) => { state.mfgTopic = v; render(); };
+window.setEngTopicCustom = (v) => { state.engTopic = v; render(); };
+window.setMedTopicCustom = (v) => { state.medTopic = v; render(); };
+window.setSpaceTopicCustom = (v) => { state.spaceTopic = v; render(); };
 window.setSpFormatCustom = (v) => { state.spFormat = v; render(); };
 window.setSpAtmosphereCustom = (v) => { state.spAtmosphere = v; render(); };
 window.setCinGenreCustom = (v) => { state.cinGenre = v; render(); };
@@ -6603,6 +8315,170 @@ function _isCurrentUserAdmin() {
   const r = String(state.user?.role || state.authUser?.role || "").toLowerCase();
   return Boolean(state.userPresetsIsAdmin || ["super_admin", "admin", "owner", "platform_admin"].includes(r));
 }
+
+
+async function loadVisualStyles() {
+  try {
+    const r = await fetch("/api/visual-styles");
+    if (!r.ok) return;
+    const d = await r.json();
+    state.customVisualStyles = Array.isArray(d.custom_styles) ? d.custom_styles : [];
+    state.visualStyleTabOverrides = (d.tab_overrides && typeof d.tab_overrides === "object") ? d.tab_overrides : {};
+    if (d.is_admin) state.userPresetsIsAdmin = true;
+    if (state.view === "create") render();
+  } catch (_) {}
+}
+
+window.openVisualStylesModal = () => {
+  const existing = document.getElementById("admin-vstyles-modal");
+  if (existing) existing.remove();
+  const curTab = state.createTab || "skit";
+  const allStyles = _getAllVisualStylesCatalog();
+  const curAllowed = new Set(_getAllowedStylesForTab(curTab));
+  const customList = Array.isArray(state.customVisualStyles) ? state.customVisualStyles : [];
+  const allTabIds = Object.keys(TAB_ALLOWED_STYLES);
+
+  const modal = document.createElement("div");
+  modal.id = "admin-vstyles-modal";
+  modal.className = "fixed inset-0 z-[90] flex items-center justify-center bg-black/70 backdrop-blur-sm p-4";
+  modal.innerHTML = `
+    <div class="glass w-full max-w-2xl max-h-[88vh] overflow-y-auto rounded-2xl border border-indigo-500/30 p-5 space-y-5 shadow-2xl">
+      <div class="flex items-center justify-between gap-2 border-b border-slate-800 pb-3">
+        <div>
+          <h3 class="text-base font-extrabold text-white">🎨 Admin Visual Styles Manager</h3>
+          <p class="text-[11px] text-slate-400">Customize which styles appear on <b>${escapeHtml(curTab)}</b> or create new global styles for Lumina.</p>
+        </div>
+        <button type="button" onclick="document.getElementById('admin-vstyles-modal')?.remove()" class="px-2.5 py-1 rounded-lg bg-slate-800 text-xs font-bold text-slate-300 hover:text-white">✕ Close</button>
+      </div>
+
+      <!-- Section A: Per-Tab Style Assignment -->
+      <div class="space-y-2.5">
+        <div class="flex items-center justify-between gap-2">
+          <div class="text-xs font-bold uppercase tracking-wider text-indigo-400">1. Enabled Styles for Current Tab (${escapeHtml(curTab)})</div>
+          <button type="button" onclick="adminResetTabStyles('${curTab}')" class="text-[10px] font-semibold text-slate-400 hover:text-amber-400">↺ Reset Tab Default</button>
+        </div>
+        <div class="grid grid-cols-2 sm:grid-cols-3 gap-1.5" id="avsm-tab-grid">
+          ${allStyles.map(([sid, slbl]) => `
+            <label class="flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-slate-900/70 border border-slate-800 cursor-pointer hover:border-indigo-500/50 text-xs text-slate-200">
+              <input type="checkbox" class="avsm-tab-chk accent-indigo-500" value="${escapeHtml(sid)}" ${curAllowed.has(sid) ? "checked" : ""} />
+              <span class="truncate">${escapeHtml(slbl)}</span>
+            </label>`).join("")}
+        </div>
+        <div class="flex justify-end">
+          <button type="button" onclick="adminSaveTabStyles('${curTab}')" class="px-4 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold">Save Styles for ${escapeHtml(curTab)}</button>
+        </div>
+      </div>
+
+      <!-- Section B: Add New Global Visual Style -->
+      <div class="pt-4 border-t border-slate-800 space-y-3">
+        <div class="text-xs font-bold uppercase tracking-wider text-emerald-400">2. Create New Global Visual Style (Live Immediately — Zero Restart)</div>
+        <div class="grid grid-cols-1 sm:grid-cols-4 gap-2">
+          <input id="avsm-emoji" value="🎨" placeholder="Emoji" class="bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white text-center" />
+          <input id="avsm-label" placeholder="Style Name (e.g. Mughal Miniature)" class="sm:col-span-3 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white" />
+        </div>
+        <textarea id="avsm-frame" rows="2" placeholder="Visual look / frame prompt (e.g. intricate Mughal miniature painting with gold-leaf borders, jewel-toned pigments, fine brushwork...)" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"></textarea>
+        <div class="space-y-1.5">
+          <div class="flex items-center justify-between">
+            <span class="text-[10px] font-bold uppercase text-slate-400">Assign to Studio Tabs:</span>
+            <div class="flex gap-2">
+              <button type="button" onclick="document.querySelectorAll('.avsm-new-tab').forEach(c=>c.checked=true)" class="text-[10px] font-bold text-indigo-400">Select All</button>
+              <button type="button" onclick="document.querySelectorAll('.avsm-new-tab').forEach(c=>c.checked=(c.value==='${curTab}'))" class="text-[10px] font-bold text-slate-400">Current Tab Only</button>
+            </div>
+          </div>
+          <div class="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto p-2 rounded-xl bg-slate-950/60 border border-slate-800">
+            ${allTabIds.map((tid) => `
+              <label class="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-900 border border-slate-800 text-[10px] text-slate-300 cursor-pointer">
+                <input type="checkbox" class="avsm-new-tab accent-emerald-500" value="${escapeHtml(tid)}" ${tid === curTab ? "checked" : ""} />
+                <span>${escapeHtml(tid)}</span>
+              </label>`).join("")}
+          </div>
+        </div>
+        <div class="flex justify-end">
+          <button type="button" onclick="adminCreateVisualStyle()" class="px-4 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold">+ Add Global Visual Style</button>
+        </div>
+      </div>
+
+      ${customList.length ? `
+      <div class="pt-3 border-t border-slate-800 space-y-2">
+        <div class="text-[11px] font-bold uppercase tracking-wider text-slate-400">Admin-Added Custom Styles (${customList.length})</div>
+        <div class="space-y-1.5">
+          ${customList.map((cs) => `
+            <div class="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-900/70 border border-slate-800 text-xs">
+              <div class="min-w-0">
+                <span class="font-bold text-white">${escapeHtml((cs.emoji || "🎨") + " " + (cs.label || cs.id))}</span>
+                <span class="ml-2 text-[10px] font-mono text-slate-400">id: ${escapeHtml(cs.id)}</span>
+              </div>
+              <button type="button" onclick="adminDeleteVisualStyle('${escapeHtml(cs.id)}')" class="text-[11px] font-bold text-rose-400 hover:text-rose-300 shrink-0">Delete</button>
+            </div>`).join("")}
+        </div>
+      </div>` : ""}
+    </div>`;
+  document.body.appendChild(modal);
+};
+
+window.adminSaveTabStyles = async (tab) => {
+  const checked = Array.from(document.querySelectorAll(".avsm-tab-chk:checked")).map((el) => el.value);
+  if (!checked.length) return showToast("Select at least one style for this tab.", "error");
+  const r = await fetch("/api/admin/visual-styles/tab-map", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ tab, style_ids: checked }),
+  });
+  const d = await r.json();
+  if (!r.ok) return showToast(d.detail || "Failed to save tab styles", "error");
+  state.customVisualStyles = d.custom_styles || [];
+  state.visualStyleTabOverrides = d.tab_overrides || {};
+  if (!checked.includes(state.selectedStyle)) state.selectedStyle = checked[0];
+  document.getElementById("admin-vstyles-modal")?.remove();
+  showToast(`Saved ${checked.length} visual styles for ${tab}!`, "success");
+  render();
+};
+
+window.adminResetTabStyles = async (tab) => {
+  const r = await fetch("/api/admin/visual-styles/tab-map", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ tab, reset: true }),
+  });
+  const d = await r.json();
+  if (!r.ok) return showToast(d.detail || "Failed to reset tab styles", "error");
+  state.customVisualStyles = d.custom_styles || [];
+  state.visualStyleTabOverrides = d.tab_overrides || {};
+  document.getElementById("admin-vstyles-modal")?.remove();
+  showToast(`Reset visual styles for ${tab} to defaults.`, "success");
+  render();
+};
+
+window.adminCreateVisualStyle = async () => {
+  const label = (document.getElementById("avsm-label")?.value || "").trim();
+  const emoji = (document.getElementById("avsm-emoji")?.value || "🎨").trim();
+  const frame = (document.getElementById("avsm-frame")?.value || "").trim();
+  const tabs = Array.from(document.querySelectorAll(".avsm-new-tab:checked")).map((el) => el.value);
+  if (!label) return showToast("Please enter a Style Name.", "error");
+  const r = await fetch("/api/admin/visual-styles", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ label, emoji, frame, tabs }),
+  });
+  const d = await r.json();
+  if (!r.ok) return showToast(d.detail || "Failed to create style", "error");
+  state.customVisualStyles = d.custom_styles || [];
+  state.visualStyleTabOverrides = d.tab_overrides || {};
+  showToast(`Added global visual style "${label}"!`, "success");
+  window.openVisualStylesModal();
+  render();
+};
+
+window.adminDeleteVisualStyle = async (styleId) => {
+  const r = await fetch(`/api/admin/visual-styles/${encodeURIComponent(styleId)}`, { method: "DELETE" });
+  const d = await r.json();
+  if (!r.ok) return showToast(d.detail || "Failed to delete style", "error");
+  state.customVisualStyles = d.custom_styles || [];
+  state.visualStyleTabOverrides = d.tab_overrides || {};
+  showToast(`Deleted visual style "${styleId}".`, "success");
+  window.openVisualStylesModal();
+  render();
+};
 
 async function loadUserPresets() {
   try {
@@ -6621,6 +8497,7 @@ function _snapshotCreateTabSettings() {
     autoProduction: Boolean(state.autoProduction),
     outputMode: state.outputMode || "full_motion",
     videoBackend: state.videoBackend || "vast_ltx25",
+    aiStages: state.aiStages || { script: true, music: true, voices: true, images: true, video: true, assembly: true },
     selectedFormat: state.selectedFormat,
     selectedLangs: Array.isArray(state.selectedLangs) ? [...state.selectedLangs] : ["English"],
     selectedDuration: state.selectedDuration,
@@ -6655,6 +8532,8 @@ function _snapshotCreateTabSettings() {
     adCta: state.adCta,
     diyCategory: state.diyCategory,
     diyCamera: state.diyCamera,
+    diyFixTopic: state.diyFixTopic,
+    diyRegion: state.diyRegion,
     hrTopic: state.hrTopic,
     hrSet: state.hrSet,
     reMode: state.reMode,
@@ -6696,14 +8575,14 @@ function _snapshotCreateTabSettings() {
 function _applyCreateTabSettings(vals, tabId) {
   if (!vals || typeof vals !== "object") return;
   const assignKeys = [
-    "studioMode", "autoProduction", "outputMode", "videoBackend", "selectedDuration", "selectedDurAuto", "selectedDurCustom",
+    "studioMode", "autoProduction", "outputMode", "videoBackend", "aiStages", "selectedDuration", "selectedDurAuto", "selectedDurCustom",
     "customDurVal", "customDurUnit", "selectedStyle", "createCharMode",
     "createCulturePreset", "selectedReelCategory", "selectedReelSetting",
     "selectedReelTone", "customReelLocale", "selectedDocMode", "selectedTourGenre",
     "selectedMusicGenre", "selectedDanceType", "selectedConcertType",
     "selectedConcertGenre", "selectedConcertEnergy", "selectedConcertPerformer",
     "podGenre", "podStudio", "podFormat", "revPresenterMode", "revCategory",
-    "revStyle", "revDesk", "adStyle", "adCta", "diyCategory", "diyCamera",
+    "revStyle", "revDesk", "adStyle", "adCta", "diyCategory", "diyCamera", "diyFixTopic", "diyRegion",
     "hrTopic", "hrSet", "reMode", "rePropType", "exStyle", "nbBeat", "nbDesk",
     "edSubject", "edStyle", "vtTrack", "vtRoom", "tuMode", "tuSubject",
     "tutMode", "tutCategory", "ttMode", "ttDomain", "relPurpose", "relScene", "relLocation", "artFocus", "artRegion", "artStyle", "artSubject", "selectedLandmark", "landmarkFilter", "spReligion", "spFormat", "spAtmosphere", "cinGenre", "cinLook", "cinArc", "customCinLocale", "evType", "evMood",
@@ -7135,7 +9014,12 @@ function renderReferences() {
               <button onclick="openRefLightbox(${idx})" class="block w-full text-left relative group bg-black">
                 <img src="${it.image_url}" class="w-full h-40 object-contain cursor-zoom-in group-hover:scale-105 transition duration-200" />
                 ${it.webseries ? `<span class="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded text-[9px] font-bold bg-indigo-600/90 text-white">${it.webseries}</span>` : ""}
+                ${it.safety_locked ? `<span class="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded text-[9px] font-bold bg-rose-600/90 text-white" title="Safety Locked — Private & Non-Shareable">🔒 Locked</span>` : ""}
               </button>
+              <div class="px-2 pt-1.5 flex items-center justify-between gap-1 bg-slate-900/40 border-t border-slate-800/60">
+                <button type="button" onclick="toggleAssetSafetyLock('reference_library','${it.id}', ${!it.safety_locked})" title="${it.safety_locked ? "Unlock asset" : "Mark Safety Locked (Private — prevents sharing or publishing)"}" class="px-1.5 py-0.5 rounded text-[9px] font-bold border transition ${it.safety_locked ? "bg-rose-500/15 border-rose-500/35 text-rose-400" : "bg-slate-800/70 border-slate-700 text-slate-400 hover:text-amber-400"}">${it.safety_locked ? "🔒 Safety Locked" : "🔓 Safety Lock"}</button>
+                <button type="button" ${it.safety_locked ? "disabled title=\"Safety Locked — cannot share\"" : `onclick="openDirectShareModal('reference_library','${it.id}','${String(it.name || it.id).replace(/'/g, "\\'")}')"`} class="px-1.5 py-0.5 rounded text-[9px] font-bold border transition ${it.safety_locked ? "opacity-40 cursor-not-allowed bg-slate-800 border-slate-700 text-slate-500" : "bg-emerald-500/10 hover:bg-emerald-500/20 border-emerald-500/30 text-emerald-400"}">🤝 Share Free</button>
+              </div>
               <div class="p-2.5 flex-1 flex flex-col justify-between gap-1.5">
                 <div class="font-bold text-xs text-white truncate" title="${it.name}">${it.name}</div>
                 <div class="flex flex-wrap gap-1">
@@ -7163,6 +9047,20 @@ function renderSignInGate() {
           <svg class="w-5 h-5" viewBox="0 0 24 24"><path fill="#4285F4" d="M23.745 12.27c0-.79-.07-1.54-.19-2.27h-11.3v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"/><path fill="#34A853" d="M12.255 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96h-3.98v3.09C3.515 21.3 7.565 24 12.255 24z"/><path fill="#FBBC05" d="M5.525 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62h-3.98a11.86 11.86 0 000 10.76l3.98-3.09z"/><path fill="#EA4335" d="M12.255 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C18.205 1.19 15.495 0 12.255 0c-4.69 0-8.74 2.7-10.71 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"/></svg>
           <span>${t("sign_in_google")}</span>
         </button>
+
+        <div class="flex items-center gap-2 text-[11px] text-slate-400">
+          <div class="h-px flex-1 bg-slate-800/60"></div><span>or sign in with username / email</span><div class="h-px flex-1 bg-slate-800/60"></div>
+        </div>
+
+        <div class="space-y-2 text-left">
+          <div class="flex items-center gap-2">
+            <input id="gate-username-input" value="lumina.e2e.tester@lumina.studio" onkeydown="if(event.key==='Enter') signInWithUsernameBox()" placeholder="Enter username or email..." class="flex-1 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-white focus:outline-none focus:border-indigo-500" />
+            <button type="button" onclick="signInWithUsernameBox()" class="px-4 py-2.5 rounded-xl lumina-grad text-xs font-bold text-white shadow shrink-0">Sign In</button>
+          </div>
+          <button type="button" onclick="signInWithUsernameBox('lumina.e2e.tester@lumina.studio','Lumina Testing Agent')" class="w-full py-2 px-3 rounded-xl bg-indigo-500/10 hover:bg-indigo-500/20 border border-indigo-500/30 text-indigo-400 text-xs font-bold transition">
+            🤖 Quick Sign In as Lumina Testing Agent (lumina.e2e.tester@lumina.studio)
+          </button>
+        </div>
         <div class="pt-3 border-t border-slate-800/40 text-[11px] text-slate-400">
           Every account gets its own isolated workspace &bull; Multi-language UI &bull; 1080p/4K Cloud & Local Pipeline
         </div>
@@ -8089,7 +9987,7 @@ function renderDubbingStudio() {
 
   return `
     <div class="w-full grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-      <!-- Left Sidebar: Search + Production List (matches Live Workflow) -->
+      <!-- Left Sidebar: Search + Production List (matches Production Pipeline) -->
       <div class="lg:col-span-2 glass rounded-2xl p-3 space-y-2.5 lg:sticky lg:top-20 max-h-[calc(100vh-110px)] flex flex-col">
         <div class="flex items-center justify-between">
           <div class="text-xs font-extrabold text-white">Productions</div>
@@ -8286,6 +10184,819 @@ function renderDubbingStudio() {
     </div>`;
 }
 
+
+// ============================================================================
+// CREATOR MARKETPLACE, PURCHASED VAULT, SAFETY LOCK & WORKFLOW IMAGE PICKER
+// ============================================================================
+async function loadPurchasedVault() {
+  try {
+    const [vr, sr] = await Promise.all([
+      fetch("/api/purchased-vault"),
+      fetch("/api/shared-with-me"),
+    ]);
+    if (vr.ok) {
+      const vd = await vr.json();
+      state.purchasedVault = Array.isArray(vd.items) ? vd.items : [];
+    }
+    if (sr.ok) {
+      const sd = await sr.json();
+      state.sharedWithMe = Array.isArray(sd.incoming) ? sd.incoming : [];
+      state.sharedByMe = Array.isArray(sd.outgoing) ? sd.outgoing : [];
+    }
+    if (["purchased_vault", "create", "marketplace"].includes(state.view)) render();
+  } catch (_) {}
+}
+
+async function loadMarketplace() {
+  try {
+    const cat = state.mktCategory || "all";
+    const pricing = state.mktPricing || "all";
+    const q = state.mktSearch || "";
+    const qs = new URLSearchParams({ category: cat, pricing, q }).toString();
+    const r = await fetch(`/api/marketplace/listings?${qs}`);
+    if (!r.ok) return;
+    const d = await r.json();
+    state.mktListings = Array.isArray(d.listings) ? d.listings : [];
+    state.mktMyListings = Array.isArray(d.my_listings) ? d.my_listings : [];
+    state.mktEarnings = d.earnings || { balance_credits: 0, total_earned_credits: 0, total_sales: 0, ledger: [] };
+    state.purchasedVault = Array.isArray(d.purchased_vault) ? d.purchased_vault : (state.purchasedVault || []);
+    if (d.is_admin) state.userPresetsIsAdmin = true;
+    if (state.view === "marketplace") render();
+  } catch (_) {}
+}
+
+window.setMktTab = (tab) => { state.mktTab = tab; render(); };
+window.setMktCategory = (cat) => { state.mktCategory = cat; loadMarketplace(); };
+window.setMktPricing = (pr) => { state.mktPricing = pr; loadMarketplace(); };
+window.setVaultTab = (tab) => { state.vaultTab = tab; render(); };
+
+window.publishMarketplaceAsset = async () => {
+  const title = (document.getElementById("mkt-pub-title")?.value || "").trim();
+  const category = document.getElementById("mkt-pub-cat")?.value || "script";
+  const price = parseInt(document.getElementById("mkt-pub-price")?.value || "0", 10) || 0;
+  const license = document.getElementById("mkt-pub-license")?.value || "single_commercial";
+  const studioTab = document.getElementById("mkt-pub-studio")?.value || "";
+  const tags = (document.getElementById("mkt-pub-tags")?.value || "").trim();
+  const desc = (document.getElementById("mkt-pub-desc")?.value || "").trim();
+  const scriptText = (document.getElementById("mkt-pub-script")?.value || "").trim();
+  const fileEl = document.getElementById("mkt-pub-file");
+  if (!title) return showToast("Please enter a title for your listing.", "error");
+  const fd = new FormData();
+  fd.append("title", title);
+  fd.append("category", category);
+  fd.append("price_credits", String(price));
+  fd.append("license_type", license);
+  fd.append("studio_tab", studioTab);
+  fd.append("tags", tags);
+  fd.append("description", desc);
+  fd.append("script_text", scriptText);
+  if (fileEl && fileEl.files && fileEl.files[0]) fd.append("file", fileEl.files[0]);
+  const r = await fetch("/api/marketplace/listings", { method: "POST", body: fd });
+  const d = await r.json();
+  if (!r.ok) return showToast(d.detail || "Failed to publish listing", "error");
+  showToast(`Published "${title}" to Creator Marketplace!`, "success");
+  state.mktTab = "browse";
+  await loadMarketplace();
+};
+
+window.buyMarketplaceListing = async (listingId) => {
+  const r = await fetch(`/api/marketplace/listings/${encodeURIComponent(listingId)}/buy`, { method: "POST" });
+  const d = await r.json();
+  if (!r.ok) return showToast(d.detail || "Purchase failed", "error");
+  state.purchasedVault = d.purchased_vault || state.purchasedVault;
+  showToast(d.already_owned ? "Already in your Purchased Vault!" : "Unlocked & saved to your Purchased Vault!", "success");
+  await loadMarketplace();
+};
+
+window.deleteMarketplaceListing = async (listingId) => {
+  const r = await fetch(`/api/marketplace/listings/${encodeURIComponent(listingId)}`, { method: "DELETE" });
+  if (!r.ok) return showToast("Failed to delete listing", "error");
+  showToast("Listing removed.", "success");
+  await loadMarketplace();
+};
+
+window.deletePurchasedVaultItem = async (itemId) => {
+  const r = await fetch(`/api/purchased-vault/${encodeURIComponent(itemId)}`, { method: "DELETE" });
+  if (!r.ok) return showToast("Failed to remove item", "error");
+  const d = await r.json();
+  state.purchasedVault = d.items || [];
+  showToast("Removed from Purchased Vault.", "success");
+  render();
+};
+
+window.loadVaultScriptIntoCreate = (itemId) => {
+  const all = [...(state.purchasedVault || []), ...(state.sharedWithMe || [])];
+  const it = all.find((x) => x.id === itemId);
+  if (!it) return;
+  state.createCustomScript = it.script_text || "";
+  state.showCustomScript = true;
+  if (!state.createTheme) state.createTheme = it.title || "";
+  showToast(`Loaded "${it.title}" into Custom Script!`, "success");
+  navigate("create", it.studio_tab ? { createTab: it.studio_tab } : {});
+};
+
+window.toggleAssetSafetyLock = async (library, itemId, locked) => {
+  const r = await fetch("/api/assets/safety-lock", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ library, item_id: itemId, locked }),
+  });
+  const d = await r.json();
+  if (!r.ok) return showToast(d.detail || "Could not update Safety Lock", "error");
+  showToast(locked ? "🔒 Safety Locked — Private & non-shareable." : "🔓 Safety Lock removed.", "success");
+  if (library === "reference_library" && typeof loadReferences === "function") await loadReferences();
+  else await loadPurchasedVault();
+  render();
+};
+
+window.openDirectShareModal = (library, itemId, title) => {
+  document.getElementById("direct-share-modal")?.remove();
+  const modal = document.createElement("div");
+  modal.id = "direct-share-modal";
+  modal.className = "fixed inset-0 z-[95] flex items-center justify-center bg-black/70 backdrop-blur-sm p-4";
+  modal.innerHTML = `
+    <div class="glass w-full max-w-md rounded-2xl border border-emerald-500/35 p-5 space-y-4 shadow-2xl">
+      <div class="flex items-center justify-between gap-2">
+        <div>
+          <h3 class="text-sm font-extrabold text-white">🤝 Share Freely with Friends, Family &amp; Coworkers</h3>
+          <p class="text-[11px] text-slate-400 truncate mt-0.5">${escapeHtml(title)}</p>
+        </div>
+        <button type="button" onclick="document.getElementById('direct-share-modal')?.remove()" class="text-xs text-slate-400 hover:text-white font-bold">✕</button>
+      </div>
+      <div class="space-y-2.5">
+        <div>
+          <label class="text-[10px] font-bold uppercase text-slate-400 block mb-1">Recipient Email</label>
+          <input id="dsm-email" type="email" placeholder="friend@example.com" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white" />
+        </div>
+        <div>
+          <label class="text-[10px] font-bold uppercase text-slate-400 block mb-1">Relationship</label>
+          <select id="dsm-rel" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white">
+            <option value="Family">👨‍👩‍👧‍👦 Family</option>
+            <option value="Friend">🤝 Friend</option>
+            <option value="Coworker / Team">💼 Coworker / Team</option>
+          </select>
+        </div>
+        <div>
+          <label class="text-[10px] font-bold uppercase text-slate-400 block mb-1">Personal Note (Optional)</label>
+          <input id="dsm-note" placeholder="Here's our family photo / project script!" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white" />
+        </div>
+      </div>
+      <div class="flex justify-end gap-2">
+        <button type="button" onclick="document.getElementById('direct-share-modal')?.remove()" class="px-3 py-1.5 rounded-xl bg-slate-800 text-xs font-semibold text-slate-300">Cancel</button>
+        <button type="button" onclick="submitDirectShare('${library}','${itemId}')" class="px-4 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold">Send Free Share</button>
+      </div>
+    </div>`;
+  document.body.appendChild(modal);
+};
+
+window.submitDirectShare = async (library, itemId) => {
+  const email = (document.getElementById("dsm-email")?.value || "").trim();
+  const relation = document.getElementById("dsm-rel")?.value || "Friend";
+  const note = (document.getElementById("dsm-note")?.value || "").trim();
+  const r = await fetch("/api/assets/share-direct", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ library, item_id: itemId, recipient_email: email, relation, note }),
+  });
+  const d = await r.json();
+  if (!r.ok) return showToast(d.detail || "Share failed", "error");
+  document.getElementById("direct-share-modal")?.remove();
+  showToast(`Shared freely with ${email}!`, "success");
+};
+
+window.openWorkflowImagePickerModal = async (prodId, targetName) => {
+  document.getElementById("wf-img-picker-modal")?.remove();
+  if (!state.refLibData && typeof loadReferences === "function") await loadReferences();
+  if (!state.purchasedVault) await loadPurchasedVault();
+  const refImgs = (state.refLibData?.items || []).filter((x) => x.image_url);
+  const vaultImgs = [
+    ...(state.purchasedVault || []).filter((x) => (x.category === "image" || x.category === "character") && x.media_url),
+    ...(state.sharedWithMe || []).filter((x) => (x.category === "image" || x.category === "character") && x.media_url),
+  ];
+  const isNew = targetName === "__new__";
+  const modal = document.createElement("div");
+  modal.id = "wf-img-picker-modal";
+  modal.className = "fixed inset-0 z-[95] flex items-center justify-center bg-black/70 backdrop-blur-sm p-4";
+  modal.innerHTML = `
+    <div class="glass w-full max-w-2xl max-h-[85vh] overflow-y-auto rounded-2xl border border-emerald-500/35 p-5 space-y-4 shadow-2xl">
+      <div class="flex items-center justify-between gap-2 border-b border-slate-800 pb-3">
+        <div>
+          <h3 class="text-sm font-extrabold text-white">🖼️ ${isNew ? "Add New Scene Image" : `Replace ${escapeHtml(targetName)}`}</h3>
+          <p class="text-[11px] text-slate-400">Upload your own photo/art OR pick from your Reference Library or Purchased Vault.</p>
+        </div>
+        <button type="button" onclick="document.getElementById('wf-img-picker-modal')?.remove()" class="px-2.5 py-1 rounded-lg bg-slate-800 text-xs font-bold text-slate-300">✕ Close</button>
+      </div>
+
+      <!-- 1. Upload from Device -->
+      <div class="p-3.5 rounded-xl bg-slate-900/60 border border-slate-800 space-y-2">
+        <div class="text-xs font-bold text-emerald-400 uppercase tracking-wider">1. Upload Image from Your Device</div>
+        <div class="flex items-center gap-2">
+          <input id="wf-img-upload-input" type="file" accept="image/png,image/jpeg,image/webp" class="flex-1 text-xs text-slate-300" />
+          <button type="button" onclick="applyWorkflowImageUpload('${prodId}','${targetName}')" class="px-4 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shrink-0">Upload &amp; Apply</button>
+        </div>
+      </div>
+
+      <!-- 2. My Created Reference Library -->
+      <div class="space-y-2">
+        <div class="text-xs font-bold text-indigo-400 uppercase tracking-wider">2. Pick from Reference Library (Created by You • ${refImgs.length})</div>
+        ${refImgs.length ? `
+          <div class="grid grid-cols-3 sm:grid-cols-5 gap-2">
+            ${refImgs.slice(0, 20).map((it) => `
+              <button type="button" onclick="applyWorkflowImageFromSource('${prodId}','${targetName}','ref_library','${it.id}')" class="rounded-xl overflow-hidden border border-slate-800 hover:border-indigo-400 bg-black text-left group">
+                <img src="${it.image_url}" loading="lazy" class="w-full h-24 object-contain group-hover:scale-105 transition" />
+                <div class="px-1.5 py-1 text-[10px] font-semibold text-white truncate bg-slate-900">${escapeHtml(it.name || it.id)}</div>
+              </button>`).join("")}
+          </div>` : `<div class="text-xs text-slate-400">No images in your Reference Library yet.</div>`}
+      </div>
+
+      <!-- 3. Purchased Vault & Shared With Me -->
+      <div class="space-y-2">
+        <div class="text-xs font-bold text-amber-400 uppercase tracking-wider">3. Pick from Purchased Vault &amp; Shared With Me (${vaultImgs.length})</div>
+        ${vaultImgs.length ? `
+          <div class="grid grid-cols-3 sm:grid-cols-5 gap-2">
+            ${vaultImgs.slice(0, 20).map((it) => `
+              <button type="button" onclick="applyWorkflowImageFromSource('${prodId}','${targetName}','purchased_vault','${it.id}')" class="rounded-xl overflow-hidden border border-slate-800 hover:border-amber-400 bg-black text-left group">
+                <img src="${it.media_url}" loading="lazy" class="w-full h-24 object-contain group-hover:scale-105 transition" />
+                <div class="px-1.5 py-1 text-[10px] font-semibold text-white truncate bg-slate-900">${escapeHtml(it.title || it.id)}</div>
+              </button>`).join("")}
+          </div>` : `<div class="text-xs text-slate-400">No purchased or shared images yet — browse Creator Marketplace!</div>`}
+      </div>
+    </div>`;
+  document.body.appendChild(modal);
+};
+
+window.applyWorkflowImageUpload = async (prodId, targetName) => {
+  const inp = document.getElementById("wf-img-upload-input");
+  if (!inp || !inp.files || !inp.files[0]) return showToast("Choose an image file first.", "error");
+  const fd = new FormData();
+  fd.append("target_name", targetName);
+  fd.append("source_kind", "upload");
+  fd.append("file", inp.files[0]);
+  const r = await fetch(`/api/productions/${encodeURIComponent(prodId)}/visual-assets/replace`, { method: "POST", body: fd });
+  const d = await r.json();
+  if (!r.ok) return showToast(d.detail || "Upload failed", "error");
+  document.getElementById("wf-img-picker-modal")?.remove();
+  showToast(`Saved ${d.filename}!`, "success");
+  if (typeof refreshWorkflowPanel === "function") await refreshWorkflowPanel();
+};
+
+window.applyWorkflowImageFromSource = async (prodId, targetName, sourceKind, sourceId) => {
+  const fd = new FormData();
+  fd.append("target_name", targetName);
+  fd.append("source_kind", sourceKind);
+  fd.append("source_id", sourceId);
+  const r = await fetch(`/api/productions/${encodeURIComponent(prodId)}/visual-assets/replace`, { method: "POST", body: fd });
+  const d = await r.json();
+  if (!r.ok) return showToast(d.detail || "Could not apply image", "error");
+  document.getElementById("wf-img-picker-modal")?.remove();
+  showToast(`Applied to ${d.filename}!`, "success");
+  if (typeof refreshWorkflowPanel === "function") await refreshWorkflowPanel();
+};
+
+
+window.openWorkflowVideoPickerModal = async (prodId, action, targetName, sceneCount) => {
+  document.getElementById("wf-vid-picker-modal")?.remove();
+  if (!state.purchasedVault) await loadPurchasedVault();
+  const vaultVids = [
+    ...(state.purchasedVault || []).filter((x) => x.category === "video" && x.media_url),
+    ...(state.sharedWithMe || []).filter((x) => x.category === "video" && x.media_url),
+  ];
+  const isReplace = action === "replace";
+  const maxSc = Math.max(1, Number(sceneCount || 4));
+  const sceneOpts = Array.from({ length: maxSc }, (_, i) => `<option value="${i + 1}">After Scene ${i + 1}</option>`).join("");
+  const modal = document.createElement("div");
+  modal.id = "wf-vid-picker-modal";
+  modal.className = "fixed inset-0 z-[95] flex items-center justify-center bg-black/75 backdrop-blur-sm p-4";
+  modal.innerHTML = `
+    <div class="glass w-full max-w-xl max-h-[85vh] overflow-y-auto rounded-2xl border border-indigo-500/35 p-5 space-y-4 shadow-2xl">
+      <div class="flex items-center justify-between gap-2 border-b border-slate-800 pb-3">
+        <div>
+          <h3 class="text-sm font-extrabold text-white">🎬 ${isReplace ? `Replace ${escapeHtml(targetName)}` : "Add Video Clip to Timeline"}</h3>
+          <p class="text-[11px] text-slate-400">Insert at the beginning, between any scenes, or at the end — Assembly stitches all clips automatically.</p>
+        </div>
+        <button type="button" onclick="document.getElementById('wf-vid-picker-modal')?.remove()" class="px-2.5 py-1 rounded-lg bg-slate-800 text-xs font-bold text-slate-300">✕ Close</button>
+      </div>
+
+      ${!isReplace ? `
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 p-3 rounded-xl bg-slate-900/60 border border-slate-800">
+        <div>
+          <label class="text-[10px] font-bold uppercase text-slate-400 block mb-1">Sequential Slot Mode</label>
+          <select id="wf-vid-pos" onchange="document.getElementById('wf-vid-after-wrap').classList.toggle('hidden', this.value === 'new_scene_before' || this.value === 'new_scene_end')" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white">
+            <option value="add_shot_in_scene" selected>➕ Add Shot inside Scene N (e.g. 1.0.1, 1.0.2)</option>
+            <option value="new_scene_after">✨ New Scene after Scene N (e.g. 1.1.0, 1.2.0)</option>
+            <option value="new_scene_before">⏮️ New Scene before Scene 1 (0.1.0)</option>
+            <option value="new_scene_end">⏭️ New Scene at End (${maxSc + 1}.0.0)</option>
+          </select>
+        </div>
+        <div id="wf-vid-after-wrap">
+          <label class="text-[10px] font-bold uppercase text-slate-400 block mb-1">Target Scene #</label>
+          <select id="wf-vid-after" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white">
+            ${sceneOpts}
+          </select>
+        </div>
+      </div>` : ""}
+
+      <!-- 1. Upload Video from Device -->
+      <div class="p-3.5 rounded-xl bg-slate-900/60 border border-slate-800 space-y-2">
+        <div class="text-xs font-bold text-indigo-400 uppercase tracking-wider">1. Upload Video Clip (.mp4, .mov, .webm)</div>
+        <div class="flex items-center gap-2">
+          <input id="wf-vid-upload-input" type="file" accept="video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm" class="flex-1 text-xs text-slate-300" />
+          <button type="button" onclick="applyWorkflowVideoUpload('${prodId}','${action}','${targetName}')" class="px-4 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold shrink-0">Upload &amp; Apply</button>
+        </div>
+      </div>
+
+      <!-- 2. Pick from Purchased Vault / Shared With Me -->
+      <div class="space-y-2">
+        <div class="text-xs font-bold text-amber-400 uppercase tracking-wider">2. Pick from Purchased Vault &amp; Shared With Me (${vaultVids.length})</div>
+        ${vaultVids.length ? `
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            ${vaultVids.slice(0, 12).map((it) => `
+              <div class="rounded-xl overflow-hidden border border-slate-800 bg-slate-900/70 p-2 space-y-1.5">
+                <video src="${it.media_url}" controls preload="metadata" class="w-full h-28 bg-black rounded-lg object-contain"></video>
+                <div class="flex items-center justify-between gap-2">
+                  <span class="text-[11px] font-semibold text-white truncate">${escapeHtml(it.title || it.id)}</span>
+                  <button type="button" onclick="applyWorkflowVideoFromVault('${prodId}','${action}','${targetName}','${it.id}')" class="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-[10px] font-extrabold shrink-0">Use Clip</button>
+                </div>
+              </div>`).join("")}
+          </div>` : `<div class="text-xs text-slate-400">No purchased or shared video clips yet — browse Creator Marketplace or upload a file above.</div>`}
+      </div>
+    </div>`;
+  document.body.appendChild(modal);
+};
+
+window.applyWorkflowVideoUpload = async (prodId, action, targetName) => {
+  const inp = document.getElementById("wf-vid-upload-input");
+  if (!inp || !inp.files || !inp.files[0]) return showToast("Choose a video file first.", "error");
+  const pos = document.getElementById("wf-vid-pos")?.value || "end";
+  const afterSc = document.getElementById("wf-vid-after")?.value || "1";
+  const fd = new FormData();
+  fd.append("action", action);
+  fd.append("target_name", targetName || "");
+  fd.append("slot_mode", pos);
+  fd.append("ref_scene", afterSc);
+  fd.append("source_kind", "upload");
+  fd.append("file", inp.files[0]);
+  const r = await fetch(`/api/productions/${encodeURIComponent(prodId)}/video-assets/manage`, { method: "POST", body: fd });
+  const d = await r.json();
+  if (!r.ok) return showToast(d.detail || "Video upload failed", "error");
+  document.getElementById("wf-vid-picker-modal")?.remove();
+  showToast(`Saved ${d.filename}! Click Reassemble Final to stitch all clips.`, "success");
+  if (typeof refreshWorkflowPanel === "function") await refreshWorkflowPanel();
+};
+
+window.applyWorkflowVideoFromVault = async (prodId, action, targetName, sourceId) => {
+  const pos = document.getElementById("wf-vid-pos")?.value || "end";
+  const afterSc = document.getElementById("wf-vid-after")?.value || "1";
+  const fd = new FormData();
+  fd.append("action", action);
+  fd.append("target_name", targetName || "");
+  fd.append("slot_mode", pos);
+  fd.append("ref_scene", afterSc);
+  fd.append("source_kind", "purchased_vault");
+  fd.append("source_id", sourceId);
+  const r = await fetch(`/api/productions/${encodeURIComponent(prodId)}/video-assets/manage`, { method: "POST", body: fd });
+  const d = await r.json();
+  if (!r.ok) return showToast(d.detail || "Could not apply clip", "error");
+  document.getElementById("wf-vid-picker-modal")?.remove();
+  showToast(`Added ${d.filename}! Click Reassemble Final to stitch all clips.`, "success");
+  if (typeof refreshWorkflowPanel === "function") await refreshWorkflowPanel();
+};
+
+
+window.openWorkflowAudioUploadModal = (prodId, sceneCount) => {
+  document.getElementById("wf-aud-picker-modal")?.remove();
+  const maxSc = Math.max(1, Number(sceneCount || 4));
+  const sceneOpts = Array.from({ length: maxSc }, (_, i) => `<option value="${i + 1}">Scene ${i + 1}</option>`).join("");
+  const modal = document.createElement("div");
+  modal.id = "wf-aud-picker-modal";
+  modal.className = "fixed inset-0 z-[95] flex items-center justify-center bg-black/75 backdrop-blur-sm p-4";
+  modal.innerHTML = `
+    <div class="glass w-full max-w-md rounded-2xl border border-amber-500/35 p-5 space-y-4 shadow-2xl">
+      <div class="flex items-center justify-between gap-2">
+        <div>
+          <h3 class="text-sm font-extrabold text-white">🎵 Add Audio / Voice Clip (Sequential Slot)</h3>
+          <p class="text-[11px] text-slate-400">Stored as 1.0.1 / 1.1.0 so Resume never overwrites your clip.</p>
+        </div>
+        <button type="button" onclick="document.getElementById('wf-aud-picker-modal')?.remove()" class="text-xs text-slate-400 hover:text-white font-bold">✕</button>
+      </div>
+      <div class="grid grid-cols-1 gap-2.5">
+        <select id="wf-aud-mode" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white">
+          <option value="add_shot_in_scene">➕ Add Shot Audio inside Scene N (e.g. 1.0.1)</option>
+          <option value="new_scene_after">✨ New Scene Audio after Scene N (e.g. 1.1.0)</option>
+          <option value="new_scene_before">⏮️ New Scene Audio before Scene 1 (0.1.0)</option>
+          <option value="new_scene_end">⏭️ New Scene Audio at End (${maxSc + 1}.0.0)</option>
+        </select>
+        <select id="wf-aud-scene" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white">${sceneOpts}</select>
+        <input id="wf-aud-file" type="file" accept="audio/*,.mp3,.wav,.m4a,.ogg" class="w-full text-xs text-slate-300" />
+      </div>
+      <div class="flex justify-end gap-2">
+        <button type="button" onclick="document.getElementById('wf-aud-picker-modal')?.remove()" class="px-3 py-1.5 rounded-xl bg-slate-800 text-xs font-semibold text-slate-300">Cancel</button>
+        <button type="button" onclick="submitWorkflowAudioUpload('${prodId}')" class="px-4 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold">Upload Audio Slot</button>
+      </div>
+    </div>`;
+  document.body.appendChild(modal);
+};
+
+window.submitWorkflowAudioUpload = async (prodId) => {
+  const inp = document.getElementById("wf-aud-file");
+  if (!inp || !inp.files || !inp.files[0]) return showToast("Choose an audio file first.", "error");
+  const fd = new FormData();
+  fd.append("slot_mode", document.getElementById("wf-aud-mode")?.value || "add_shot_in_scene");
+  fd.append("ref_scene", document.getElementById("wf-aud-scene")?.value || "1");
+  fd.append("file", inp.files[0]);
+  const r = await fetch(`/api/productions/${encodeURIComponent(prodId)}/audio-assets/manage`, { method: "POST", body: fd });
+  const d = await r.json();
+  if (!r.ok) return showToast(d.detail || "Audio upload failed", "error");
+  document.getElementById("wf-aud-picker-modal")?.remove();
+  showToast(`Added audio slot ${d.slot} (${d.filename})!`, "success");
+  if (typeof refreshWorkflowPanel === "function") await refreshWorkflowPanel();
+};
+
+function renderPurchasedVaultView() {
+  const vTab = state.vaultTab || "purchased";
+  const purchased = state.purchasedVault || [];
+  const shared = state.sharedWithMe || [];
+  const list = vTab === "shared" ? shared : purchased;
+  const catBadge = { script: "📝 Script / Idea", image: "🎨 Art / Image", audio: "🎵 Music / Audio", video: "🎬 Video Clip", character: "🎭 Cast" };
+  return `
+    <div class="max-w-[1440px] mx-auto space-y-5 pb-8">
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h1 class="text-2xl font-extrabold text-white">🛒 Purchased Vault &amp; Shared Assets</h1>
+          <p class="text-xs text-slate-400 mt-0.5">Kept cleanly separate from your own created Reference Library. Use any script, image, audio, or clip directly in New Production or Production Pipeline.</p>
+        </div>
+        <div class="flex items-center gap-2">
+          <button type="button" onclick="navigate('references')" class="px-3 py-1.5 rounded-xl glass text-xs font-semibold text-slate-300 hover:text-white">My Created Library</button>
+          <button type="button" onclick="navigate('marketplace')" class="px-4 py-1.5 rounded-xl lumina-grad text-xs font-bold text-white shadow">🛍️ Browse Marketplace</button>
+        </div>
+      </div>
+
+      <div class="inline-flex items-center p-1 rounded-xl bg-slate-900/70 border border-slate-800">
+        <button type="button" onclick="setVaultTab('purchased')" class="px-3.5 py-1.5 rounded-lg text-xs font-bold transition ${vTab === "purchased" ? "chip-active" : "text-slate-400 hover:text-white"}">🛒 Purchased Vault (${purchased.length})</button>
+        <button type="button" onclick="setVaultTab('shared')" class="px-3.5 py-1.5 rounded-lg text-xs font-bold transition ${vTab === "shared" ? "chip-active" : "text-slate-400 hover:text-white"}">🤝 Shared With Me (${shared.length})</button>
+      </div>
+
+      ${list.length ? `
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+          ${list.map((it) => `
+            <div class="glass rounded-2xl overflow-hidden border border-slate-800/80 flex flex-col justify-between">
+              <div>
+                ${(it.category === "image" || it.category === "character") && it.media_url ? `<div class="h-40 bg-black flex items-center justify-center"><img src="${it.media_url}" loading="lazy" class="w-full h-full object-contain" /></div>` : ""}
+                ${it.category === "video" && it.media_url ? `<video src="${it.media_url}" controls preload="metadata" class="w-full h-40 bg-black object-contain"></video>` : ""}
+                ${it.category === "audio" && it.media_url ? `<div class="p-3 bg-slate-950/60"><audio src="${it.media_url}" controls class="w-full h-9"></audio></div>` : ""}
+                <div class="p-3.5 space-y-2">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-500/15 text-indigo-400">${catBadge[it.category] || it.category}</span>
+                    ${it.safety_locked ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-500/15 text-rose-400">🔒 Safety Locked</span>` : ""}
+                  </div>
+                  <div class="font-bold text-sm text-white truncate">${escapeHtml(it.title)}</div>
+                  <div class="text-[11px] text-slate-400">${vTab === "shared" ? `Shared free by ${escapeHtml(it.from_name || it.from_email)} (${escapeHtml(it.relation || "Friend")})` : `By ${escapeHtml(it.creator_name || "Creator")} • ${it.price_credits ? it.price_credits + " cr" : "Free"}`}</div>
+                  ${it.note ? `<div class="text-[11px] italic text-emerald-400">"${escapeHtml(it.note)}"</div>` : ""}
+                  ${it.script_text ? `<p class="text-[11px] text-slate-300 line-clamp-3 bg-slate-900/60 p-2 rounded-lg">${escapeHtml(it.script_text)}</p>` : ""}
+                </div>
+              </div>
+              <div class="px-3.5 py-2.5 border-t border-slate-800/70 flex flex-wrap items-center gap-1.5">
+                ${it.category === "script" ? `<button type="button" onclick="loadVaultScriptIntoCreate('${it.id}')" class="flex-1 py-1.5 px-2 rounded-lg lumina-grad text-[11px] font-bold text-white">✨ Use in Studio</button>` : ""}
+                ${vTab === "purchased" ? `
+                  <button type="button" onclick="toggleAssetSafetyLock('purchased_vault','${it.id}', ${!it.safety_locked})" class="px-2 py-1 rounded-lg text-[10px] font-bold border ${it.safety_locked ? "bg-rose-500/15 border-rose-500/35 text-rose-400" : "bg-slate-800 border-slate-700 text-slate-300"}">${it.safety_locked ? "🔒 Locked" : "🔓 Lock"}</button>
+                  <button type="button" ${it.safety_locked ? "disabled" : `onclick="openDirectShareModal('purchased_vault','${it.id}','${String(it.title || "").replace(/'/g, "\\'")}')"`} class="px-2 py-1 rounded-lg text-[10px] font-bold border ${it.safety_locked ? "opacity-40 cursor-not-allowed bg-slate-800 border-slate-700 text-slate-500" : "bg-emerald-500/10 border-emerald-500/30 text-emerald-400"}">🤝 Share</button>
+                  <button type="button" onclick="deletePurchasedVaultItem('${it.id}')" class="p-1 rounded-lg text-slate-400 hover:text-rose-400"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
+                ` : ""}
+              </div>
+            </div>`).join("")}
+        </div>
+      ` : `
+        <div class="glass rounded-2xl py-14 px-6 text-center space-y-2">
+          <p class="text-sm font-bold text-white">${vTab === "shared" ? "No assets shared with you yet." : "Your Purchased Vault is empty."}</p>
+          <p class="text-xs text-slate-400">${vTab === "shared" ? "Friends, family, and coworkers can share unlocked scripts, photos, music, and clips with you freely." : "Explore the Creator Marketplace to unlock scripts, art, thumbnails, music, video clips, and characters."}</p>
+        </div>
+      `}
+    </div>`;
+}
+
+function renderMarketplaceView() {
+  const mTab = state.mktTab || "browse";
+  const listings = state.mktListings || [];
+  const myListings = state.mktMyListings || [];
+  const earn = state.mktEarnings || { balance_credits: 0, total_earned_credits: 0, total_sales: 0, ledger: [] };
+  const cat = state.mktCategory || "all";
+  const pricing = state.mktPricing || "all";
+  const catLabels = { script: "📝 Script / Idea", image: "🎨 Art / Thumbnail", audio: "🎵 Music / Audio", video: "🎬 Video Clip", character: "🎭 Cast / Character" };
+
+  return `
+    <div class="max-w-[1440px] mx-auto space-y-6 pb-8">
+      <!-- Header -->
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h1 class="text-2xl font-extrabold text-white">🛍️ Lumina Creator Marketplace</h1>
+          <p class="text-xs text-slate-400 mt-0.5">Sell your scripts, ideas, thumbnails, art, music, video clips &amp; cast (80% creator revenue share) — or unlock assets straight into your Purchased Vault.</p>
+        </div>
+        <div class="flex items-center gap-2">
+          <button type="button" onclick="navigate('purchased_vault')" class="px-3.5 py-2 rounded-xl glass text-xs font-semibold text-emerald-400">🛒 Purchased Vault (${(state.purchasedVault || []).length})</button>
+          <button type="button" onclick="setMktTab('publish')" class="px-4 py-2 rounded-xl lumina-grad text-xs font-bold text-white shadow">+ Publish &amp; Earn</button>
+        </div>
+      </div>
+
+      <!-- Tabs -->
+      <div class="flex flex-wrap items-center gap-2 border-b border-slate-800 pb-3">
+        ${[
+          ["browse", "🛍️ Browse Store"],
+          ["publish", "✨ Publish Asset"],
+          ["mine", `📦 My Listings (${myListings.length})`],
+          ["earnings", `💰 Creator Earnings (${earn.balance_credits || 0} cr)`],
+        ].map(([tid, lbl]) => `
+          <button type="button" onclick="setMktTab('${tid}')" class="px-3.5 py-1.5 rounded-xl text-xs font-bold transition ${mTab === tid ? "chip-active" : "glass text-slate-300 hover:text-white"}">${lbl}</button>`).join("")}
+      </div>
+
+      ${mTab === "browse" ? `
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div class="flex flex-wrap gap-1.5">
+            ${[
+              ["all", "All Assets"],
+              ["script", "📝 Scripts & Ideas"],
+              ["image", "🎨 Art & Thumbnails"],
+              ["audio", "🎵 Music & Audio"],
+              ["video", "🎬 Video Clips"],
+              ["character", "🎭 Cast"],
+            ].map(([cid, clbl]) => `
+              <button type="button" onclick="setMktCategory('${cid}')" class="px-3 py-1 rounded-xl text-xs font-semibold border transition ${cat === cid ? "chip-active border-transparent" : "border-slate-800 bg-slate-900/60 text-slate-300"}">${clbl}</button>`).join("")}
+          </div>
+          <div class="flex items-center gap-2">
+            <select onchange="setMktPricing(this.value)" class="bg-slate-900 border border-slate-800 rounded-xl px-2.5 py-1.5 text-xs text-white">
+              <option value="all" ${pricing === "all" ? "selected" : ""}>All Prices</option>
+              <option value="free" ${pricing === "free" ? "selected" : ""}>Free Only</option>
+              <option value="paid" ${pricing === "paid" ? "selected" : ""}>Paid Only</option>
+            </select>
+            <input value="${escapeHtml(state.mktSearch || "")}" oninput="state.mktSearch=this.value; loadMarketplace();" placeholder="Search scripts, art, music..." class="w-48 bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-xs text-white" />
+          </div>
+        </div>
+
+        ${listings.length ? `
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+            ${listings.map((it) => `
+              <div class="glass home-card-lift rounded-2xl overflow-hidden border border-slate-800/80 flex flex-col justify-between">
+                <div>
+                  ${(it.category === "image" || it.category === "character") && it.media_url ? `<div class="h-44 bg-black flex items-center justify-center"><img src="${it.media_url}" loading="lazy" class="w-full h-full object-contain" /></div>` : ""}
+                  ${it.category === "video" && it.media_url ? `<video src="${it.media_url}" controls preload="metadata" class="w-full h-44 bg-black object-contain"></video>` : ""}
+                  ${it.category === "audio" && it.media_url ? `<div class="p-3 bg-slate-950/60"><audio src="${it.media_url}" controls class="w-full h-9"></audio></div>` : ""}
+                  <div class="p-4 space-y-2">
+                    <div class="flex items-center justify-between gap-2">
+                      <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-500/15 text-indigo-400">${catLabels[it.category] || it.category}</span>
+                      <span class="text-xs font-extrabold ${it.price_credits ? "text-amber-400" : "text-emerald-400"}">${it.price_credits ? `${it.price_credits} cr (${Number(it.price_usd || 0).toFixed(2)})` : "FREE"}</span>
+                    </div>
+                    <div class="font-bold text-sm text-white truncate">${escapeHtml(it.title)}</div>
+                    <div class="text-[11px] text-slate-400">by ${escapeHtml(it.creator_name || "Creator")} • ${it.sales_count || 0} unlocks</div>
+                    ${it.description ? `<p class="text-xs text-slate-300 line-clamp-2">${escapeHtml(it.description)}</p>` : ""}
+                    ${it.script_preview ? `<p class="text-[11px] text-slate-400 line-clamp-3 bg-slate-900/60 p-2 rounded-lg">${escapeHtml(it.script_preview)}</p>` : ""}
+                  </div>
+                </div>
+                <div class="px-4 py-3 border-t border-slate-800/70 flex items-center gap-2">
+                  ${it.is_purchased ? `
+                    <button type="button" onclick="navigate('purchased_vault')" class="flex-1 py-1.5 rounded-xl bg-emerald-600/20 border border-emerald-500/40 text-emerald-400 text-xs font-bold">✓ In Purchased Vault</button>
+                  ` : it.is_owner ? `
+                    <span class="flex-1 text-center text-[11px] font-semibold text-slate-400">Your Listing</span>
+                  ` : `
+                    <button type="button" onclick="buyMarketplaceListing('${it.id}')" class="flex-1 py-1.5 rounded-xl lumina-grad text-xs font-bold text-white shadow">${it.price_credits ? `Unlock (${it.price_credits} cr)` : "Get Free → Vault"}</button>
+                  `}
+                  ${(it.is_owner || _isCurrentUserAdmin()) ? `<button type="button" onclick="deleteMarketplaceListing('${it.id}')" class="p-1.5 rounded-xl text-slate-400 hover:text-rose-400" title="Remove listing"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>` : ""}
+                </div>
+              </div>`).join("")}
+          </div>
+        ` : `
+          <div class="glass rounded-2xl py-14 px-6 text-center space-y-2">
+            <p class="text-sm font-bold text-white">Be the first creator to publish in this category!</p>
+            <p class="text-xs text-slate-400">List your scripts, story ideas, thumbnails, art, music, or video clips and earn 80% on every unlock.</p>
+            <button type="button" onclick="setMktTab('publish')" class="mt-2 px-4 py-2 rounded-xl lumina-grad text-xs font-bold text-white">+ Publish First Asset</button>
+          </div>
+        `}
+      ` : mTab === "publish" ? `
+        <div class="glass rounded-2xl p-6 max-w-2xl space-y-4">
+          <div>
+            <h2 class="text-base font-extrabold text-white">Publish Asset to Creator Marketplace</h2>
+            <p class="text-xs text-slate-400">Creators earn <strong>80% revenue share</strong> on every paid unlock. Only publish assets you own rights to (Safety Locked private assets can never be published).</p>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label class="text-[11px] font-bold uppercase text-slate-400 block mb-1">Asset Title</label>
+              <input id="mkt-pub-title" placeholder="e.g. Viral Telugu Husband-Wife Coffee Script" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white" />
+            </div>
+            <div>
+              <label class="text-[11px] font-bold uppercase text-slate-400 block mb-1">Category</label>
+              <select id="mkt-pub-cat" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white">
+                <option value="script">📝 Script / Story Idea</option>
+                <option value="image">🎨 Art / Thumbnail / Image</option>
+                <option value="audio">🎵 Music / Audio Track</option>
+                <option value="video">🎬 Video Clip / B-Roll</option>
+                <option value="character">🎭 Cast / Character Sheet</option>
+              </select>
+            </div>
+            <div>
+              <label class="text-[11px] font-bold uppercase text-slate-400 block mb-1">Price in Credits (0 = Free, 100 cr = $1.00)</label>
+              <input id="mkt-pub-price" type="number" min="0" step="10" value="50" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white" />
+            </div>
+            <div>
+              <label class="text-[11px] font-bold uppercase text-slate-400 block mb-1">License</label>
+              <select id="mkt-pub-license" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white">
+                <option value="single_commercial">Single-Use Commercial</option>
+                <option value="unlimited_channel">Unlimited Channel License</option>
+                <option value="free_community">Free Community License</option>
+              </select>
+            </div>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <input id="mkt-pub-studio" placeholder="Best Studio Tab (optional, e.g. skit, cinema, music)" class="bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white" />
+            <input id="mkt-pub-tags" placeholder="Tags (comma-separated, e.g. telugu, comedy, 4k)" class="bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white" />
+          </div>
+          <input id="mkt-pub-desc" placeholder="Short description of what buyers get..." class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white" />
+          <div>
+            <label class="text-[11px] font-bold uppercase text-slate-400 block mb-1">Script / Story Idea Text (for Scripts &amp; Ideas)</label>
+            <textarea id="mkt-pub-script" rows="4" placeholder="Paste your full script, lyrics, or scene-by-scene idea..." class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"></textarea>
+          </div>
+          <div>
+            <label class="text-[11px] font-bold uppercase text-slate-400 block mb-1">Upload Media File (Image / Thumbnail / Audio / Video / Character)</label>
+            <input id="mkt-pub-file" type="file" accept="image/*,audio/*,video/*,.pdf,.txt" class="w-full text-xs text-slate-300" />
+          </div>
+          <button type="button" onclick="publishMarketplaceAsset()" class="px-5 py-2.5 rounded-xl lumina-grad text-xs font-bold text-white shadow">🚀 Publish to Marketplace</button>
+        </div>
+      ` : mTab === "mine" ? `
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+          ${myListings.length ? myListings.map((it) => `
+            <div class="glass rounded-2xl p-4 space-y-2 border border-slate-800">
+              <div class="flex items-center justify-between">
+                <span class="text-[10px] font-bold text-indigo-400 uppercase">${escapeHtml(it.category)}</span>
+                <span class="text-xs font-bold text-amber-400">${it.price_credits ? it.price_credits + " cr" : "Free"}</span>
+              </div>
+              <div class="font-bold text-sm text-white">${escapeHtml(it.title)}</div>
+              <div class="text-xs text-slate-400">${it.sales_count || 0} unlocks</div>
+              <button type="button" onclick="deleteMarketplaceListing('${it.id}')" class="text-xs font-bold text-rose-400 hover:underline">Remove Listing</button>
+            </div>`).join("") : `<div class="text-xs text-slate-400">You haven't published any assets yet.</div>`}
+        </div>
+      ` : `
+        <div class="space-y-4">
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div class="glass rounded-2xl p-5"><div class="text-xs text-slate-400">Available Earnings (80% Share)</div><div class="text-2xl font-extrabold text-emerald-400 mt-1">${earn.balance_credits || 0} cr <span class="text-xs font-semibold text-slate-400">(${((earn.balance_credits || 0) * 0.01).toFixed(2)})</span></div></div>
+            <div class="glass rounded-2xl p-5"><div class="text-xs text-slate-400">Lifetime Earned</div><div class="text-2xl font-extrabold text-white mt-1">${earn.total_earned_credits || 0} cr</div></div>
+            <div class="glass rounded-2xl p-5"><div class="text-xs text-slate-400">Total Asset Unlocks</div><div class="text-2xl font-extrabold text-indigo-400 mt-1">${earn.total_sales || 0}</div></div>
+          </div>
+          <div class="glass rounded-2xl p-5 space-y-2">
+            <div class="text-xs font-bold uppercase text-slate-400">Recent Sales Ledger</div>
+            ${(earn.ledger || []).length ? (earn.ledger || []).map((row) => `
+              <div class="flex items-center justify-between text-xs py-1.5 border-b border-slate-800/60">
+                <span class="text-white font-semibold">${escapeHtml(row.title)}</span>
+                <span class="text-emerald-400 font-bold">+${row.creator_credits} cr (80%)</span>
+              </div>`).join("") : `<div class="text-xs text-slate-400">Your sales will appear here as creators unlock your work.</div>`}
+          </div>
+        </div>
+      `}
+    </div>`;
+}
+
+
+function _computeLiveCreateEstimate() {
+  const st = state.aiStages || { script: true, music: true, voices: true, images: true, video: true, assembly: true };
+  if (st.script === false) {
+    return { costLabel: "$0.00 (0 cr • Layout Only)", timeLabel: "Instant (<1s)" };
+  }
+  const dur = Number(state.selectedDuration || 30);
+  const scenes = Math.max(2, Math.round(dur / 5.5));
+  const outMode = ["spiritual", "devotional", "music", "relaxation", "art_culture", "audio_to_video"].includes(state.createTab)
+    ? (state.outputMode || "full_motion")
+    : "full_motion";
+  const isZeroGpu = !st.video || outMode !== "full_motion";
+  let usd = 0.02; // script
+  if (st.music) usd += 0.04;
+  if (st.voices) usd += 0.01 * scenes;
+  if (st.images) usd += (state.studioMode === "test" ? 0.008 : 0.039) * scenes;
+  if (!isZeroGpu) {
+    const vbe = state.videoBackend || "vast_ltx25";
+    if (vbe.startsWith("fal_")) {
+      usd += 0.25 * scenes;
+      const cr = Math.round(usd * 100);
+      return { costLabel: `~${cr} cr (${usd.toFixed(2)})`, timeLabel: `~${Math.max(1, Math.round(scenes * 0.8))}m (Fast Cloud)` };
+    }
+    const minPerClip = state.studioMode === "test" ? 1.5 : 4.0;
+    const totMin = Math.max(2, Math.round(scenes * minPerClip));
+    usd += (totMin / 60) * 0.68;
+    const cr = Math.round(usd * 100);
+    return { costLabel: `~${cr} cr (${usd.toFixed(2)})`, timeLabel: `~${totMin}m (${state.studioMode === "test" ? "720p" : "1080p"})` };
+  }
+  const cr = Math.max(5, Math.round(usd * 100));
+  return { costLabel: `~${cr} cr (${usd.toFixed(2)} • $0 GPU)`, timeLabel: "~45s" };
+}
+
+window.remixProduction = async (prodId) => {
+  try {
+    const r = await fetch(`/api/workflow/production/${encodeURIComponent(prodId)}`);
+    if (!r.ok) return showToast("Could not load production settings", "error");
+    const wf = await r.json();
+    const ui = wf.user_inputs || {};
+    const vtype = String(ui.video_type || wf.video_type || "skit").toLowerCase();
+    const tabAlias = { music_video: "music", jam_session: "concert" };
+    const targetTab = tabAlias[vtype] || vtype;
+    if (Array.isArray(ui.languages) && ui.languages.length) state.selectedLangs = [...ui.languages];
+    if (ui.style) state.selectedStyle = ui.style;
+    if (ui.format) state.selectedFormat = ui.format;
+    if (ui.total_duration) state.selectedDuration = Number(ui.total_duration);
+    if (ui.studio_mode) state.studioMode = ui.studio_mode;
+    if (ui.webseries) state.createWebseriesName = ui.webseries;
+    if (ui.theme) state.createTheme = ui.theme;
+    showToast(`♻️ Loaded settings from "${wf.title || prodId}" — tweak & create!`, "success");
+    navigate("create", { createTab: targetTab });
+  } catch (e) {
+    showToast("Remix failed: " + e.message, "error");
+  }
+};
+
+window.exportCaptionedVideo = async (prodId) => {
+  showToast("Burning captions into final_story_captioned.mp4 ($0 GPU)...", "info");
+  const r = await fetch(`/api/productions/${encodeURIComponent(prodId)}/assembly/export-captioned`, { method: "POST" });
+  const d = await r.json();
+  if (!r.ok) return showToast(d.detail || "Caption export failed", "error");
+  showToast(`Exported ${d.filename} (clean master preserved)!`, "success");
+  if (typeof refreshWorkflowPanel === "function") await refreshWorkflowPanel();
+};
+
+window.exportMultiRatioVideo = async (prodId, ratio) => {
+  showToast(`Exporting ${ratio} version ($0 GPU)...`, "info");
+  const r = await fetch(`/api/productions/${encodeURIComponent(prodId)}/assembly/export-ratio`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ratio, fit_mode: "blur_fit" }),
+  });
+  const d = await r.json();
+  if (!r.ok) return showToast(d.detail || "Ratio export failed", "error");
+  showToast(`Exported ${d.filename} (${ratio})!`, "success");
+  if (typeof refreshWorkflowPanel === "function") await refreshWorkflowPanel();
+};
+
+window.openBrandingModal = async (prodId) => {
+  document.getElementById("lumina-branding-modal")?.remove();
+  const r = await fetch("/api/user-branding");
+  const d = r.ok ? await r.json() : { branding: {} };
+  const b = d.branding || {};
+  const modal = document.createElement("div");
+  modal.id = "lumina-branding-modal";
+  modal.className = "fixed inset-0 z-[95] flex items-center justify-center bg-black/75 backdrop-blur-sm p-4";
+  modal.innerHTML = `
+    <div class="glass w-full max-w-md rounded-2xl border border-amber-500/35 p-5 space-y-4 shadow-2xl">
+      <div class="flex items-center justify-between gap-2">
+        <div>
+          <h3 class="text-sm font-extrabold text-white">🏷️ Channel / Business Logo Watermark</h3>
+          <p class="text-[11px] text-slate-400">Save your logo once and stamp any final video at $0 GPU.</p>
+        </div>
+        <button type="button" onclick="document.getElementById('lumina-branding-modal')?.remove()" class="text-xs text-slate-400 hover:text-white font-bold">✕</button>
+      </div>
+      ${b.has_logo ? `<div class="flex items-center gap-3 p-2.5 rounded-xl bg-slate-900/60 border border-slate-800"><img src="${b.logo_url}" class="h-10 w-10 object-contain rounded bg-black/40 p-1" /><span class="text-xs text-emerald-400 font-semibold">Saved logo ready (${escapeHtml(b.position || "top-right")})</span></div>` : ""}
+      <div class="space-y-2.5">
+        <div>
+          <label class="text-[10px] font-bold uppercase text-slate-400 block mb-1">Upload Logo PNG (Transparent Recommended)</label>
+          <input id="bm-logo-file" type="file" accept="image/png,image/jpeg,image/webp" class="w-full text-xs text-slate-300" />
+        </div>
+        <div class="grid grid-cols-2 gap-2">
+          <div>
+            <label class="text-[10px] font-bold uppercase text-slate-400 block mb-1">Corner Position</label>
+            <select id="bm-logo-pos" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-2 text-xs text-white">
+              <option value="top-right" ${b.position === "top-right" ? "selected" : ""}>Top Right</option>
+              <option value="top-left" ${b.position === "top-left" ? "selected" : ""}>Top Left</option>
+              <option value="bottom-right" ${b.position === "bottom-right" ? "selected" : ""}>Bottom Right</option>
+              <option value="bottom-left" ${b.position === "bottom-left" ? "selected" : ""}>Bottom Left</option>
+            </select>
+          </div>
+          <div>
+            <label class="text-[10px] font-bold uppercase text-slate-400 block mb-1">Opacity (0.2–1.0)</label>
+            <input id="bm-logo-op" type="number" step="0.05" min="0.2" max="1.0" value="${b.opacity || 0.85}" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-2 text-xs text-white" />
+          </div>
+        </div>
+      </div>
+      <div class="flex justify-end gap-2">
+        <button type="button" onclick="saveAndApplyBranding('${prodId}', false)" class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-white">Save Logo</button>
+        <button type="button" onclick="saveAndApplyBranding('${prodId}', true)" class="px-4 py-2 rounded-xl lumina-grad text-xs font-bold text-white shadow">Save &amp; Stamp Video ($0 GPU)</button>
+      </div>
+    </div>`;
+  document.body.appendChild(modal);
+};
+
+window.saveAndApplyBranding = async (prodId, applyNow) => {
+  const fd = new FormData();
+  fd.append("position", document.getElementById("bm-logo-pos")?.value || "top-right");
+  fd.append("opacity", document.getElementById("bm-logo-op")?.value || "0.85");
+  const lf = document.getElementById("bm-logo-file");
+  if (lf && lf.files && lf.files[0]) fd.append("logo", lf.files[0]);
+  const sr = await fetch("/api/user-branding", { method: "POST", body: fd });
+  if (!sr.ok) return showToast("Failed to save branding", "error");
+  if (!applyNow) {
+    showToast("Saved channel logo branding!", "success");
+    return window.openBrandingModal(prodId);
+  }
+  showToast("Stamping logo watermark onto final_story_branded.mp4...", "info");
+  const ar = await fetch(`/api/productions/${encodeURIComponent(prodId)}/assembly/apply-branding`, { method: "POST" });
+  const ad = await ar.json();
+  if (!ar.ok) return showToast(ad.detail || "Branding apply failed", "error");
+  document.getElementById("lumina-branding-modal")?.remove();
+  showToast(`Exported ${ad.filename}!`, "success");
+  if (typeof refreshWorkflowPanel === "function") await refreshWorkflowPanel();
+};
+
 function render() {
   const root = document.getElementById("app-root");
   const prevWfScroll = document.getElementById("wf-cards-scroll")?.scrollTop || 0;
@@ -8302,6 +11013,8 @@ function render() {
   else if (state.view === "workflow") root.innerHTML = renderWorkflow();
   else if (state.view === "timeline") root.innerHTML = renderTimeline();
   else if (state.view === "references") root.innerHTML = renderReferences();
+  else if (state.view === "purchased_vault") root.innerHTML = renderPurchasedVaultView();
+  else if (state.view === "marketplace") root.innerHTML = renderMarketplaceView();
   else if (state.view === "images") root.innerHTML = renderImageStudio();
   else if (state.view === "music") root.innerHTML = renderMusicStudio();
   else if (state.view === "dubbing") root.innerHTML = renderDubbingStudio();
@@ -8380,7 +11093,7 @@ function renderLightboxContent() {
   dl.setAttribute("download", item.name);
   document.getElementById("lb-tweak").value = "";
 
-  // Show Title + Prompt used to generate this image/video (works in both Image Studio & Live Workflow!)
+  // Show Title + Prompt used to generate this image/video (works in both Image Studio & Production Pipeline!)
   const pBar = document.getElementById("lb-prompt-bar");
   if (pBar) {
     let refLabel = "";
@@ -9270,7 +11983,107 @@ async function loadUsageAnalytics(granularity = "daily") {
   } catch {}
 }
 
+async function loadRevenueLedger() {
+  try {
+    const r = await fetch("/api/billing/revenue-ledger");
+    if (r.ok) {
+      state.revenueLedgerData = await r.json();
+      if (state.view === "billing" && state.billingTab === "revenue") render();
+    }
+  } catch (_) {}
+}
+
+window.saveLuminaMarginPct = async function () {
+  const inpP = document.getElementById("lumina-margin-pct-input");
+  const inpI = document.getElementById("lumina-infra-pct-input");
+  const valP = Number(inpP ? inpP.value : 50);
+  const valI = Number(inpI ? inpI.value : 20);
+  if (Number.isNaN(valP) || valP < 0 || valP > 85) {
+    showToast("Net Profit Margin % must be between 0 and 85.", "error");
+    return;
+  }
+  if (Number.isNaN(valI) || valI < 0 || valI > 100) {
+    showToast("Infra/Stripe/Storage Overhead % must be between 0 and 100.", "error");
+    return;
+  }
+  const r = await fetch("/api/billing/margin", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ margin_pct: valP, infra_overhead_pct: valI }),
+  });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    showToast(d.detail || "Could not save pricing policy", "error");
+    return;
+  }
+  showToast(`✅ Saved: Infra Overhead ${d.infra_overhead_pct}% + True Net Profit ${d.margin_pct}%`, "success");
+  loadRevenueLedger();
+};
+
+function renderRevenueProfitTable() {
+  const rd = state.revenueLedgerData || { summary: {}, rows: [] };
+  const s = rd.summary || {};
+  const rows = rd.rows || [];
+  const mpct = Number(rd.margin_pct ?? s.margin_pct ?? 50);
+  const ipct = Number(rd.infra_overhead_pct ?? s.infra_overhead_pct ?? 20);
+  return `
+    <div class="space-y-4">
+      <div class="glass rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <div class="text-xs font-extrabold text-white">Lumina Unit Economics Policy</div>
+          <div class="text-[11px] text-slate-400">Formula: (Artifact Provider COGS + Infra/Stripe/Storage Overhead) ÷ (1 − Net Profit %) • Upfront deduction • Free Resume on failure</div>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <label class="text-[11px] font-bold text-slate-400">Infra/Stripe %:</label>
+          <input id="lumina-infra-pct-input" type="number" min="0" max="100" step="1" value="${ipct}" class="w-16 px-2 py-1.5 rounded-lg bg-slate-900/70 border border-slate-700 text-xs font-mono font-bold text-white" />
+          <label class="text-[11px] font-bold text-slate-400">Net Profit %:</label>
+          <input id="lumina-margin-pct-input" type="number" min="0" max="85" step="5" value="${mpct}" class="w-16 px-2 py-1.5 rounded-lg bg-slate-900/70 border border-slate-700 text-xs font-mono font-bold text-white" />
+          <button type="button" onclick="saveLuminaMarginPct()" class="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold">Save</button>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-2 lg:grid-cols-5 gap-3">
+        <div class="glass rounded-2xl p-4"><div class="text-[10px] font-bold uppercase text-slate-400">Artifact Provider COGS</div><div class="text-lg font-extrabold text-white mt-1">$${Number(s.total_cogs_usd || 0).toFixed(4)}</div><div class="text-[10px] text-slate-400">Gemini + Fal + Suno + GPU</div></div>
+        <div class="glass rounded-2xl p-4"><div class="text-[10px] font-bold uppercase text-amber-400">Infra & Overhead (${ipct}%)</div><div class="text-lg font-extrabold text-amber-400 mt-1">$${Number(s.total_infra_usd || 0).toFixed(4)}</div><div class="text-[10px] text-slate-400">Storage + Stripe + Compute</div></div>
+        <div class="glass rounded-2xl p-4 border border-emerald-500/35"><div class="text-[10px] font-bold uppercase text-emerald-500">True Net Profit (${mpct}%)</div><div class="text-lg font-extrabold text-emerald-500 mt-1">$${Number(s.total_profit_usd || 0).toFixed(4)}</div><div class="text-[10px] text-slate-400">After ALL expenses</div></div>
+        <div class="glass rounded-2xl p-4"><div class="text-[10px] font-bold uppercase text-indigo-400">Total Revenue Billed</div><div class="text-lg font-extrabold text-indigo-400 mt-1">$${Number(s.total_revenue_usd || 0).toFixed(4)}</div><div class="text-[10px] text-slate-400">${Number(s.total_credits_deducted || 0).toLocaleString()} AI credits</div></div>
+        <div class="glass rounded-2xl p-4"><div class="text-[10px] font-bold uppercase text-slate-400">Productions</div><div class="text-lg font-extrabold text-white mt-1">${s.count || 0}</div><button type="button" onclick="loadRevenueLedger()" class="text-[10px] font-bold text-indigo-400 hover:underline mt-0.5">↻ Refresh Ledger</button></div>
+      </div>
+
+      <div class="glass rounded-2xl p-4 overflow-x-auto">
+        <table class="w-full text-left border-collapse text-xs">
+          <thead>
+            <tr class="border-b border-slate-800 text-[10px] uppercase text-slate-400">
+              <th class="py-2 px-2">Production</th>
+              <th class="py-2 px-2">User</th>
+              <th class="py-2 px-2 text-right">Provider COGS</th>
+              <th class="py-2 px-2 text-right text-amber-400">Infra/Stripe</th>
+              <th class="py-2 px-2 text-right">Total Expense</th>
+              <th class="py-2 px-2 text-right text-emerald-500">Net Profit</th>
+              <th class="py-2 px-2 text-right text-indigo-400">Revenue</th>
+              <th class="py-2 px-2 text-right">Credits</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-800/60">
+            ${rows.length ? rows.map((r) => `
+              <tr class="hover:bg-slate-800/30">
+                <td class="py-2 px-2 font-bold text-white">${escapeHtml(r.title || r.production_id)}</td>
+                <td class="py-2 px-2 text-slate-400">${escapeHtml(r.user_email)}</td>
+                <td class="py-2 px-2 text-right font-mono">$${Number(r.direct_cogs_usd || 0).toFixed(3)}</td>
+                <td class="py-2 px-2 text-right font-mono text-amber-400">$${Number(r.infra_overhead_usd || 0).toFixed(3)}</td>
+                <td class="py-2 px-2 text-right font-mono font-semibold">$${Number(r.total_expense_usd || r.direct_cogs_usd || 0).toFixed(3)}</td>
+                <td class="py-2 px-2 text-right font-mono font-bold text-emerald-500">+$${Number(r.lumina_profit_usd || 0).toFixed(3)}</td>
+                <td class="py-2 px-2 text-right font-mono font-bold text-indigo-400">$${Number(r.total_revenue_usd || 0).toFixed(3)}</td>
+                <td class="py-2 px-2 text-right font-mono font-bold">-${Number(r.credits_deducted || 0)} cr</td>
+              </tr>`).join("") : `<tr><td colspan="8" class="py-8 text-center text-slate-400">No settled productions yet. Completed E2E runs appear here automatically.</td></tr>`}
+          </tbody>
+        </table>
+      </div>
+    </div>`;
+}
+
 window.setBillingTab = (tab) => {
+  if (tab === "revenue") loadRevenueLedger();
   state.billingTab = tab;
   if (tab === "usage" && !state.usageData) loadUsageAnalytics(state.usageGranularity || "daily");
   render();
@@ -9327,6 +12140,280 @@ window._submitScreenCheckout = async (paymentProvider, presetAmt = null) => {
   }
 };
 
+
+window.setPlanBillingCycle = (cycle) => {
+  state.planCycle = cycle;
+  render();
+};
+
+window.selectLuminaPlan = async (planId, provider) => {
+  const cycle = state.planCycle || "yearly";
+  const r = await fetch("/api/billing/subscribe-plan", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ plan_id: planId, cycle, provider }),
+  });
+  const d = await r.json();
+  if (!r.ok) return showToast(d.detail || "Could not switch plan", "error");
+  state.activePlanId = planId;
+  showToast(`Activated Lumina ${planId.toUpperCase()} (${cycle}) via ${provider.toUpperCase()}!`, "success");
+  render();
+};
+
+window.openEnterprisePlanModal = () => {
+  document.getElementById("lumina-enterprise-modal")?.remove();
+  const uEmail = String(state.user?.email || state.authUser?.email || "");
+  const modal = document.createElement("div");
+  modal.id = "lumina-enterprise-modal";
+  modal.className = "fixed inset-0 z-[95] flex items-center justify-center bg-black/75 backdrop-blur-sm p-4";
+  modal.innerHTML = `
+    <div class="glass w-full max-w-md rounded-3xl border border-sky-500/35 p-6 space-y-5 shadow-2xl">
+      <div class="flex items-center justify-between">
+        <span class="text-sm font-bold text-slate-300">Enterprise Plan</span>
+        <button type="button" onclick="document.getElementById('lumina-enterprise-modal')?.remove()" class="text-slate-400 hover:text-white text-sm font-bold px-1.5">✕</button>
+      </div>
+      <div>
+        <h3 class="text-3xl font-extrabold tracking-tight text-white">Custom Solutions</h3>
+        <p class="text-xs text-slate-400 mt-1">Built for agencies, media networks, schools, and enterprise teams running high-volume productions.</p>
+      </div>
+      <ul class="space-y-2 text-xs text-slate-200">
+        <li class="flex items-center gap-2"><span class="text-sky-400 font-bold">✓</span> Unlimited credit top-ups &amp; pooled team wallets</li>
+        <li class="flex items-center gap-2"><span class="text-sky-400 font-bold">✓</span> Higher concurrency &amp; dedicated RTX 5090 GPU pool</li>
+        <li class="flex items-center gap-2"><span class="text-sky-400 font-bold">✓</span> White-label exports &amp; custom domain branding</li>
+        <li class="flex items-center gap-2"><span class="text-sky-400 font-bold">✓</span> Priority SLA &amp; stable multi-model routing</li>
+        <li class="flex items-center gap-2"><span class="text-sky-400 font-bold">✓</span> Dedicated 1-on-1 technical &amp; onboarding support</li>
+        <li class="flex items-center gap-2"><span class="text-sky-400 font-bold">✓</span> Annual invoice billing, PO &amp; security compliance</li>
+      </ul>
+      <div class="space-y-2.5 pt-2 border-t border-slate-800">
+        <input id="ent-company" placeholder="Company / Studio Name" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white" />
+        <div class="grid grid-cols-2 gap-2">
+          <input id="ent-email" type="email" value="${escapeHtml(uEmail)}" placeholder="Work Email" class="bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white" />
+          <input id="ent-size" placeholder="Team Size (e.g. 25)" class="bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white" />
+        </div>
+        <textarea id="ent-notes" rows="2" placeholder="Tell us about your monthly video volume, white-label or API needs..." class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"></textarea>
+        <button type="button" onclick="submitEnterpriseInquiry()" class="w-full py-2.5 rounded-2xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-extrabold text-sm transition shadow-lg shadow-sky-500/20">Contact Sales</button>
+      </div>
+    </div>`;
+  document.body.appendChild(modal);
+};
+
+window.submitEnterpriseInquiry = async () => {
+  const company = (document.getElementById("ent-company")?.value || "").trim();
+  const email = (document.getElementById("ent-email")?.value || "").trim();
+  const team_size = (document.getElementById("ent-size")?.value || "").trim();
+  const notes = (document.getElementById("ent-notes")?.value || "").trim();
+  const r = await fetch("/api/billing/enterprise-inquiry", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ company, email, team_size, notes }),
+  });
+  const d = await r.json();
+  if (!r.ok) return showToast(d.detail || "Please fill in company & email.", "error");
+  document.getElementById("lumina-enterprise-modal")?.remove();
+  showToast("Enterprise inquiry received! Our solutions team will reach out shortly.", "success");
+};
+
+function renderSubscriptionPlansSection() {
+  const cycle = state.planCycle || "yearly";
+  const isYearly = cycle === "yearly";
+  const activePlan = state.activePlanId || "";
+
+  const plans = [
+    {
+      id: "ultimate",
+      name: "Ultimate",
+      badge: "👑 Best Value",
+      badgeCls: "bg-gradient-to-r from-pink-500 to-fuchsia-500 text-white",
+      borderCls: "border-pink-500/50",
+      btnCls: "bg-gradient-to-r from-pink-500 to-fuchsia-500 hover:opacity-95 text-white",
+      monthly: 150,
+      yearly: 120,
+      credits: "280,000",
+      per100: "$0.043",
+      models: [
+        ["Vast.ai LTX-2.5 1080p", "Unlimited Pool", "bg-pink-500/20 text-pink-300"],
+        ["$0 GPU Slideshow / VFX", "Unlimited", "bg-emerald-500/20 text-emerald-300"],
+        ["Kling 2.1 Master", "40% OFF", "bg-pink-500/20 text-pink-300"],
+        ["Google Veo 3 Fast", "40% OFF", "bg-pink-500/20 text-pink-300"],
+        ["Hailuo 02 & Seedance Pro", "40% OFF", "bg-pink-500/20 text-pink-300"],
+        ["Gemini 3.1 + Suno Pro", "Full Access", "bg-indigo-500/20 text-indigo-300"],
+      ],
+      advanced: ["Up to 4,600 min $0-GPU / ambient video", "Up to 10,000s AI motion generation", "Up to 4 parallel GPU renders", "80% Creator Marketplace rev share"],
+      base: ["All 30 Studios + 20 Visual Styles", "1080p / 4K HD, No Watermark", "Priority GPU Queue + Voice Cloning", "Full Commercial License"],
+    },
+    {
+      id: "ultra",
+      name: "Ultra",
+      badge: "💎 Most Popular",
+      badgeCls: "bg-gradient-to-r from-sky-500 to-indigo-500 text-white",
+      borderCls: "border-sky-500/50",
+      btnCls: "bg-gradient-to-r from-sky-500 to-indigo-500 hover:opacity-95 text-white",
+      monthly: 90,
+      yearly: 72,
+      credits: "150,000",
+      per100: "$0.048",
+      models: [
+        ["Vast.ai LTX-2.5 1080p", "Priority Pool", "bg-sky-500/20 text-sky-300"],
+        ["$0 GPU Slideshow / VFX", "Unlimited", "bg-emerald-500/20 text-emerald-300"],
+        ["Kling 2.1 Master", "30% OFF", "bg-sky-500/20 text-sky-300"],
+        ["Google Veo 3 Fast", "30% OFF", "bg-sky-500/20 text-sky-300"],
+        ["Hailuo 02 & Seedance Pro", "30% OFF", "bg-sky-500/20 text-sky-300"],
+        ["Gemini 3.1 + Suno Pro", "Full Access", "bg-indigo-500/20 text-indigo-300"],
+      ],
+      advanced: ["Up to 2,500 min $0-GPU / ambient video", "Up to 5,300s AI motion generation", "Up to 3 parallel GPU renders", "80% Creator Marketplace rev share"],
+      base: ["All 30 Studios + 20 Visual Styles", "1080p HD, No Watermark", "Voice Cloning & Multi-Lang Dubbing", "Full Commercial License"],
+    },
+    {
+      id: "pro",
+      name: "Pro",
+      badge: "",
+      badgeCls: "",
+      borderCls: "border-slate-800/90",
+      btnCls: "bg-indigo-600 hover:bg-indigo-500 text-white",
+      monthly: 44,
+      yearly: 35.2,
+      credits: "47,000",
+      per100: "$0.075",
+      models: [
+        ["Vast.ai LTX-2.5 1080p", "Full Access", "bg-indigo-500/20 text-indigo-300"],
+        ["$0 GPU Slideshow / VFX", "Unlimited", "bg-emerald-500/20 text-emerald-300"],
+        ["Kling 2.1 / Veo 3 Fast", "20% OFF", "bg-indigo-500/20 text-indigo-300"],
+        ["Hailuo 02 / Seedance Pro", "20% OFF", "bg-indigo-500/20 text-indigo-300"],
+        ["Gemini + Suno Music", "Full Access", "bg-indigo-500/20 text-indigo-300"],
+      ],
+      advanced: ["Up to 780 min $0-GPU video", "Up to 1,680s AI motion generation", "Up to 3 parallel renders"],
+      base: ["All 30 Studios + Custom Presets", "1080p HD, No Watermark", "Stage-by-Stage Review Mode", "General Commercial License"],
+    },
+    {
+      id: "plus",
+      name: "Plus",
+      badge: "",
+      badgeCls: "",
+      borderCls: "border-slate-800/90",
+      btnCls: "bg-slate-800 hover:bg-indigo-600 text-white",
+      monthly: 28,
+      yearly: 22.4,
+      credits: "27,000",
+      per100: "$0.083",
+      models: [
+        ["Vast.ai LTX-2.5 1080p", "Full Access", "bg-slate-700 text-slate-200"],
+        ["$0 GPU Slideshow / VFX", "Full Access", "bg-emerald-500/20 text-emerald-300"],
+        ["Kling / Veo / Hailuo", "10% OFF", "bg-slate-700 text-slate-200"],
+        ["Gemini + Suno Music", "Full Access", "bg-slate-700 text-slate-200"],
+      ],
+      advanced: ["Up to 450 min $0-GPU video", "Up to 960s AI motion generation", "Up to 2 parallel renders"],
+      base: ["All 30 Studios + Custom Presets", "1080p HD, No Watermark", "Reference Library & Safety Lock", "General Commercial License"],
+    },
+    {
+      id: "standard",
+      name: "Standard",
+      badge: "",
+      badgeCls: "",
+      borderCls: "border-slate-800/90",
+      btnCls: "bg-slate-800 hover:bg-indigo-600 text-white",
+      monthly: 15,
+      yearly: 12,
+      credits: "8,000",
+      per100: "$0.150",
+      models: [
+        ["Vast.ai LTX-2.5 720p/1080p", "Full Access", "bg-slate-700 text-slate-200"],
+        ["$0 GPU Slideshow / VFX", "Full Access", "bg-emerald-500/20 text-emerald-300"],
+        ["Fast Cloud Models", "Pay-as-you-go", "bg-slate-800 text-slate-400"],
+      ],
+      advanced: ["Up to 130 min $0-GPU video", "Up to 290s AI motion generation", "1 active render at a time"],
+      base: ["All 30 Studios", "1080p HD, No Watermark", "Creator Marketplace Access", "General Commercial License"],
+    },
+  ];
+
+  return `
+    <div class="space-y-6">
+      <!-- Top Selector Bar -->
+      <div class="flex flex-col sm:flex-row items-center justify-between gap-4">
+        <div class="text-center sm:text-left">
+          <h2 class="text-xl font-extrabold text-white tracking-tight">Select Your Lumina Plan</h2>
+          <p class="text-xs text-slate-400 mt-0.5">All plans include our 30 studios, $0-GPU fast-track modes, Safety Lock, and Creator Marketplace.</p>
+        </div>
+
+        <div class="flex items-center gap-3">
+          <div class="inline-flex items-center p-1 rounded-full bg-slate-900 border border-slate-800">
+            <button type="button" onclick="setPlanBillingCycle('monthly')" class="px-4 py-1.5 rounded-full text-xs font-bold transition ${!isYearly ? "bg-indigo-600 text-white shadow" : "text-slate-400 hover:text-white"}">Monthly</button>
+            <button type="button" onclick="setPlanBillingCycle('yearly')" class="px-4 py-1.5 rounded-full text-xs font-bold transition flex items-center gap-1.5 ${isYearly ? "bg-sky-500 text-slate-950 shadow" : "text-slate-400 hover:text-white"}">
+              <span>Yearly</span>
+              <span class="px-1.5 py-0.5 rounded-full bg-amber-500 text-slate-950 text-[9px] font-black">20% OFF</span>
+            </button>
+          </div>
+          <button type="button" onclick="openEnterprisePlanModal()" class="px-3.5 py-2 rounded-xl glass border border-sky-500/35 hover:border-sky-400 text-xs font-bold text-sky-400 flex items-center gap-1.5 transition">
+            <i data-lucide="building-2" class="w-3.5 h-3.5"></i> Enterprise Plan
+          </button>
+        </div>
+      </div>
+
+      <!-- 5-Column Plans Grid -->
+      <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-5 gap-3.5 items-stretch">
+        ${plans.map((pl) => {
+          const effPrice = isYearly ? pl.yearly : pl.monthly;
+          const annualTotal = Math.round(pl.yearly * 12 * 10) / 10;
+          const isCur = activePlan === pl.id;
+          return `
+          <div class="glass home-card-lift rounded-2xl overflow-hidden border ${pl.borderCls} flex flex-col justify-between relative">
+            ${pl.badge ? `<div class="px-3 py-1 text-center text-[10px] font-extrabold uppercase tracking-wider ${pl.badgeCls}">${pl.badge}</div>` : `<div class="h-1 bg-slate-800/60"></div>`}
+            <div class="p-4 space-y-4 flex-1 flex flex-col">
+              <!-- Price Header -->
+              <div>
+                <div class="flex items-center justify-between">
+                  <h3 class="text-sm font-extrabold text-white">${pl.name}</h3>
+                  ${isCur ? `<span class="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 text-[9px] font-bold">Active</span>` : ""}
+                </div>
+                <div class="mt-2 flex items-baseline gap-1.5">
+                  <span class="text-2xl font-black text-white">${effPrice.toFixed(2)}</span>
+                  ${isYearly ? `<span class="text-xs text-slate-400 line-through">${pl.monthly}</span>` : ""}
+                  <span class="text-[11px] text-slate-400">/month</span>
+                </div>
+                <div class="text-[10px] text-slate-400 mt-0.5">${isYearly ? `${annualTotal} billed annually • Save ${pl.monthly}/yr` : "Billed monthly • Cancel anytime"}</div>
+              </div>
+
+              <!-- CTA Buttons -->
+              <div class="space-y-1.5">
+                <button type="button" onclick="selectLuminaPlan('${pl.id}','stripe')" class="w-full py-2 rounded-xl text-xs font-extrabold transition shadow ${pl.btnCls}">${isCur ? "Current Plan ✓" : "Buy Now (Stripe)"}</button>
+                <button type="button" onclick="selectLuminaPlan('${pl.id}','paypal')" class="w-full py-1.5 rounded-xl bg-slate-900/80 hover:bg-slate-800 border border-slate-700/80 text-[11px] font-bold text-slate-200 transition">PayPal</button>
+              </div>
+
+              <!-- Credits Box -->
+              <div class="p-2.5 rounded-xl bg-slate-900/60 border border-slate-800/80 space-y-0.5">
+                <div class="text-xs font-extrabold text-white">✦ ${pl.credits} <span class="font-normal text-slate-400">credits/mo</span></div>
+                <div class="text-[10px] text-emerald-400 font-semibold">${pl.per100} per 100 credits</div>
+              </div>
+
+              <!-- Model Access -->
+              <div class="space-y-1.5">
+                <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Model Access</div>
+                <div class="space-y-1">
+                  ${pl.models.map(([mName, mTag, mCls]) => `
+                    <div class="flex items-center justify-between gap-1 text-[10px]">
+                      <span class="text-slate-300 truncate">${mName}</span>
+                      <span class="px-1.5 py-0.5 rounded font-bold shrink-0 ${mCls}">${mTag}</span>
+                    </div>`).join("")}
+                </div>
+              </div>
+
+              <!-- Advanced & Base Perks -->
+              <div class="space-y-2 pt-2 border-t border-slate-800/70 text-[11px] text-slate-300 flex-1">
+                <div class="text-[9px] font-bold uppercase tracking-wider text-slate-400">Advanced</div>
+                <ul class="space-y-1">
+                  ${pl.advanced.map((a) => `<li class="flex items-start gap-1.5"><span class="text-indigo-400">✓</span><span>${a}</span></li>`).join("")}
+                </ul>
+                <div class="text-[9px] font-bold uppercase tracking-wider text-slate-400 pt-1">Base</div>
+                <ul class="space-y-1">
+                  ${pl.base.map((b) => `<li class="flex items-start gap-1.5"><span class="text-emerald-400">✓</span><span>${b}</span></li>`).join("")}
+                </ul>
+              </div>
+            </div>
+          </div>`;
+        }).join("")}
+      </div>
+    </div>`;
+}
+
 function renderBillingView() {
   const w = state.walletData || {
     org_id: "org_personal",
@@ -9367,9 +12454,11 @@ function renderBillingView() {
           <p class="text-sm text-slate-400 mt-1">Manage available balance, add credits via <strong>Stripe</strong> or <strong>PayPal</strong>, and monitor hourly, daily, and weekly consumption.</p>
         </div>
         <div class="flex items-center gap-1.5 bg-slate-900/80 p-1 rounded-xl border border-slate-800 self-start">
+          <button onclick="setBillingTab('plans')" class="px-3.5 py-1.5 rounded-lg text-xs font-bold transition ${tab === "plans" ? "bg-indigo-600 text-white shadow" : "text-slate-300 hover:text-white"}">💎 Plans &amp; Enterprise</button>
           <button onclick="setBillingTab('overview')" class="px-3.5 py-1.5 rounded-lg text-xs font-bold transition ${tab === "overview" ? "bg-indigo-600 text-white shadow" : "text-slate-300 hover:text-white"}">💳 Billing &amp; Add Credits</button>
           <button onclick="setBillingTab('usage')" class="px-3.5 py-1.5 rounded-lg text-xs font-bold transition ${tab === "usage" ? "bg-indigo-600 text-white shadow" : "text-slate-300 hover:text-white"}">📈 Usage (Hourly/Daily/Weekly)</button>
           <button onclick="setBillingTab('credits')" class="px-3.5 py-1.5 rounded-lg text-xs font-bold transition ${tab === "credits" ? "bg-indigo-600 text-white shadow" : "text-slate-300 hover:text-white"}">🪙 Credits &amp; Transactions</button>
+          ${(w.show_usd || _isCurrentUserAdmin()) ? `<button onclick="setBillingTab('revenue')" class="px-3.5 py-1.5 rounded-lg text-xs font-bold transition ${tab === "revenue" ? "bg-emerald-600 text-white shadow" : "text-slate-300 hover:text-white"}">📊 Revenue &amp; Profit (20%)</button>` : ""}
         </div>
       </div>
 
@@ -9397,7 +12486,7 @@ function renderBillingView() {
         </div>
       </div>
 
-      ${tab === "overview" ? `
+      ${tab === "revenue" ? renderRevenueProfitTable() : tab === "plans" ? renderSubscriptionPlansSection() : tab === "overview" ? `
         <!-- Add Credits Checkout Card (Stripe & PayPal) -->
         <div class="glass rounded-2xl p-5 space-y-4">
           <div class="flex flex-wrap items-center justify-between gap-2">
@@ -10996,18 +14085,26 @@ async function refreshWallet() {
     const d = await r.json();
     state.walletData = d;
     const usdEl = document.getElementById("top-wallet-usd");
+    const sepEl = document.getElementById("top-wallet-sep");
     const crEl = document.getElementById("top-wallet-credits");
     const rateEl = document.getElementById("top-wallet-rate");
     const bal = Number(d.balance_usd ?? 0);
     const cr = Number(d.ai_credits ?? Math.round(bal * (d.credits_per_usd || 100)));
     const rate = Number(d.live_hourly_usd ?? 0);
-    if (usdEl) usdEl.textContent = `$${bal.toFixed(2)}`;
+    const showUsd = Boolean(d.show_usd || _isCurrentUserAdmin() || String(state.user?.email || "").toLowerCase() === "lumina.e2e.tester@lumina.studio");
+    if (usdEl) {
+      usdEl.textContent = `${bal.toFixed(2)}`;
+      usdEl.classList.toggle("hidden", !showUsd);
+    }
+    if (sepEl) sepEl.classList.toggle("hidden", !showUsd);
     if (crEl) crEl.textContent = `${cr.toLocaleString()} cr`;
     if (rateEl) {
-      rateEl.textContent = rate > 0 ? `⚡ $${rate.toFixed(2)}/hr` : `$0.00/hr`;
-      rateEl.className = rate > 0
-        ? "hidden md:inline px-1.5 py-0.5 rounded bg-amber-500/20 text-[10px] font-bold text-amber-400"
-        : "hidden md:inline px-1.5 py-0.5 rounded bg-slate-800 text-[10px] font-bold text-slate-400";
+      rateEl.textContent = rate > 0 ? `⚡ ${rate.toFixed(2)}/hr` : `$0.00/hr`;
+      rateEl.className = showUsd
+        ? (rate > 0
+            ? "hidden md:inline px-1.5 py-0.5 rounded-md bg-amber-500/20 text-[10px] font-bold text-amber-400"
+            : "hidden md:inline px-1.5 py-0.5 rounded-md bg-slate-800 text-[10px] font-bold text-slate-300")
+        : "hidden";
     }
     if (document.getElementById("billing-wallet-modal")) _renderBillingModal();
   } catch {}
@@ -11165,7 +14262,675 @@ function _renderBillingModal() {
     </div>`;
 }
 
+// ============================================================================
+// ASTROLOGY CUSTOM PRESETS & ZERO-CODE AI STUDIO TAB BUILDER (GLOBAL + ORG)
+// ============================================================================
+window.setAstroTraditionCustom = (v) => { state.astroTradition = v; render(); };
+window.setAstroGenreCustom = (v) => { state.astroGenre = v; render(); };
+window.setCustomStudioVal = (sid, key, val) => {
+  if (!state.customStudioSelections) state.customStudioSelections = {};
+  if (!state.customStudioSelections[sid]) state.customStudioSelections[sid] = {};
+  state.customStudioSelections[sid][key] = val;
+  render();
+};
+
+async function fetchCustomStudios() {
+  try {
+    const r = await fetch("/api/custom-studios");
+    if (!r.ok) return;
+    const d = await r.json();
+    state.customStudios = Array.isArray(d.studios) ? d.studios : [];
+    state.canManageCustomStudios = Boolean(d.can_manage);
+    state.isGlobalCustomStudioAdmin = Boolean(d.is_global_admin);
+    state.customStudioOrgId = d.org_id || "org_personal";
+    if (d.new_badge_days !== undefined) state.customStudioNewBadgeDays = Number(d.new_badge_days);
+    state.hiddenStudioTabs = Array.isArray(d.hidden_tabs) ? d.hidden_tabs : [];
+    state.globalHiddenTabs = Array.isArray(d.global_hidden_tabs) ? d.global_hidden_tabs : [];
+    state.orgHiddenTabs = Array.isArray(d.org_hidden_tabs) ? d.org_hidden_tabs : [];
+    if (state.view === "create") render();
+  } catch {}
+}
+
+window.openAiStudioBuilderModal = function openAiStudioBuilderModal(editId) {
+  let modal = document.getElementById("ai-studio-builder-modal");
+  if (!modal) {
+    modal = document.createElement("div");
+    modal.id = "ai-studio-builder-modal";
+    modal.className = "fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 backdrop-blur-sm p-4";
+    document.body.appendChild(modal);
+  }
+  const existing = editId ? (state.customStudios || []).find((x) => x.id === editId) : null;
+  const groupsText = existing
+    ? (existing.preset_groups || []).map((g) => `${g.label || g.key}: ${(g.items || []).join(", ")}`).join("\n")
+    : "";
+  const isGlob = Boolean(state.isGlobalCustomStudioAdmin);
+  const orgScope = `org:${state.customStudioOrgId || "org_personal"}`;
+  const curDays = Number.isFinite(Number(state.customStudioNewBadgeDays)) ? Number(state.customStudioNewBadgeDays) : 60;
+  const allCustom = Array.isArray(state.customStudios) ? state.customStudios : [];
+
+  modal.innerHTML = `
+    <div class="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-3xl max-h-[90vh] overflow-y-auto p-5 space-y-4 shadow-2xl text-slate-200">
+      <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+        <div>
+          <h2 class="text-lg font-extrabold text-white flex items-center gap-2">✨ Zero-Code AI Studio Tab Builder</h2>
+          <p class="text-xs text-slate-400">Describe any new Studio Tab in plain English → AI builds presets &amp; director rules → Save as Draft to Test &amp; Tweak → Approve &amp; Publish.</p>
+        </div>
+        <button onclick="document.getElementById('ai-studio-builder-modal')?.remove()" class="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold cursor-pointer">✕ Close</button>
+      </div>
+
+      <!-- Global NEW Badge Duration Setting -->
+      <div class="p-3 rounded-xl bg-slate-950/70 border border-emerald-500/30 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <div class="text-xs font-bold text-emerald-400">🆕 "NEW" Tab Badge Duration</div>
+          <div class="text-[11px] text-slate-400">Newly created &amp; approved tabs display a green <strong>NEW</strong> badge for this many days (0 = disable).</div>
+        </div>
+        <div class="flex items-center gap-2">
+          <input id="cs-new-badge-days" type="number" min="0" max="365" value="${curDays}" class="w-20 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white font-bold text-center" />
+          <span class="text-xs text-slate-400">days</span>
+          <button type="button" onclick="saveCustomStudioNewBadgeDays()" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer">Save</button>
+        </div>
+      </div>
+
+      <!-- Step 1: AI Prompt Generator -->
+      <div class="p-3.5 rounded-xl bg-indigo-950/35 border border-indigo-500/35 space-y-2.5">
+        <label class="text-xs font-bold text-indigo-300 uppercase tracking-wider">1. Describe Your New Studio Tab (AI Auto-Generate)</label>
+        <textarea id="cs-ai-prompt" rows="2" placeholder="e.g. Create a Legal & Tax Tips studio tab with presets for US/India tax saving, LLC setup, real estate deductions, and short-form reels" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"></textarea>
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2 text-xs">
+            <span class="text-slate-400 font-semibold">Scope:</span>
+            <select id="cs-scope" class="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1 text-xs text-white">
+              ${isGlob ? `<option value="global" ${(!existing || existing.scope === "global") ? "selected" : ""}>🌍 Global (All Organizations)</option>` : ""}
+              <option value="${orgScope}" ${(existing && existing.scope !== "global") || !isGlob ? "selected" : ""}>🏢 Organization-Private (${orgScope})</option>
+            </select>
+          </div>
+          <button type="button" id="cs-gen-btn" onclick="generateCustomStudioBlueprint()" class="px-4 py-2 rounded-xl lumina-grad text-white text-xs font-extrabold shadow cursor-pointer">✨ Generate Blueprint with AI</button>
+        </div>
+      </div>
+
+      <!-- Step 2: Editable Blueprint (Tweak Anytime Before/After Testing) -->
+      <div class="space-y-3 p-3.5 rounded-xl bg-slate-950/60 border border-slate-800">
+        <div class="text-xs font-bold text-slate-300 uppercase tracking-wider">2. Review &amp; Tweak Blueprint</div>
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+          <div><label class="text-[10px] uppercase font-bold text-slate-400">Studio ID (slug)</label><input id="cs-id" value="${existing?.id || ""}" placeholder="legal_tax_tips" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white mt-1" /></div>
+          <div><label class="text-[10px] uppercase font-bold text-slate-400">Tab Label</label><input id="cs-label" value="${existing?.label || ""}" placeholder="Legal & Tax Tips" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white mt-1" /></div>
+          <div><label class="text-[10px] uppercase font-bold text-slate-400">Category Name</label><input id="cs-cat-label" value="${existing?.category_label || "Custom Studios"}" placeholder="Finance & Legal" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white mt-1" /></div>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div><label class="text-[10px] uppercase font-bold text-slate-400">Default Audio Mode</label>
+            <select id="cs-audio" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white mt-1">
+              <option value="narration" ${(!existing || existing.default_audio_mode === "narration") ? "selected" : ""}>🎙️ Narration</option>
+              <option value="story" ${existing?.default_audio_mode === "story" ? "selected" : ""}>🗣️ Story / Dialogue</option>
+              <option value="song" ${existing?.default_audio_mode === "song" ? "selected" : ""}>🎵 Song / Music</option>
+            </select>
+          </div>
+          <div><label class="text-[10px] uppercase font-bold text-slate-400">Allowed Visual Styles (comma-separated)</label><input id="cs-styles" value="${(existing?.allowed_styles || ["realistic", "imax_epic", "3d_pixar"]).join(", ")}" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white mt-1" /></div>
+        </div>
+        <div>
+          <label class="text-[10px] uppercase font-bold text-slate-400">Preset Groups (one per line: Group Label: Preset 1, Preset 2, Preset 3)</label>
+          <textarea id="cs-groups" rows="3" placeholder="1. Main Topic: Tax Saving, LLC Setup, Estate Planning&#10;2. Visual Tone: Clean Modern Office, Whiteboard Explainer" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white mt-1 font-mono">${groupsText}</textarea>
+        </div>
+        <div>
+          <label class="text-[10px] uppercase font-bold text-slate-400">Director Role</label>
+          <input id="cs-role" value="${existing?.role_desc || ""}" placeholder="master visual director and subject-matter storyteller" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white mt-1" />
+        </div>
+        <div>
+          <label class="text-[10px] uppercase font-bold text-slate-400">AI Director Prompt Rules (live zero-restart Markdown)</label>
+          <textarea id="cs-director" rows="3" placeholder="1. AUTHENTICITY: ...&#10;2. VISUAL PACING: ..." class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white mt-1">${existing?.director_prompt || ""}</textarea>
+        </div>
+        <div class="flex flex-wrap items-center justify-end gap-2 pt-1">
+          <button type="button" onclick="saveCustomStudioForm('draft')" class="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold cursor-pointer">🧪 Save Draft &amp; Test Tab</button>
+          <button type="button" onclick="saveCustomStudioForm('approved')" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold cursor-pointer">✅ Save &amp; Approve Live</button>
+        </div>
+      </div>
+
+      <!-- Show / Hide Studio Tabs (Global Admin & Org Admin) -->
+      <div class="space-y-2 p-3.5 rounded-xl bg-slate-950/60 border border-slate-800">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div class="text-xs font-bold text-slate-200 uppercase tracking-wider">👁️ Show / Hide Studio Tabs</div>
+            <div class="text-[11px] text-slate-400">Hide any studio tab globally (Super Admin) or for your organization (Org Admin). Click any tab to toggle visibility.</div>
+          </div>
+          <select id="cs-vis-scope" class="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-[11px] text-white">
+            ${isGlob ? `<option value="global">🌍 Global Visibility</option>` : ""}
+            <option value="${orgScope}">🏢 Org Visibility (${orgScope})</option>
+          </select>
+        </div>
+        <div class="flex flex-wrap gap-1.5 max-h-40 overflow-y-auto pt-1">
+          ${(state._allKnownTabs || []).map((tb) => {
+            const isHidden = (state.hiddenStudioTabs || []).includes(tb.id);
+            return `<button type="button" onclick="toggleStudioTabVisibility('${tb.id}', ${!isHidden})" class="px-2.5 py-1 rounded-lg text-[11px] font-bold border transition cursor-pointer ${isHidden ? "bg-rose-950/60 border-rose-500/40 text-rose-300 line-through" : "bg-slate-900 border-slate-700 text-slate-200 hover:border-indigo-400"}">${isHidden ? "🚫 " : "👁️ "}${tb.label}</button>`;
+          }).join("")}
+        </div>
+      </div>
+
+      <!-- Existing Custom Studios -->
+      ${allCustom.length ? `
+      <div class="space-y-2">
+        <div class="text-xs font-bold text-slate-300 uppercase tracking-wider">Existing AI-Built Studios (${allCustom.length})</div>
+        <div class="space-y-1.5">
+          ${allCustom.map((cs) => `
+            <div class="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-950/70 border border-slate-800">
+              <div class="flex items-center gap-2">
+                <span class="px-2 py-0.5 rounded-full text-[9px] font-extrabold ${cs.status === "approved" ? "bg-emerald-500 text-white" : "bg-amber-400 text-slate-950"}">${cs.status === "approved" ? "APPROVED" : "DRAFT"}</span>
+                <strong class="text-xs text-white">${cs.label}</strong>
+                <span class="text-[10px] text-slate-400">(${cs.category_label || cs.category_id} • ${cs.scope})</span>
+              </div>
+              <div class="flex items-center gap-1.5">
+                <button type="button" onclick="document.getElementById('ai-studio-builder-modal')?.remove();selectCreateTab('${cs.id}');" class="px-2 py-1 rounded-lg bg-indigo-600/80 hover:bg-indigo-500 text-[11px] font-bold text-white cursor-pointer">🧪 Open Tab</button>
+                <button type="button" onclick="openAiStudioBuilderModal('${cs.id}')" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] font-bold text-slate-200 cursor-pointer">✏️ Tweak</button>
+                ${cs.status !== "approved"
+                  ? `<button type="button" onclick="approveCustomStudio('${cs.id}', true)" class="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-[11px] font-bold text-white cursor-pointer">✅ Approve</button>`
+                  : `<button type="button" onclick="approveCustomStudio('${cs.id}', false)" class="px-2 py-1 rounded-lg bg-amber-600/80 hover:bg-amber-500 text-[11px] font-bold text-white cursor-pointer">⏸️ Draft</button>`}
+                <button type="button" onclick="deleteCustomStudio('${cs.id}')" class="px-2 py-1 rounded-lg bg-rose-600/80 hover:bg-rose-500 text-[11px] font-bold text-white cursor-pointer">🗑️</button>
+              </div>
+            </div>`).join("")}
+        </div>
+      </div>` : ""}
+    </div>`;
+};
+
+window.generateCustomStudioBlueprint = async function generateCustomStudioBlueprint() {
+  const prompt = (document.getElementById("cs-ai-prompt")?.value || "").trim();
+  const scope = document.getElementById("cs-scope")?.value || "global";
+  if (prompt.length < 6) { showToast("Please describe the Studio Tab you want to create.", "error"); return; }
+  const btn = document.getElementById("cs-gen-btn");
+  if (btn) { btn.disabled = true; btn.textContent = "⏳ Generating with AI..."; }
+  try {
+    const r = await fetch("/api/admin/custom-studios/generate", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ prompt, scope }),
+    });
+    const d = await r.json();
+    if (!r.ok || !d.blueprint) throw new Error(d.detail || "AI generation failed");
+    const bp = d.blueprint;
+    document.getElementById("cs-id").value = bp.id || "";
+    document.getElementById("cs-label").value = bp.label || "";
+    document.getElementById("cs-cat-label").value = bp.category_label || "Custom Studios";
+    document.getElementById("cs-audio").value = bp.default_audio_mode || "narration";
+    document.getElementById("cs-styles").value = (bp.allowed_styles || ["realistic", "imax_epic"]).join(", ");
+    document.getElementById("cs-groups").value = (bp.preset_groups || []).map((g) => `${g.label || g.key}: ${(g.items || []).join(", ")}`).join("\n");
+    document.getElementById("cs-role").value = bp.role_desc || "";
+    document.getElementById("cs-director").value = bp.director_prompt || "";
+    showToast("✨ AI blueprint ready! Review, tweak, then Save Draft & Test.", "success");
+  } catch (e) {
+    showToast(e.message || "Failed to generate blueprint", "error");
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "✨ Generate Blueprint with AI"; }
+  }
+};
+
+window.saveCustomStudioForm = async function saveCustomStudioForm(status) {
+  const id = (document.getElementById("cs-id")?.value || "").trim();
+  const label = (document.getElementById("cs-label")?.value || "").trim();
+  const catLabel = (document.getElementById("cs-cat-label")?.value || "Custom Studios").trim();
+  const scope = document.getElementById("cs-scope")?.value || "global";
+  const default_audio_mode = document.getElementById("cs-audio")?.value || "narration";
+  const allowed_styles = (document.getElementById("cs-styles")?.value || "realistic").split(",").map((s) => s.trim()).filter(Boolean);
+  const rawGroups = (document.getElementById("cs-groups")?.value || "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const preset_groups = rawGroups.map((line, idx) => {
+    const parts = line.split(":");
+    const gLabel = parts.length > 1 ? parts[0].trim() : `Group ${idx + 1}`;
+    const items = (parts.length > 1 ? parts.slice(1).join(":") : line).split(",").map((x) => x.trim()).filter(Boolean);
+    return { key: `grp_${idx + 1}`, label: gLabel, items };
+  }).filter((g) => g.items.length > 0);
+  const role_desc = (document.getElementById("cs-role")?.value || "").trim();
+  const director_prompt = (document.getElementById("cs-director")?.value || "").trim();
+  if (!id || !label) { showToast("Studio ID and Tab Label are required.", "error"); return; }
+  const r = await fetch("/api/admin/custom-studios", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      id, label,
+      category_id: catLabel.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "") || "custom_studios",
+      category_label: catLabel,
+      scope, status, default_audio_mode, allowed_styles, preset_groups, role_desc, director_prompt,
+    }),
+  });
+  const d = await r.json();
+  if (!r.ok) { showToast(d.detail || "Save failed", "error"); return; }
+  await fetchCustomStudios();
+  document.getElementById("ai-studio-builder-modal")?.remove();
+  selectCreateTab(d.studio.id);
+  showToast(status === "approved" ? `✅ '${label}' is live with NEW badge!` : `🧪 '${label}' saved as Draft — test & tweak before approving!`, "success");
+};
+
+window.approveCustomStudio = async function approveCustomStudio(sid, approved) {
+  const r = await fetch(`/api/admin/custom-studios/${encodeURIComponent(sid)}/approve`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ approved: Boolean(approved) }),
+  });
+  const d = await r.json();
+  if (!r.ok) { showToast(d.detail || "Update failed", "error"); return; }
+  await fetchCustomStudios();
+  if (document.getElementById("ai-studio-builder-modal")) openAiStudioBuilderModal();
+  render();
+  showToast(approved ? "✅ Studio approved & published!" : "⏸️ Moved back to Draft.", "success");
+};
+
+window.deleteCustomStudio = async function deleteCustomStudio(sid) {
+  if (!confirm(`Delete custom studio '${sid}'?`)) return;
+  const r = await fetch(`/api/admin/custom-studios/${encodeURIComponent(sid)}`, { method: "DELETE" });
+  if (!r.ok) { showToast("Delete failed", "error"); return; }
+  await fetchCustomStudios();
+  if (document.getElementById("ai-studio-builder-modal")) openAiStudioBuilderModal();
+  render();
+  showToast(`🗑️ Deleted '${sid}'`, "info");
+};
+
+window.toggleStudioTabVisibility = async function toggleStudioTabVisibility(tabId, hide) {
+  const scope = document.getElementById("cs-vis-scope")?.value || (state.isGlobalCustomStudioAdmin ? "global" : `org:${state.customStudioOrgId || "org_personal"}`);
+  const r = await fetch("/api/admin/custom-studios/visibility", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ tab_id: tabId, hidden: Boolean(hide), scope }),
+  });
+  const d = await r.json();
+  if (!r.ok) { showToast(d.detail || "Failed to update visibility", "error"); return; }
+  await fetchCustomStudios();
+  if (document.getElementById("ai-studio-builder-modal")) openAiStudioBuilderModal();
+  render();
+  showToast(hide ? `🚫 Hidden '${tabId}' (${scope})` : `👁️ Restored '${tabId}' (${scope})`, "info");
+};
+
+window.saveCustomStudioNewBadgeDays = async function saveCustomStudioNewBadgeDays() {
+  const days = parseInt(document.getElementById("cs-new-badge-days")?.value || "60", 10);
+  const r = await fetch("/api/admin/custom-studios/config", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ new_badge_days: Number.isFinite(days) ? days : 60 }),
+  });
+  const d = await r.json();
+  if (!r.ok) { showToast(d.detail || "Failed to update setting", "error"); return; }
+  state.customStudioNewBadgeDays = d.new_badge_days;
+  await fetchCustomStudios();
+  render();
+  showToast(`🆕 'NEW' badge duration set to ${d.new_badge_days} days`, "success");
+};
+
+// ============================================================================
+// PLAN STUDIO/LANGUAGE PICKER + BUY ADDITIONAL CREDITS + ADMIN PLAN ENTITLEMENTS
+// ============================================================================
+window.openBuyCreditsModal = function openBuyCreditsModal(reasonMsg) {
+  let modal = document.getElementById("buy-credits-modal");
+  if (!modal) {
+    modal = document.createElement("div");
+    modal.id = "buy-credits-modal";
+    modal.className = "fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 backdrop-blur-sm p-4";
+    document.body.appendChild(modal);
+  }
+  const curCr = Number(state.billingWallet?.ai_credits ?? 0);
+  const packs = [
+    { credits: 250, usd: 2.50, tag: "Quick Top-Up", desc: "~2–3 short reels" },
+    { credits: 500, usd: 5.00, tag: "Creator Pack", desc: "~4–6 reels or 1–2 long videos" },
+    { credits: 1000, usd: 10.00, tag: "Most Popular", desc: "~10 reels or 3–4 full productions" },
+    { credits: 2500, usd: 25.00, tag: "Studio Pack", desc: "Heavy weekly production volume" },
+    { credits: 5000, usd: 50.00, tag: "Agency Pack", desc: "Multi-channel & multi-language scale" },
+    { credits: 10000, usd: 100.00, tag: "Enterprise Pack", desc: "High-volume studio & team bursts" },
+  ];
+  modal.innerHTML = `
+    <div class="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-2xl max-h-[90vh] overflow-y-auto p-5 space-y-4 shadow-2xl text-slate-200">
+      <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+        <div>
+          <h2 class="text-lg font-extrabold text-white">⚡ Buy Additional AI Credits</h2>
+          <p class="text-xs text-slate-400">Current Balance: <strong class="text-emerald-400">${curCr.toLocaleString()} cr ($${(curCr / 100).toFixed(2)})</strong> • Top-up credits never expire &amp; work alongside your subscription plan.</p>
+        </div>
+        <button onclick="document.getElementById('buy-credits-modal')?.remove()" class="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold cursor-pointer">✕ Close</button>
+      </div>
+      ${reasonMsg ? `<div class="p-3 rounded-xl bg-rose-950/50 border border-rose-500/40 text-xs text-rose-200 font-semibold">⚠️ ${reasonMsg}</div>` : ""}
+      <div class="flex items-center gap-2 text-xs">
+        <span class="text-slate-400 font-bold">Payment Method:</span>
+        <select id="topup-provider" class="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1 text-xs text-white">
+          <option value="stripe">💳 Credit / Debit Card (Stripe)</option>
+          <option value="paypal">🅿️ PayPal</option>
+        </select>
+      </div>
+      <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
+        ${packs.map((pk) => `
+          <div class="p-3.5 rounded-xl bg-slate-950/70 border ${pk.credits === 1000 ? "border-indigo-500/70 ring-1 ring-indigo-500/30" : "border-slate-800"} flex flex-col justify-between gap-2.5">
+            <div>
+              <div class="flex items-center justify-between">
+                <span class="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-full ${pk.credits === 1000 ? "bg-indigo-600 text-white" : "bg-slate-800 text-slate-300"}">${pk.tag}</span>
+                <span class="text-sm font-extrabold text-emerald-400">$${pk.usd.toFixed(2)}</span>
+              </div>
+              <div class="text-lg font-extrabold text-white mt-2">${pk.credits.toLocaleString()} cr</div>
+              <div class="text-[11px] text-slate-400 mt-0.5">${pk.desc}</div>
+            </div>
+            <button type="button" onclick="executeCreditPackTopup(${pk.usd}, ${pk.credits})" class="w-full py-2 rounded-xl lumina-grad text-white text-xs font-extrabold shadow cursor-pointer">⚡ Add ${pk.credits.toLocaleString()} cr</button>
+          </div>`).join("")}
+      </div>
+      <div class="flex items-center justify-between pt-2 border-t border-slate-800 text-xs">
+        <span class="text-slate-400">Need more monthly credits, languages, or studio tabs?</span>
+        <button type="button" onclick="document.getElementById('buy-credits-modal')?.remove();navigate('billing');" class="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold cursor-pointer">🚀 Upgrade Subscription Plan →</button>
+      </div>
+    </div>`;
+};
+
+window.executeCreditPackTopup = async function executeCreditPackTopup(amountUsd, credits) {
+  const provider = document.getElementById("topup-provider")?.value || "stripe";
+  try {
+    const r = await fetch("/api/billing/topup", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ amount_usd: amountUsd, provider, note: `Top-up pack (${credits} AI Credits)` }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.detail || "Top-up failed");
+    if (d.checkout_url) {
+      window.open(d.checkout_url, "_blank");
+      showToast("Opened payment checkout — credits will appear immediately upon completion.", "info");
+    } else {
+      showToast(`✅ Added ${credits.toLocaleString()} AI Credits ($${amountUsd.toFixed(2)}) to your wallet!`, "success");
+    }
+    document.getElementById("buy-credits-modal")?.remove();
+    if (typeof refreshWallet === "function") await refreshWallet();
+  } catch (e) {
+    showToast(e.message || "Could not complete credit top-up", "error");
+  }
+};
+
+window.openMyPlanStudiosModal = async function openMyPlanStudiosModal(requestedTabId) {
+  let modal = document.getElementById("my-plan-studios-modal");
+  if (!modal) {
+    modal = document.createElement("div");
+    modal.id = "my-plan-studios-modal";
+    modal.className = "fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 backdrop-blur-sm p-4";
+    document.body.appendChild(modal);
+  }
+  const acc = _getEffectiveAccess();
+  const maxL = Number(acc.max_languages || 0);
+  const maxT = Number(acc.max_tabs || 0);
+  const allLangs = state.meta?.languages || ["English", "Telugu", "Hindi", "Tamil", "Spanish", "French", "Japanese", "German", "Korean", "Arabic", "Portuguese", "Russian"];
+  const allTabsList = state._allKnownTabs || [];
+  let plansData = {};
+  try {
+    const pr = await fetch("/api/plans/entitlements");
+    if (pr.ok) plansData = (await pr.json()).plans || {};
+  } catch {}
+  const curLangs = new Set(acc.selected_languages && acc.selected_languages.length ? acc.selected_languages : (state.selectedLangs || ["English"]));
+  const curTabs = new Set(acc.selected_tabs && acc.selected_tabs.length ? acc.selected_tabs : (maxT > 0 ? allTabsList.slice(0, maxT).map((t) => t.id) : allTabsList.map((t) => t.id)));
+  window._tmpPlanLangs = curLangs;
+  window._tmpPlanTabs = curTabs;
+  const isGlobalSA = Boolean(state.isGlobalCustomStudioAdmin);
+
+  const renderModalBody = () => {
+    modal.innerHTML = `
+      <div class="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-3xl max-h-[90vh] overflow-y-auto p-5 space-y-4 shadow-2xl text-slate-200">
+        <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+          <div>
+            <h2 class="text-lg font-extrabold text-white">🎯 My Plan: ${acc.plan_label || "Pro"} — Languages &amp; Studio Tabs</h2>
+            <p class="text-xs text-slate-400">Languages: <strong class="text-indigo-400">${maxL > 0 ? window._tmpPlanLangs.size + " / " + maxL : "Unlimited"}</strong> • Studios: <strong class="text-indigo-400">${maxT > 0 ? window._tmpPlanTabs.size + " / " + maxT : "All Unlocked"}</strong></p>
+          </div>
+          <button onclick="document.getElementById('my-plan-studios-modal')?.remove()" class="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold cursor-pointer">✕ Close</button>
+        </div>
+        ${requestedTabId ? `<div class="p-3 rounded-xl bg-amber-950/50 border border-amber-500/40 text-xs text-amber-200">🔒 <strong>${requestedTabId}</strong> is outside your current ${maxT} selected studio slots. Swap a slot below or upgrade your plan to unlock more studios!</div>` : ""}
+        <div class="space-y-2">
+          <div class="text-xs font-bold uppercase tracking-wider text-slate-300">1. Active Content Languages (${maxL > 0 ? "Pick up to " + maxL : "Unlimited"})</div>
+          <div class="flex flex-wrap gap-1.5">
+            ${allLangs.map((lg) => {
+              const on = window._tmpPlanLangs.has(lg);
+              return `<button type="button" onclick="toggleTmpPlanLang('${lg.replace(/'/g, "\'")}', ${maxL})" class="px-2.5 py-1.5 rounded-lg text-xs font-bold border cursor-pointer ${on ? "bg-indigo-600 text-white border-indigo-400" : "bg-slate-950 text-slate-300 border-slate-700 hover:border-indigo-400"}">${on ? "✓ " : ""}${lg}</button>`;
+            }).join("")}
+          </div>
+        </div>
+        <div class="space-y-2">
+          <div class="text-xs font-bold uppercase tracking-wider text-slate-300">2. Active Studio Tabs (${maxT > 0 ? "Pick up to " + maxT : "All Studios Unlocked"})</div>
+          <div class="flex flex-wrap gap-1.5 max-h-48 overflow-y-auto p-2 rounded-xl bg-slate-950/60 border border-slate-800">
+            ${allTabsList.map((tb) => {
+              const on = window._tmpPlanTabs.has(tb.id);
+              return `<button type="button" onclick="toggleTmpPlanTab('${tb.id}', ${maxT})" class="px-2.5 py-1 rounded-lg text-[11px] font-bold border cursor-pointer ${on ? "bg-emerald-600/80 text-white border-emerald-400" : "bg-slate-900 text-slate-400 border-slate-800 hover:border-indigo-400"}">${on ? "✓ " : "🔒 "}${tb.label}</button>`;
+            }).join("")}
+          </div>
+        </div>
+        <div class="p-3 rounded-xl bg-slate-950/70 border border-slate-800 space-y-2">
+          <div class="text-xs font-bold text-slate-300 uppercase tracking-wider">💎 Subscription Plan Ladder ${isGlobalSA ? "(Super Admin: Click Save to Edit Limits)" : ""}</div>
+          <div class="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px]">
+            ${["standard","plus","pro","ultra","ultimate","enterprise"].map((code) => {
+              const pl = plansData[code] || { label: code.toUpperCase(), max_languages: 0, max_tabs: 0 };
+              return `<div class="p-2 rounded-lg bg-slate-900 border ${acc.plan_code === code ? "border-indigo-500" : "border-slate-800"} space-y-1">
+                <div class="font-extrabold text-white">${pl.label}</div>
+                ${isGlobalSA ? `
+                  <div class="flex items-center gap-1"><span class="text-slate-400 w-10">Langs:</span><input id="pe-l-${code}" type="number" min="0" value="${pl.max_languages}" class="w-14 bg-slate-950 border border-slate-700 rounded px-1 py-0.5 text-white text-center" /></div>
+                  <div class="flex items-center gap-1"><span class="text-slate-400 w-10">Tabs:</span><input id="pe-t-${code}" type="number" min="0" value="${pl.max_tabs}" class="w-14 bg-slate-950 border border-slate-700 rounded px-1 py-0.5 text-white text-center" /></div>
+                ` : `<div class="text-slate-400">${pl.max_languages > 0 ? pl.max_languages + " Languages" : "Unlimited Languages"} • ${pl.max_tabs > 0 ? pl.max_tabs + " Studios" : "All + AI Builder"}</div>`}
+              </div>`;
+            }).join("")}
+          </div>
+          ${isGlobalSA ? `
+            <div class="flex justify-end"><button type="button" onclick="saveAdminPlanEntitlements()" class="px-3 py-1 rounded-lg bg-fuchsia-600 hover:bg-fuchsia-500 text-white text-xs font-bold cursor-pointer">💾 Save Plan Entitlements (0 = Unlimited)</button></div>
+            <div class="mt-2 pt-2 border-t border-slate-800 space-y-2">
+              <div class="text-[11px] font-bold text-indigo-300 uppercase">👑 Assign Plan to Individual User or Enterprise Org</div>
+              <div class="grid grid-cols-1 sm:grid-cols-4 gap-2">
+                <input id="adm-assign-email" placeholder="User email (individual)" class="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-white" />
+                <input id="adm-assign-org" placeholder="OR Enterprise org_id" class="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-white" />
+                <select id="adm-assign-plan" class="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-white">
+                  <option value="standard">Standard (Starter)</option><option value="plus">Plus</option><option value="pro" selected>Pro</option><option value="ultra">Ultra</option><option value="ultimate">Ultimate</option><option value="enterprise">Enterprise</option>
+                </select>
+                <button type="button" onclick="assignAdminPlanTarget()" class="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold cursor-pointer">✓ Apply Plan</button>
+              </div>
+            </div>` : ""}
+        </div>
+        <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800">
+          <button type="button" onclick="document.getElementById('my-plan-studios-modal')?.remove();navigate('billing');" class="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold cursor-pointer">🚀 Upgrade Plan</button>
+          <button type="button" onclick="saveMyPlanStudioSelection()" class="px-4 py-2 rounded-xl lumina-grad text-white text-xs font-extrabold shadow cursor-pointer">✅ Save My Languages &amp; Studios</button>
+        </div>
+      </div>`;
+  };
+  window._rerenderPlanModal = renderModalBody;
+  renderModalBody();
+};
+
+window.toggleTmpPlanLang = (lg, maxL) => {
+  if (window._tmpPlanLangs.has(lg)) {
+    if (window._tmpPlanLangs.size > 1) window._tmpPlanLangs.delete(lg);
+  } else {
+    if (maxL > 0 && window._tmpPlanLangs.size >= maxL) {
+      showToast(`Your plan allows up to ${maxL} language(s). Deselect one or upgrade your plan!`, "error");
+      return;
+    }
+    window._tmpPlanLangs.add(lg);
+  }
+  if (window._rerenderPlanModal) window._rerenderPlanModal();
+};
+
+window.toggleTmpPlanTab = (tid, maxT) => {
+  if (window._tmpPlanTabs.has(tid)) {
+    if (window._tmpPlanTabs.size > 1) window._tmpPlanTabs.delete(tid);
+  } else {
+    if (maxT > 0 && window._tmpPlanTabs.size >= maxT) {
+      showToast(`Your plan allows up to ${maxT} studio tab(s). Deselect one or upgrade your plan!`, "error");
+      return;
+    }
+    window._tmpPlanTabs.add(tid);
+  }
+  if (window._rerenderPlanModal) window._rerenderPlanModal();
+};
+
+window.saveMyPlanStudioSelection = async function saveMyPlanStudioSelection() {
+  const selected_languages = Array.from(window._tmpPlanLangs || []);
+  const selected_tabs = Array.from(window._tmpPlanTabs || []);
+  const r = await fetch("/api/me/studio-selection", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ selected_languages, selected_tabs }),
+  });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) { showToast(d.detail || "Could not save selection", "error"); return; }
+  if (d.access) {
+    state.userAccess = d.access;
+    if (selected_languages.length) state.selectedLangs = [selected_languages[0]];
+  }
+  document.getElementById("my-plan-studios-modal")?.remove();
+  render();
+  showToast("✅ Saved your active Languages & Studios!", "success");
+};
+
+window.assignAdminPlanTarget = async function assignAdminPlanTarget() {
+  const email = (document.getElementById("adm-assign-email")?.value || "").trim();
+  const org_id = (document.getElementById("adm-assign-org")?.value || "").trim();
+  const plan = document.getElementById("adm-assign-plan")?.value || "pro";
+  if (!email && !org_id) { showToast("Enter a user email or Enterprise org_id.", "error"); return; }
+  const r = await fetch("/api/admin/assign-plan", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email, org_id, plan }),
+  });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) { showToast(d.detail || "Failed to assign plan", "error"); return; }
+  showToast(`✅ Assigned '${plan.toUpperCase()}' plan to ${email || org_id}!`, "success");
+};
+
+window.saveAdminPlanEntitlements = async function saveAdminPlanEntitlements() {
+  const plans = {};
+  ["standard","plus","pro","ultra","ultimate","enterprise"].forEach((code) => {
+    const ml = parseInt(document.getElementById(`pe-l-${code}`)?.value || "0", 10);
+    const mt = parseInt(document.getElementById(`pe-t-${code}`)?.value || "0", 10);
+    plans[code] = { max_languages: Number.isFinite(ml) ? ml : 0, max_tabs: Number.isFinite(mt) ? mt : 0 };
+  });
+  const r = await fetch("/api/admin/plans/entitlements", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ plans }),
+  });
+  if (!r.ok) { showToast("Failed to save plan entitlements", "error"); return; }
+  showToast("✅ Saved Plan Entitlements across all tiers!", "success");
+};
+
+// ============================================================================
+// ORG ADMIN CUSTOM ROLES BUILDER (TABS + LANGUAGES + PRODUCE / EDIT / VIEW)
+// ============================================================================
+window.openOrgCustomRolesModal = async function openOrgCustomRolesModal() {
+  let modal = document.getElementById("org-custom-roles-modal");
+  if (!modal) {
+    modal = document.createElement("div");
+    modal.id = "org-custom-roles-modal";
+    modal.className = "fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 backdrop-blur-sm p-4";
+    document.body.appendChild(modal);
+  }
+  let roles = [];
+  let orgId = state.customStudioOrgId || "org_personal";
+  try {
+    const r = await fetch("/api/org/roles");
+    if (r.ok) {
+      const d = await r.json();
+      roles = d.roles || [];
+      orgId = d.org_id || orgId;
+    }
+  } catch {}
+  const allLangs = state.meta?.languages || ["English", "Telugu", "Hindi", "Tamil", "Spanish", "French", "Japanese", "German", "Korean", "Arabic"];
+  const allTabs = state._allKnownTabs || [];
+  window._tmpRoleTabs = new Set(["*"]);
+  window._tmpRoleLangs = new Set(["*"]);
+
+  modal.innerHTML = `
+    <div class="bg-slate-900 border border-slate-700 rounded-2xl w-full p-5 space-y-4 shadow-2xl text-slate-200 flex flex-col overflow-hidden">
+      <div class="flex items-center justify-between border-b border-slate-800 pb-3 shrink-0">
+        <div>
+          <h2 class="text-lg font-extrabold text-white">👥 Custom Org Roles Builder (${orgId})</h2>
+          <p class="text-xs text-slate-400">Attach exact Studio Tabs, Languages, and Produce / Edit / View-Only permissions to custom roles for your team.</p>
+        </div>
+        <button onclick="document.getElementById('org-custom-roles-modal')?.remove()" class="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold cursor-pointer">✕ Close</button>
+      </div>
+      <div class="flex-1 overflow-y-auto space-y-4 pr-1">
+        <div class="p-3.5 rounded-xl bg-slate-950/60 border border-slate-800 space-y-3">
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div><label class="text-[10px] uppercase font-bold text-slate-400">Role Name</label><input id="cr-name" placeholder="e.g. Telugu Reels Producer" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white mt-1" /></div>
+            <div><label class="text-[10px] uppercase font-bold text-slate-400">Role Code (optional)</label><input id="cr-code" placeholder="e.g. telugu_reels_producer" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white mt-1" /></div>
+          </div>
+          <div class="space-y-1.5">
+            <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Capabilities &amp; Access Level</div>
+            <div class="flex flex-wrap gap-3 text-xs">
+              <label class="flex items-center gap-1.5 cursor-pointer"><input id="cr-produce" type="checkbox" checked class="accent-indigo-500" /> 🎬 Can Produce (Launch New Videos)</label>
+              <label class="flex items-center gap-1.5 cursor-pointer"><input id="cr-edit" type="checkbox" checked class="accent-indigo-500" /> ✂️ Can Edit / Contribute</label>
+              <label class="flex items-center gap-1.5 cursor-pointer"><input id="cr-publish" type="checkbox" class="accent-indigo-500" /> 🚀 Can Publish</label>
+              <label class="flex items-center gap-1.5 cursor-pointer"><input id="cr-approve" type="checkbox" class="accent-indigo-500" /> ✅ Can Approve</label>
+              <label class="flex items-center gap-1.5 cursor-pointer text-amber-300"><input id="cr-viewonly" type="checkbox" onchange="if(this.checked){['cr-produce','cr-edit','cr-publish','cr-approve'].forEach(i=>document.getElementById(i).checked=false);}" class="accent-amber-500" /> 👁️ View Only</label>
+            </div>
+          </div>
+          <div class="space-y-1.5">
+            <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Allowed Languages (leave "All" or pick specific languages)</div>
+            <div id="cr-langs-wrap" class="flex flex-wrap gap-1.5">
+              <button type="button" onclick="toggleCustomRoleChip('lang','*')" class="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-indigo-600 text-white border border-indigo-400 cursor-pointer" data-rlang="*">🌐 All Org Languages</button>
+              ${allLangs.map((lg) => `<button type="button" onclick="toggleCustomRoleChip('lang','${lg.replace(/'/g, "\'")}')" class="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-slate-900 text-slate-300 border border-slate-700 cursor-pointer" data-rlang="${lg}">${lg}</button>`).join("")}
+            </div>
+          </div>
+          <div class="space-y-1.5">
+            <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Allowed Studio Tabs (leave "All" or pick specific tabs)</div>
+            <div id="cr-tabs-wrap" class="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto p-2 rounded-xl bg-slate-900/70 border border-slate-800">
+              <button type="button" onclick="toggleCustomRoleChip('tab','*')" class="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-emerald-600 text-white border border-emerald-400 cursor-pointer" data-rtab="*">✨ All Org Studios</button>
+              ${allTabs.map((tb) => `<button type="button" onclick="toggleCustomRoleChip('tab','${tb.id}')" class="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-slate-950 text-slate-300 border border-slate-800 cursor-pointer" data-rtab="${tb.id}">${tb.label}</button>`).join("")}
+            </div>
+          </div>
+          <div class="flex justify-end">
+            <button type="button" onclick="saveOrgCustomRole()" class="px-4 py-2 rounded-xl lumina-grad text-white text-xs font-extrabold shadow cursor-pointer">💾 Save Custom Role</button>
+          </div>
+        </div>
+        <div class="space-y-1.5">
+          <div class="text-xs font-bold text-slate-300 uppercase tracking-wider">Active Roles (${roles.length})</div>
+          ${roles.map((rl) => {
+            const pProd = (rl.permissions?.productions || []);
+            const badge = pProd.includes("create") ? "🎬 Produce" : (pProd.includes("edit") ? "✂️ Edit/Contribute" : "👁️ View Only");
+            const rLangs = (rl.allowed_languages || ["*"]).includes("*") ? "All Languages" : (rl.allowed_languages || []).join(", ");
+            const rTabs = (rl.allowed_tabs || ["*"]).includes("*") ? "All Studios" : ((rl.allowed_tabs || []).length + " Studios");
+            const isCustom = Boolean(rl.org_id);
+            return `<div class="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-950/70 border border-slate-800 text-xs">
+              <div class="space-y-0.5">
+                <div class="flex items-center gap-2"><strong class="text-white">${rl.name}</strong><span class="text-[10px] text-slate-400 font-mono">${rl.code}</span><span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-500/20 text-indigo-300">${badge}</span></div>
+                <div class="text-[11px] text-slate-400">🌐 ${rLangs} • 🎬 ${rTabs}</div>
+              </div>
+              ${isCustom ? `<button type="button" onclick="deleteOrgCustomRole('${rl.code}')" class="px-2 py-1 rounded-lg bg-rose-600/80 hover:bg-rose-500 text-white text-[11px] font-bold cursor-pointer">🗑️ Delete</button>` : `<span class="text-[10px] text-slate-500">System Role</span>`}
+            </div>`;
+          }).join("")}
+        </div>
+      </div>
+    </div>`;
+};
+
+window.toggleCustomRoleChip = function toggleCustomRoleChip(kind, val) {
+  const set = kind === "lang" ? window._tmpRoleLangs : window._tmpRoleTabs;
+  if (val === "*") {
+    set.clear();
+    set.add("*");
+  } else {
+    set.delete("*");
+    if (set.has(val)) set.delete(val); else set.add(val);
+    if (set.size === 0) set.add("*");
+  }
+  const attr = kind === "lang" ? "data-rlang" : "data-rtab";
+  const onCls = kind === "lang" ? "bg-indigo-600 text-white border-indigo-400" : "bg-emerald-600 text-white border-emerald-400";
+  document.querySelectorAll(`[${attr}]`).forEach((btn) => {
+    const v = btn.getAttribute(attr);
+    const on = set.has(v);
+    btn.className = `px-2.5 py-1 rounded-lg text-[11px] font-bold border cursor-pointer ${on ? onCls : "bg-slate-950 text-slate-300 border-slate-800"}`;
+  });
+};
+
+window.saveOrgCustomRole = async function saveOrgCustomRole() {
+  const name = (document.getElementById("cr-name")?.value || "").trim();
+  const code = (document.getElementById("cr-code")?.value || "").trim();
+  if (!name) { showToast("Enter a role name.", "error"); return; }
+  const r = await fetch("/api/org/roles", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      name, code,
+      can_produce: Boolean(document.getElementById("cr-produce")?.checked),
+      can_edit: Boolean(document.getElementById("cr-edit")?.checked),
+      can_publish: Boolean(document.getElementById("cr-publish")?.checked),
+      can_approve: Boolean(document.getElementById("cr-approve")?.checked),
+      view_only: Boolean(document.getElementById("cr-viewonly")?.checked),
+      allowed_languages: Array.from(window._tmpRoleLangs || ["*"]),
+      allowed_tabs: Array.from(window._tmpRoleTabs || ["*"]),
+    }),
+  });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) { showToast(d.detail || "Could not save role", "error"); return; }
+  showToast(`✅ Saved custom role '${name}'!`, "success");
+  openOrgCustomRolesModal();
+};
+
+window.deleteOrgCustomRole = async function deleteOrgCustomRole(code) {
+  if (!confirm(`Delete custom role '${code}'?`)) return;
+  const r = await fetch(`/api/org/roles/${encodeURIComponent(code)}`, { method: "DELETE" });
+  if (!r.ok) { showToast("Delete failed", "error"); return; }
+  showToast(`🗑️ Deleted role '${code}'`, "info");
+  openOrgCustomRolesModal();
+};
+
 // Boot Lumina Studio (Light theme + collapsed icon-rail sidebar by default)
+fetchCustomStudios();
 fetch("/api/presets").then((r) => r.ok ? r.json() : null).then((d) => {
   if (d && d.cultures) {
     state.culturePresets = d;
@@ -11185,7 +14950,23 @@ fetch("/api/me/access").then((r) => r.ok ? r.json() : null).then((a) => {
 applyTheme(localStorage.getItem("lumina_theme") || "light");
 applySidebar(localStorage.getItem("lumina_sidebar_collapsed") !== "0");
 initLocaleSelector();
-navigate("dashboard");
+(() => {
+  try {
+    const saved = JSON.parse(localStorage.getItem("lumina_last_route") || "null");
+    const hashView = (window.location.hash || "").replace(/^#/, "").trim();
+    const targetView = hashView || (saved && saved.view) || "dashboard";
+    const opts = {};
+    if (saved) {
+      if (saved.prodId) opts.prodId = saved.prodId;
+      if (saved.jobId && !saved.prodId) opts.jobId = saved.jobId;
+      if (saved.createTab) opts.createTab = saved.createTab;
+      if (saved.billingTab) opts.billingTab = saved.billingTab;
+    }
+    navigate(targetView, opts);
+  } catch (_) {
+    navigate("dashboard");
+  }
+})();
 refreshGpu();
 refreshWallet();
 setInterval(refreshGpu, 15000);
@@ -11460,6 +15241,22 @@ navigate("dashboard");
 refreshGpu();
 refreshWallet();
 refreshNotifications();
-setInterval(refreshGpu, 15000);
-setInterval(refreshWallet, 30000);
-setInterval(refreshNotifications, 25000);
+// Visibility-aware, deduplicated background polling (0 req/s when tab is hidden)
+const _pollInFlight = {};
+let _lastFocusRefresh = Date.now();
+function _runVisiblePoll(key, fn) {
+  if (document.hidden || _pollInFlight[key]) return;
+  _pollInFlight[key] = true;
+  Promise.resolve().then(fn).catch(() => {}).finally(() => { _pollInFlight[key] = false; });
+}
+setInterval(() => _runVisiblePoll("gpu", refreshGpu), 30000);
+setInterval(() => _runVisiblePoll("wallet", refreshWallet), 60000);
+setInterval(() => _runVisiblePoll("notif", refreshNotifications), 60000);
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && (Date.now() - _lastFocusRefresh) > 20000) {
+    _lastFocusRefresh = Date.now();
+    _runVisiblePoll("gpu", refreshGpu);
+    _runVisiblePoll("wallet", refreshWallet);
+    _runVisiblePoll("notif", refreshNotifications);
+  }
+});

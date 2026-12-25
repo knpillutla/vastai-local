@@ -282,6 +282,8 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS selected_languages JSONB NOT NULL DEF
 ALTER TABLE users ADD COLUMN IF NOT EXISTS max_cultures_override INTEGER;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS max_languages_override INTEGER;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS allowed_tabs_override JSONB;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS selected_tabs JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE roles ADD COLUMN IF NOT EXISTS allowed_languages JSONB NOT NULL DEFAULT '["*"]'::jsonb;
 
 CREATE TABLE IF NOT EXISTS language_usage (
     name TEXT PRIMARY KEY,
@@ -367,25 +369,64 @@ def _prod_pk(user_email: str, rel_id: str) -> str:
     return f"{user_email.lower().strip()}::{rel_id}"
 
 
-def upsert_user(email: str, slug: str, name: str = "", plan: str = "Pro Creator", provider: str = "google") -> None:
+CONSUMER_EMAIL_DOMAINS = frozenset({
+    "gmail.com", "googlemail.com", "yahoo.com", "ymail.com",
+    "outlook.com", "hotmail.com", "live.com", "msn.com",
+    "icloud.com", "me.com", "mac.com", "aol.com",
+    "proton.me", "protonmail.com", "zoho.com", "mail.com",
+})
+
+
+def upsert_user(email: str, slug: str, name: str = "", plan: str = "standard", provider: str = "google") -> None:
     if not init_db():
         return
     em = email.lower().strip()
     if not em:
         return
+    ensure_default_organizations()
+    domain = em.split("@", 1)[1] if "@" in em else ""
+    prov = str(provider or "google").strip().lower()
     with get_conn() as conn:
+        existing = conn.execute("SELECT email FROM users WHERE email = %s", (em,)).fetchone()
+        if existing:
+            conn.execute(
+                """
+                UPDATE users SET
+                    slug = %s,
+                    name = COALESCE(NULLIF(%s, ''), name),
+                    provider = %s,
+                    updated_at = NOW()
+                WHERE email = %s
+                """,
+                (slug, name, prov, em),
+            )
+            return
+        # Brand-new user: first user bootstraps as Global Super Admin; corporate domain joins its Enterprise org;
+        # all non-corporate / social signups (Google, Facebook, personal email) join the shared 'org_individuals' pool.
+        total_users = int((conn.execute("SELECT COUNT(*) AS cnt FROM users").fetchone() or {}).get("cnt") or 0)
+        if total_users == 0:
+            org_id, role_code, eff_plan = "org_personal", "super_admin", "enterprise"
+        else:
+            corp = None
+            if domain and domain not in CONSUMER_EMAIL_DOMAINS:
+                corp = conn.execute(
+                    "SELECT id, default_role_code, plan FROM organizations WHERE LOWER(domain) = %s AND org_type = 'enterprise' LIMIT 1",
+                    (domain,),
+                ).fetchone()
+            if corp:
+                org_id = str(corp["id"])
+                role_code = str(corp["default_role_code"] or "user")
+                eff_plan = str(corp["plan"] or "enterprise")
+            elif prov in {"google", "facebook", "apple"} or domain in CONSUMER_EMAIL_DOMAINS or not domain:
+                org_id, role_code, eff_plan = "org_individuals", "user", normalize_plan_code(plan or "standard")
+            else:
+                org_id, role_code, eff_plan = "org_individuals", "user", normalize_plan_code(plan or "standard")
         conn.execute(
             """
-            INSERT INTO users (email, slug, name, plan, provider, updated_at)
-            VALUES (%s, %s, %s, %s, %s, NOW())
-            ON CONFLICT (email) DO UPDATE SET
-                slug = EXCLUDED.slug,
-                name = COALESCE(NULLIF(EXCLUDED.name, ''), users.name),
-                plan = EXCLUDED.plan,
-                provider = EXCLUDED.provider,
-                updated_at = NOW()
+            INSERT INTO users (email, slug, name, plan, provider, org_id, role_code, updated_at)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, NOW())
             """,
-            (em, slug, name, plan, provider),
+            (em, slug, name, eff_plan, prov, org_id, role_code),
         )
 
 
@@ -1267,7 +1308,17 @@ ALL_STUDIO_TABS = [
     "devotional",
     "spiritual",
     "relaxation",
+    "yoga_fitness",
+    "health_nutrition",
+    "senior_wellness",
+    "manufacturing",
+    "mega_engineering",
+    "medical_edu",
+    "space_cosmos",
+    "astrology",
     "art_culture",
+    "culture",
+    "folktales",
     "podcast",
     "product_review",
     "advertising",
@@ -1495,6 +1546,14 @@ def ensure_default_organizations() -> list[dict[str, Any]]:
             """,
             ("org_personal", "Personal Workspace", "personal", "pro", "", "none", "{}", "user", "{}"),
         )
+        conn.execute(
+            """
+            INSERT INTO organizations (id, name, org_type, plan, domain, sso_provider, sso_config, default_role_code, settings, created_at, updated_at)
+            VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s::jsonb, NOW(), NOW())
+            ON CONFLICT (id) DO NOTHING
+            """,
+            ("org_individuals", "Lumina Individual Creators", "individual_pool", "standard", "", "none", "{}", "user", "{}"),
+        )
         rows = conn.execute(
             """
             SELECT o.id, o.name, o.org_type, o.plan, o.domain, o.sso_provider, o.sso_config,
@@ -1556,7 +1615,7 @@ def upsert_organization(
 
 def delete_organization(org_id: str) -> bool:
     oid = org_id.strip().lower()
-    if oid == "org_personal" or not oid or not init_db():
+    if oid in {"org_personal", "org_individuals"} or not oid or not init_db():
         return False
     with get_conn() as conn:
         conn.execute("UPDATE users SET org_id = 'org_personal' WHERE org_id = %s", (oid,))
@@ -1592,7 +1651,7 @@ def ensure_default_roles() -> list[dict[str, Any]]:
                 ),
             )
         rows = conn.execute(
-            "SELECT code, name, org_id, max_cultures, max_languages, allowed_tabs, can_manage_presets, can_manage_users, permissions, sort_order FROM roles ORDER BY sort_order ASC, code ASC"
+            "SELECT code, name, org_id, max_cultures, max_languages, allowed_tabs, allowed_languages, can_manage_presets, can_manage_users, permissions, sort_order FROM roles ORDER BY sort_order ASC, code ASC"
         ).fetchall()
     return [dict(x) for x in rows]
 
@@ -1608,14 +1667,16 @@ def upsert_role(
     permissions: dict[str, list[str]] | None = None,
     org_id: str | None = None,
     sort_order: int = 50,
+    allowed_languages: list[str] | None = None,
 ) -> bool:
     clean_code = "".join(ch for ch in code.strip().lower().replace(" ", "_") if ch.isalnum() or ch == "_")
     if not clean_code or not init_db():
         return False
     ensure_default_roles()
-    tabs = ["*"] if "*" in (allowed_tabs or []) else [t for t in (allowed_tabs or []) if t in ALL_STUDIO_TABS]
+    tabs = ["*"] if "*" in (allowed_tabs or []) else [str(t).strip() for t in (allowed_tabs or []) if str(t).strip()]
     if not tabs:
         tabs = ["skit"]
+    langs = ["*"] if (not allowed_languages or "*" in allowed_languages) else [str(l).strip() for l in allowed_languages if str(l).strip()]
     clean_perms = permissions if isinstance(permissions, dict) else DEFAULT_ROLE_PERMS_USER
     eff_manage_presets = bool(can_manage_presets or "create" in (clean_perms.get("presets") or []))
     eff_manage_users = bool(can_manage_users or "create" in (clean_perms.get("admin") or []))
@@ -1623,21 +1684,22 @@ def upsert_role(
     with get_conn() as conn:
         conn.execute(
             """
-            INSERT INTO roles (code, name, org_id, max_cultures, max_languages, allowed_tabs, can_manage_presets, can_manage_users, permissions, sort_order, updated_at)
-            VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s::jsonb, %s, NOW())
+            INSERT INTO roles (code, name, org_id, max_cultures, max_languages, allowed_tabs, allowed_languages, can_manage_presets, can_manage_users, permissions, sort_order, updated_at)
+            VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s, %s, %s::jsonb, %s, NOW())
             ON CONFLICT (code) DO UPDATE SET
                 name = EXCLUDED.name,
                 org_id = EXCLUDED.org_id,
                 max_cultures = EXCLUDED.max_cultures,
                 max_languages = EXCLUDED.max_languages,
                 allowed_tabs = EXCLUDED.allowed_tabs,
+                allowed_languages = EXCLUDED.allowed_languages,
                 can_manage_presets = EXCLUDED.can_manage_presets,
                 can_manage_users = EXCLUDED.can_manage_users,
                 permissions = EXCLUDED.permissions,
                 sort_order = EXCLUDED.sort_order,
                 updated_at = NOW()
             """,
-            (clean_code, name.strip() or clean_code, clean_org, max(0, int(max_cultures)), max(0, int(max_languages)), json.dumps(tabs), eff_manage_presets, eff_manage_users, json.dumps(clean_perms), int(sort_order)),
+            (clean_code, name.strip() or clean_code, clean_org, max(0, int(max_cultures)), max(0, int(max_languages)), json.dumps(tabs), json.dumps(langs), eff_manage_presets, eff_manage_users, json.dumps(clean_perms), int(sort_order)),
         )
     return True
 
@@ -1671,8 +1733,33 @@ def list_all_users_rbac() -> list[dict[str, Any]]:
     return [dict(r) for r in rows]
 
 
-def get_user_effective_access(email: str) -> dict[str, Any]:
-    """Compute effective org, role, tab permissions, and culture/language caps for a user."""
+DEFAULT_PLAN_ENTITLEMENTS: dict[str, dict[str, Any]] = {
+    "standard": {"code": "standard", "label": "Standard (Starter)", "max_languages": 1, "max_tabs": 5, "can_use_ai_studio_builder": False},
+    "plus": {"code": "plus", "label": "Plus", "max_languages": 3, "max_tabs": 12, "can_use_ai_studio_builder": False},
+    "pro": {"code": "pro", "label": "Pro", "max_languages": 5, "max_tabs": 22, "can_use_ai_studio_builder": False},
+    "ultra": {"code": "ultra", "label": "Ultra", "max_languages": 10, "max_tabs": 38, "can_use_ai_studio_builder": False},
+    "ultimate": {"code": "ultimate", "label": "Ultimate", "max_languages": 0, "max_tabs": 0, "can_use_ai_studio_builder": True},
+    "enterprise": {"code": "enterprise", "label": "Enterprise", "max_languages": 0, "max_tabs": 0, "can_use_ai_studio_builder": True},
+}
+
+
+def normalize_plan_code(raw_plan: str) -> str:
+    p = str(raw_plan or "standard").strip().lower()
+    if "enterprise" in p:
+        return "enterprise"
+    if "ultimate" in p:
+        return "ultimate"
+    if "ultra" in p:
+        return "ultra"
+    if "pro" in p:
+        return "pro"
+    if "plus" in p:
+        return "plus"
+    return "standard"
+
+
+def get_user_effective_access(email: str, plan_entitlements_override: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Compute effective org, role, subscription plan caps (languages & studios), and tab permissions."""
     em = str(email or "").strip().lower()
     default_sa = {
         "email": em,
@@ -1681,14 +1768,19 @@ def get_user_effective_access(email: str) -> dict[str, Any]:
         "org_type": "personal",
         "role_code": "super_admin",
         "role_name": "Super Admin",
+        "plan_code": "enterprise",
+        "plan_label": "Enterprise",
         "max_cultures": 0,
         "max_languages": 0,
+        "max_tabs": 0,
+        "can_use_ai_studio_builder": True,
         "allowed_tabs": list(ALL_STUDIO_TABS),
         "can_manage_presets": True,
         "can_manage_users": True,
         "permissions": DEFAULT_ROLE_PERMS_ADMIN,
         "selected_cultures": [],
         "selected_languages": [],
+        "selected_tabs": [],
         "all_tabs": list(ALL_STUDIO_TABS),
     }
     if not em or not init_db():
@@ -1697,9 +1789,9 @@ def get_user_effective_access(email: str) -> dict[str, Any]:
     with get_conn() as conn:
         row = conn.execute(
             """
-            SELECT u.email, u.org_id, u.role_code, u.selected_cultures, u.selected_languages,
+            SELECT u.email, u.plan, u.org_id, u.role_code, u.selected_cultures, u.selected_languages, u.selected_tabs,
                    u.max_cultures_override, u.max_languages_override, u.allowed_tabs_override,
-                   o.name AS org_name, o.org_type AS org_type
+                   o.name AS org_name, o.org_type AS org_type, o.plan AS org_plan
             FROM users u
             LEFT JOIN organizations o ON o.id = u.org_id
             WHERE u.email = %s
@@ -1714,8 +1806,30 @@ def get_user_effective_access(email: str) -> dict[str, Any]:
     eff_tabs = list(ALL_STUDIO_TABS) if ("*" in (raw_tabs or [])) else [t for t in (raw_tabs or []) if t in ALL_STUDIO_TABS]
     if not eff_tabs:
         eff_tabs = list(ALL_STUDIO_TABS)
+    ent_map = dict(DEFAULT_PLAN_ENTITLEMENTS)
+    if isinstance(plan_entitlements_override, dict):
+        for k, v in plan_entitlements_override.items():
+            if isinstance(v, dict):
+                ent_map[k] = {**ent_map.get(k, {}), **v}
+    plan_code = normalize_plan_code(row["org_plan"] or row["plan"] or "pro")
+    ent = ent_map.get(plan_code) or DEFAULT_PLAN_ENTITLEMENTS["pro"]
+    is_unlimited_role = rc in {"super_admin", "owner"}
+    plan_max_langs = 0 if is_unlimited_role else int(ent.get("max_languages") or 0)
+    plan_max_tabs = 0 if is_unlimited_role else int(ent.get("max_tabs") or 0)
+    can_ai_builder = True if is_unlimited_role else bool(ent.get("can_use_ai_studio_builder"))
     max_c = int(row["max_cultures_override"]) if row["max_cultures_override"] is not None else int(role.get("max_cultures") or 0)
-    max_l = int(row["max_languages_override"]) if row["max_languages_override"] is not None else int(role.get("max_languages") or 0)
+    if row["max_languages_override"] is not None:
+        max_l = int(row["max_languages_override"])
+    elif plan_max_langs > 0:
+        max_l = plan_max_langs
+    else:
+        max_l = 0 if is_unlimited_role else int(role.get("max_languages") or 0)
+    sel_tabs = [str(x) for x in (row["selected_tabs"] or []) if str(x).strip()]
+    raw_langs = role.get("allowed_languages") or ["*"]
+    eff_role_langs = [] if ("*" in raw_langs) else [str(l).strip() for l in raw_langs if str(l).strip()]
+    perms_dict = dict(role.get("permissions") or DEFAULT_ROLE_PERMS_USER)
+    prod_perms = set(perms_dict.get("productions") or [])
+    pub_perms = set(perms_dict.get("publish") or [])
     return {
         "email": em,
         "org_id": str(row["org_id"] or "org_personal"),
@@ -1723,16 +1837,39 @@ def get_user_effective_access(email: str) -> dict[str, Any]:
         "org_type": str(row["org_type"] or "personal"),
         "role_code": rc,
         "role_name": str(role.get("name") or rc),
+        "plan_code": plan_code,
+        "plan_label": str(ent.get("label") or plan_code.title()),
         "max_cultures": max_c,
         "max_languages": max_l,
+        "max_tabs": plan_max_tabs,
+        "can_use_ai_studio_builder": can_ai_builder,
         "allowed_tabs": eff_tabs,
+        "allowed_languages": eff_role_langs,
+        "can_produce": is_unlimited_role or ("create" in prod_perms),
+        "can_edit": is_unlimited_role or ("edit" in prod_perms) or ("create" in prod_perms),
+        "can_publish": is_unlimited_role or ("publish" in pub_perms) or ("create" in pub_perms),
+        "can_approve": is_unlimited_role or ("approve" in prod_perms),
+        "view_only": (not is_unlimited_role) and ("create" not in prod_perms) and ("edit" not in prod_perms),
         "can_manage_presets": bool(role.get("can_manage_presets")),
         "can_manage_users": bool(role.get("can_manage_users")),
-        "permissions": dict(role.get("permissions") or DEFAULT_ROLE_PERMS_USER),
+        "permissions": perms_dict,
         "selected_cultures": list(row["selected_cultures"] or []),
-        "selected_languages": list(row["selected_languages"] or []),
+        "selected_languages": eff_role_langs if eff_role_langs else list(row["selected_languages"] or []),
+        "selected_tabs": sel_tabs,
         "all_tabs": list(ALL_STUDIO_TABS),
     }
+
+
+def update_user_studio_selection(email: str, selected_languages: list[str] | None = None, selected_tabs: list[str] | None = None) -> bool:
+    em = str(email or "").strip().lower()
+    if not em or not init_db():
+        return False
+    with get_conn() as conn:
+        if selected_languages is not None:
+            conn.execute("UPDATE users SET selected_languages = %s::jsonb WHERE email = %s", (json.dumps(selected_languages), em))
+        if selected_tabs is not None:
+            conn.execute("UPDATE users SET selected_tabs = %s::jsonb WHERE email = %s", (json.dumps(selected_tabs), em))
+    return True
 
 
 def update_user_preferences(email: str, selected_cultures: list[str], selected_languages: list[str]) -> dict[str, Any]:

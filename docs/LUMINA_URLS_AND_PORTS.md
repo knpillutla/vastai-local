@@ -1,4 +1,4 @@
-# Lumina Platform — Complete URL & Port Directory (`30` Microservices + PostgreSQL 17)
+# Lumina Platform — Complete URL & Port Directory (`32` Microservices + PostgreSQL 17)
 
 Quick reference for every live Web App, Mobile PWA, Portal, Public API Gateway, and Microservice endpoint across the Lumina Platform.
 
@@ -8,8 +8,8 @@ Quick reference for every live Web App, Mobile PWA, Portal, Public API Gateway, 
 
 | App / Experience | Local URL | Production Domain (Caddy) | Description |
 |---|---|---|---|
-| **Public SaaS Landing & Signup** | http://127.0.0.1:8765/welcome | `https://studio.yourdomain.com/welcome` | Public homepage, 23 Studios showcase, pricing tiers & Email/Password Signup |
-| **Lumina Studio (Main Workspace)** | http://127.0.0.1:8765/ | `https://studio.yourdomain.com/` | All 23 AI Studios, Timeline Studio, Image Studio 2.0 + Storyboard→Motion, Cinema Director (Pro), Ask Lumina Producer, Audio/Video→Script & Dub, Media Enhancer, Billing & AI Platform Hub |
+| **Public SaaS Landing & Signup** | http://127.0.0.1:8765/welcome | `https://studio.yourdomain.com/welcome` | Public homepage, 30 Studios showcase, 5-tier pricing & Enterprise plans, Email/Password Signup |
+| **Lumina Studio (Main Workspace)** | http://127.0.0.1:8765/ | `https://studio.yourdomain.com/` | Personal Home, All 38 Built-In AI Studios (16 Categories) + Zero-Code AI Studio Tab Builder (`Draft → Test → Approve`, `NEW` badge, Hide/Show tabs), Strict Language & Culture Filtering, Production Pipeline, Timeline Studio, Creator Marketplace, Billing & Revenue/Profit Analytics |
 | **Lumina Mobile Quick-Capture PWA** | http://127.0.0.1:8765/mobile | `https://studio.yourdomain.com/mobile` | Phone-native 3-tap camera capture → `$0` GPU enhance → 1-tap publish to Shorts/Reels/TikTok |
 | **Lumina Family (Household PWA)** | http://127.0.0.1:8793/ | `https://family.yourdomain.com/` | Bedtime Stories starring your kids, Restore & Animate Old Photos + Grandparent Voice, 1-Tap Memory Movies, Video Greeting Cards |
 | **Lumina Business Autopilot PWA** | http://127.0.0.1:8794/ | `https://business.yourdomain.com/` | 1-Tap Daily Promo Reels (`$0` GPU), Memo/URL → 3-in-1 Video Pack (Social + Slack Briefing + FAQ), Weekly Autopilot |
@@ -55,6 +55,7 @@ Quick reference for every live Web App, Mobile PWA, Portal, Public API Gateway, 
 | 29 | `lumina-cinema-director` | `8792` | http://127.0.0.1:8792/health | Pro Filmmaker Suite (Shot List, Art Lookbook, Multi-Take, FCPXML/EDL) |
 | 30 | `lumina-family` | `8793` | http://127.0.0.1:8793/health | Lumina Family Everyday Memories, Bedtime Stories & Living Old Photos |
 | 31 | `lumina-business` | `8794` | http://127.0.0.1:8794/health | Lumina Business Daily Promo Reel, 3-in-1 Memo Pack & Weekly Autopilot |
+| 32 | `lumina-qa-gate` | `8795` | http://127.0.0.1:8795/health | Vision QA Gate (Automated Frame & Character Consistency Verification) |
 | DB | `lumina-postgres` | `5432` | `postgresql://lumina@127.0.0.1:5432/lumina_studio` | PostgreSQL 17 Single Source of Truth |
 
 ---

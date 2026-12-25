@@ -78,190 +78,251 @@
     html.midnight .glass { background: rgba(11, 24, 46, 0.88); border-color: rgba(56, 189, 248, 0.16); }
     html.midnight .lumina-grad { background: linear-gradient(135deg, #0284C7 0%, #2563EB 55%, #06B6D4 100%); }
     html.midnight .lumina-text { background: linear-gradient(135deg, #38BDF8 0%, #818CF8 100%); -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
+
+    /* Lumina Home — Serene Editorial Hero Aura (Zero Visual Fatigue) */
+    .home-hero-aura {
+      background:
+        radial-gradient(60% 80% at 15% 10%, rgba(99, 102, 241, 0.14) 0%, transparent 65%),
+        radial-gradient(50% 75% at 88% 15%, rgba(245, 158, 11, 0.10) 0%, transparent 65%),
+        radial-gradient(55% 70% at 50% 100%, rgba(139, 92, 246, 0.08) 0%, transparent 70%);
+    }
+    html.light .home-hero-aura {
+      background:
+        radial-gradient(60% 85% at 12% 8%, rgba(99, 102, 241, 0.10) 0%, transparent 65%),
+        radial-gradient(50% 80% at 88% 12%, rgba(245, 158, 11, 0.09) 0%, transparent 65%),
+        linear-gradient(180deg, rgba(255,255,255,0.96) 0%, rgba(248,250,252,0.92) 100%);
+    }
+    html.warm_paper .home-hero-aura {
+      background:
+        radial-gradient(60% 85% at 15% 10%, rgba(217, 119, 6, 0.10) 0%, transparent 65%),
+        radial-gradient(50% 80% at 85% 15%, rgba(180, 83, 9, 0.08) 0%, transparent 65%),
+        linear-gradient(180deg, rgba(255,253,249,0.97) 0%, rgba(250,245,236,0.94) 100%);
+    }
+    .home-card-lift { transition: transform .18s ease, box-shadow .18s ease, border-color .18s ease; }
+    .home-card-lift:hover { transform: translateY(-2px); box-shadow: 0 12px 28px -12px rgba(99, 102, 241, 0.22); }
+
+    /* Global Modal Backdrop Fix: keep all popups floating over the dimmed current page in Light & Warm themes */
+    html.light .fixed.inset-0[class*="bg-slate-950/"],
+    html.light .fixed.inset-0[class*="bg-slate-900/"],
+    html.light .fixed.inset-0[class*="bg-black/"],
+    html.warm_paper .fixed.inset-0[class*="bg-slate-950/"],
+    html.warm_paper .fixed.inset-0[class*="bg-slate-900/"],
+    html.warm_paper .fixed.inset-0[class*="bg-black/"] {
+      background-color: rgba(15, 23, 42, 0.52) !important;
+    }
+
+    /* High-contrast executive wallet pill in Light & Warm themes */
+    html.light #top-wallet-pill, html.warm_paper #top-wallet-pill {
+      background-color: #FFFFFF !important;
+      border-color: #CBD5E1 !important;
+      box-shadow: 0 1px 4px rgba(15, 23, 42, 0.08);
+    }
+    html.light #top-wallet-usd, html.warm_paper #top-wallet-usd { color: #047857 !important; }
+    html.light #top-wallet-credits, html.warm_paper #top-wallet-credits { color: #3730A3 !important; }
+    html.light #top-wallet-rate, html.warm_paper #top-wallet-rate {
+      background-color: #FEF3C7 !important;
+      color: #92400E !important;
+      border: 1px solid #F59E0B !important;
+    }
+    /* Executive Pro Sidebar — Clean borderless nav items, zero box clutter */
+    #sidebar { width: 224px; transition: width 180ms ease; }
+    #sidebar.collapsed { width: 64px; padding-left: 10px; padding-right: 10px; }
+    #sidebar .side-btn {
+      background: transparent !important;
+      border: 1px solid transparent !important;
+      box-shadow: none !important;
+      border-radius: 0.6rem;
+      padding: 0.42rem 0.65rem;
+      font-size: 12.5px;
+      line-height: 1.25;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    html.light #sidebar .side-btn, html.warm_paper #sidebar .side-btn {
+      color: #334155 !important;
+    }
+    html.light #sidebar .side-btn:hover, html.warm_paper #sidebar .side-btn:hover {
+      background: rgba(79, 70, 229, 0.08) !important;
+      color: #1E1B4B !important;
+    }
+    #sidebar .side-btn:hover {
+      background: rgba(99, 102, 241, 0.14) !important;
+    }
+    #sidebar .side-btn.lumina-grad,
+    #sidebar .side-btn.active,
+    #sidebar .side-btn.bg-indigo-600 {
+      background: linear-gradient(135deg, #4F46E5, #7C3AED) !important;
+      color: #FFFFFF !important;
+      font-weight: 700 !important;
+      box-shadow: 0 4px 12px rgba(79, 70, 229, 0.28) !important;
+    }
+    #sidebar .side-btn.lumina-grad i, #sidebar .side-btn.lumina-grad svg,
+    #sidebar .side-btn.active i, #sidebar .side-btn.active svg,
+    #sidebar .side-btn.bg-indigo-600 i, #sidebar .side-btn.bg-indigo-600 svg { color: #FFFFFF !important; }
+    #sidebar details.nav-group summary {
+      list-style: none;
+      cursor: pointer;
+      user-select: none;
+    }
+    #sidebar details.nav-group summary::-webkit-details-marker { display: none; }
+    #sidebar details.nav-group summary .nav-chev { transition: transform 150ms ease; }
+    #sidebar details.nav-group[open] summary .nav-chev { transform: rotate(90deg); }
+    #sidebar.collapsed details.nav-group summary { display: none; }
+    /* Uniform fixed-size dialog geometry for all popups (Profile, Settings, Credits, Plans, AI Builder) — zero resizing/jumping across tabs */
+    .fixed.inset-0:not(#lightbox-modal):not(#app-toast-host) > div {
+      width: min(92vw, 940px) !important;
+      max-width: min(92vw, 940px) !important;
+      height: 82vh !important;
+      max-height: 82vh !important;
+      min-height: 540px !important;
+    }
   </style>
 </head>
 <body class="min-h-screen flex">
-  <!-- Collapsible Left Studio Navigation Sidebar (default: collapsed icon rail) -->
-  <aside id="sidebar" class="collapsed hidden md:flex flex-col shrink-0 glass border-r border-slate-800/80 min-h-screen sticky top-0 h-screen p-4 justify-between z-30">
-    <div class="space-y-5 overflow-y-auto overflow-x-hidden pr-0.5">
-      <div class="flex items-center justify-between gap-2">
-        <button onclick="navigate('dashboard')" title="Lumina Studio" class="side-item flex items-center gap-2.5 text-left px-1 min-w-0">
-          <div class="w-9 h-9 rounded-xl lumina-grad flex items-center justify-center shadow-lg shadow-indigo-500/25 shrink-0">
-            <i data-lucide="sparkles" class="w-5 h-5 text-white"></i>
+  <!-- Collapsible Left Studio Navigation Sidebar -->
+  <aside id="sidebar" class="collapsed hidden md:flex flex-col shrink-0 glass border-r border-slate-800/80 min-h-screen sticky top-0 h-screen px-3 py-3 justify-between z-30">
+    <div class="space-y-3 overflow-y-auto overflow-x-hidden pr-0.5 flex-1">
+      <div class="flex items-center justify-between gap-2 pb-2 border-b border-slate-800/40">
+        <button onclick="navigate('dashboard')" title="Lumina Studio" class="side-item flex items-center gap-2.5 text-left min-w-0">
+          <div class="w-8 h-8 rounded-xl lumina-grad flex items-center justify-center shadow-md shadow-indigo-500/25 shrink-0">
+            <i data-lucide="sparkles" class="w-4 h-4 text-white"></i>
           </div>
           <div class="side-label leading-tight truncate">
-            <div class="font-extrabold text-base tracking-tight lumina-text">Lumina Studio</div>
-            <div class="text-[10px] text-slate-400 font-semibold uppercase tracking-widest">AI Cinema SaaS</div>
+            <div class="font-extrabold text-sm tracking-tight lumina-text">Lumina Studio</div>
+            <div class="text-[9px] text-slate-400 font-semibold uppercase tracking-widest">AI Cinema SaaS</div>
           </div>
         </button>
-      </div>
-
-      <!-- Collapse / Expand Toggle Button -->
-      <button onclick="toggleSidebar()" title="Expand / Collapse Menu" class="side-item w-full px-2.5 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs font-semibold flex items-center gap-2 text-slate-400 hover:text-indigo-500 transition">
-        <i id="sidebar-toggle-icon" data-lucide="panel-left-open" class="w-4 h-4 shrink-0"></i>
-        <span class="side-label">Collapse Menu</span>
-      </button>
-
-      <!-- Main Workspace Menu -->
-      <div class="space-y-1">
-        <div class="side-section-title text-[10px] font-bold uppercase tracking-wider text-slate-400 px-2.5 mb-1.5">Workspace</div>
-        <button id="side-dashboard" onclick="navigate('dashboard')" title="Dashboard" class="side-btn side-item w-full px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
-          <i data-lucide="layout-dashboard" class="w-4 h-4 shrink-0"></i><span class="side-label" data-i18n="nav_dashboard">Dashboard</span>
-        </button>
-        <button id="side-create" onclick="navigate('create')" title="New Production" class="side-btn side-item w-full px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
-          <i data-lucide="clapperboard" class="w-4 h-4 shrink-0"></i><span class="side-label" data-i18n="nav_create">New Production</span>
-        </button>
-        <button id="side-ask_producer" onclick="navigate('ask_producer')" title="Ask Lumina AI Producer — Upload Photos/Videos/News URLs &amp; Launch Productions" class="side-btn side-item w-full px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
-          <i data-lucide="sparkles" class="w-4 h-4 text-fuchsia-400 shrink-0"></i><span class="side-label">Ask Lumina Producer</span>
-        </button>
-        <button id="side-cinema_director" onclick="navigate('cinema_director')" title="Cinema Director (Pro Filmmaker Suite): Screenplay Shot List, Art Department Lookbook, Multi-Take Auditioning &amp; DaVinci/Premiere XML Export" class="side-btn side-item w-full px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
-          <i data-lucide="film" class="w-4 h-4 text-amber-400 shrink-0"></i><span class="side-label">Cinema Director (Pro)</span>
-        </button>
-        <button id="side-templates" onclick="navigate('templates')" title="Blueprint Template Gallery &amp; UGC Product Ad Studio" class="side-btn side-item w-full px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
-          <i data-lucide="layout-grid" class="w-4 h-4 shrink-0"></i><span class="side-label">Templates &amp; UGC Ads</span>
-        </button>
-        <button id="side-workflow" onclick="navigate('workflow')" title="Live Workflow" class="side-btn side-item w-full px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
-          <i data-lucide="git-branch" class="w-4 h-4 shrink-0"></i><span class="side-label" data-i18n="nav_workflow">Live Workflow</span>
-        </button>
-        <button id="side-timeline" onclick="navigate('timeline')" title="Timeline Studio" class="side-btn side-item w-full px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
-          <i data-lucide="scissors" class="w-4 h-4 shrink-0"></i><span class="side-label" data-i18n="nav_timeline">Timeline Studio</span>
-        </button>
-        <button id="side-references" onclick="navigate('references')" title="Reference Library (Cast & Characters)" class="side-btn side-item w-full px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
-          <i data-lucide="users" class="w-4 h-4 shrink-0"></i><span class="side-label">Reference Library</span>
-        </button>
-        <button id="side-images" onclick="navigate('images')" title="Image Studio (Prompt & All Styles)" class="side-btn side-item w-full px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
-          <i data-lucide="image-plus" class="w-4 h-4 shrink-0"></i><span class="side-label">Image Studio</span>
-        </button>
-        <button id="side-music" onclick="navigate('music')" title="Music Studio (Suno World & Genre Music)" class="side-btn side-item w-full px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
-          <i data-lucide="music" class="w-4 h-4 shrink-0"></i><span class="side-label">Music Studio</span>
-        </button>
-        <button id="side-dubbing" onclick="navigate('dubbing')" title="Multi-Language Dubbing & Channel Distribution" class="side-btn side-item w-full px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
-          <i data-lucide="languages" class="w-4 h-4 shrink-0"></i><span class="side-label">Dubbing &amp; Publish</span>
-        </button>
-        <button id="side-ingest_dub" onclick="navigate('ingest_dub')" title="Upload Audio/Video → Auto-Script → New Video or Lip-Sync Dubbing" class="side-btn side-item w-full px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
-          <i data-lucide="file-audio-2" class="w-4 h-4 text-fuchsia-400 shrink-0"></i><span class="side-label">Audio/Video → Script &amp; Dub</span>
-        </button>
-        <button id="side-enhancer" onclick="navigate('enhancer')" title="Upload Any Video, Photo, or Audio &amp; Auto-Enhance (Weddings, Slow-Mo, Color Grade, Audio Polish)" class="side-btn side-item w-full px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
-          <i data-lucide="wand-2" class="w-4 h-4 text-amber-400 shrink-0"></i><span class="side-label">Media &amp; Footage Enhancer</span>
-        </button>
-        <button id="side-platform_hub" onclick="navigate('platform_hub')" title="AI Platform Hub: Multi-Model Video Router, Digital Twins &amp; CSV Bulk, Marketplace &amp; White-Label, Approvals &amp; C2PA, Cloud Photos" class="side-btn side-item w-full px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
-          <i data-lucide="rocket" class="w-4 h-4 text-emerald-400 shrink-0"></i><span class="side-label">AI Platform Hub</span>
-        </button>
-        <a href="/mobile" target="_blank" title="Open Dedicated Mobile Quick-Capture UI (/mobile)" class="side-btn side-item w-full px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
-          <i data-lucide="smartphone" class="w-4 h-4 text-pink-400 shrink-0"></i><span class="side-label">Mobile Quick-Capture ↗</span>
-        </a>
-        <button id="side-channels" onclick="navigate('channels')" title="Channels & Publishing" class="side-btn side-item w-full px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
-          <i data-lucide="radio" class="w-4 h-4 shrink-0"></i><span class="side-label">Channels</span>
-        </button>
-        <button id="side-status" onclick="navigate('status')" title="Infrastructure Status" class="side-btn side-item w-full px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
-          <i data-lucide="activity" class="w-4 h-4 shrink-0"></i><span class="side-label">System Status</span>
-        </button>
-        <button id="side-benchmarks" onclick="navigate('benchmarks')" title="Cost & ETA Benchmarks (PostgreSQL)" class="side-btn side-item w-full px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
-          <i data-lucide="bar-chart-3" class="w-4 h-4 shrink-0"></i><span class="side-label">Cost &amp; Benchmarks</span>
-        </button>
-        <button id="side-billing" onclick="navigate('billing',{billingTab:'overview'})" title="Billing, Add Credits (Stripe / PayPal) &amp; Balance" class="side-btn side-item w-full px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
-          <i data-lucide="credit-card" class="w-4 h-4 shrink-0"></i><span class="side-label">Billing &amp; Credits</span>
-        </button>
-        <button id="side-estimator" onclick="navigate('estimator')" title="AI Credit Estimator &amp; Pack Planner (15s–2m, 720p/1080p/4K)" class="side-btn side-item w-full px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
-          <i data-lucide="calculator" class="w-4 h-4 shrink-0"></i><span class="side-label">Credit Estimator</span>
-        </button>
-        <button id="side-usage" onclick="navigate('billing',{billingTab:'usage'})" title="Hourly, Daily &amp; Weekly Usage Analytics" class="side-btn side-item w-full px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
-          <i data-lucide="trending-up" class="w-4 h-4 shrink-0"></i><span class="side-label">Usage Analytics</span>
-        </button>
-        <button id="side-brand" onclick="navigate('brand')" title="Org Brand Kit, Voice Cloning &amp; SFX Library" class="side-btn side-item w-full px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
-          <i data-lucide="palette" class="w-4 h-4 shrink-0"></i><span class="side-label">Brand Kit &amp; Voices</span>
-        </button>
-        <button id="side-scheduler" onclick="navigate('scheduler')" title="Multi-Platform Social Scheduler (YouTube, TikTok, Reels)" class="side-btn side-item w-full px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
-          <i data-lucide="calendar-clock" class="w-4 h-4 shrink-0"></i><span class="side-label">Social Scheduler</span>
-        </button>
-        <button id="side-enterprise" onclick="navigate('enterprise')" title="Client Review Links, Approvals, API Keys, Webhooks &amp; Audit Logs" class="side-btn side-item w-full px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
-          <i data-lucide="shield-check" class="w-4 h-4 shrink-0"></i><span class="side-label">Enterprise Hub</span>
-        </button>
-        <button id="side-trash" onclick="navigate('trash')" title="Deleted Items (7-Day Trash)" class="side-btn side-item w-full px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
-          <i data-lucide="trash-2" class="w-4 h-4 shrink-0"></i><span class="side-label">Deleted Items</span>
+        <button onclick="toggleSidebar()" title="Expand / Collapse Menu" class="p-1.5 rounded-lg text-slate-400 hover:text-indigo-500 hover:bg-indigo-500/10 transition shrink-0">
+          <i id="sidebar-toggle-icon" data-lucide="panel-left-open" class="w-4 h-4"></i>
         </button>
       </div>
 
-      <!-- Quick Production Studios -->
-      <div class="space-y-1">
-        <div class="side-section-title text-[10px] font-bold uppercase tracking-wider text-slate-400 px-2.5 mb-1.5">Studios</div>
-        <button onclick="navigate('create',{createTab:'documentary'})" title="Documentaries" class="side-item w-full px-3 py-2 rounded-lg text-xs font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
-          <i data-lucide="globe-2" class="w-4 h-4 text-indigo-400 shrink-0"></i><span class="side-label" data-i18n="tab_documentary">Documentaries</span>
+      <!-- 1. CORE STUDIO (Always Open) -->
+      <div class="space-y-0.5">
+        <div class="side-section-title text-[10px] font-bold uppercase tracking-wider text-slate-400 px-2 pb-1">Studio</div>
+        <button id="side-dashboard" onclick="navigate('dashboard')" title="Home" class="side-btn side-item w-full font-medium flex items-center gap-2.5 text-slate-300 transition">
+          <i data-lucide="home" class="w-4 h-4 shrink-0"></i><span class="side-label truncate" data-i18n="nav_dashboard">Home</span>
         </button>
-        <button onclick="navigate('create',{createTab:'webseries'})" title="Web Series" class="side-item w-full px-3 py-2 rounded-lg text-xs font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
-          <i data-lucide="users" class="w-4 h-4 text-violet-400 shrink-0"></i><span class="side-label" data-i18n="tab_webseries">Web Series</span>
+        <button id="side-create" onclick="navigate('create')" title="New Production" class="side-btn side-item w-full font-medium flex items-center gap-2.5 text-slate-300 transition">
+          <i data-lucide="clapperboard" class="w-4 h-4 shrink-0"></i><span class="side-label truncate" data-i18n="nav_create">New Production</span>
         </button>
-        <button onclick="navigate('create',{createTab:'skit'})" title="Skits & Short Films" class="side-item w-full px-3 py-2 rounded-lg text-xs font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
-          <i data-lucide="laugh" class="w-4 h-4 text-amber-400 shrink-0"></i><span class="side-label" data-i18n="tab_skit">Skits & Short Films</span>
+        <button id="side-workflow" onclick="navigate('workflow')" title="Production Pipeline" class="side-btn side-item w-full font-medium flex items-center gap-2.5 text-slate-300 transition">
+          <i data-lucide="git-branch" class="w-4 h-4 shrink-0"></i><span class="side-label truncate" data-i18n="nav_workflow">Production Pipeline</span>
         </button>
-        <button onclick="navigate('create',{createTab:'music'})" title="Music & Dance" class="side-item w-full px-3 py-2 rounded-lg text-xs font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
-          <i data-lucide="music" class="w-4 h-4 text-emerald-400 shrink-0"></i><span class="side-label" data-i18n="tab_music">Music & Dance</span>
+        <button id="side-timeline" onclick="navigate('timeline')" title="Timeline Studio" class="side-btn side-item w-full font-medium flex items-center gap-2.5 text-slate-300 transition">
+          <i data-lucide="scissors" class="w-4 h-4 shrink-0"></i><span class="side-label truncate" data-i18n="nav_timeline">Timeline Studio</span>
         </button>
-        <button onclick="navigate('create',{createTab:'concert'})" title="Concerts / Psytrance" class="side-item w-full px-3 py-2 rounded-lg text-xs font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
-          <i data-lucide="sparkles" class="w-4 h-4 text-pink-400 shrink-0"></i><span class="side-label" data-i18n="tab_concert">Concerts / Psytrance</span>
+        <button id="side-ask_producer" onclick="navigate('ask_producer')" title="Ask Lumina Producer" class="side-btn side-item w-full font-medium flex items-center gap-2.5 text-slate-300 transition">
+          <i data-lucide="sparkles" class="w-4 h-4 text-fuchsia-500 shrink-0"></i><span class="side-label truncate">Ask Lumina AI</span>
         </button>
-        <button onclick="navigate('create',{createTab:'devotional'})" title="Devotional & Mythology" class="side-item w-full px-3 py-2 rounded-lg text-xs font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
-          <i data-lucide="flame" class="w-4 h-4 text-orange-400 shrink-0"></i><span class="side-label" data-i18n="tab_devotional">Devotional & Mythology</span>
-        </button>
-        <button onclick="navigate('create',{createTab:'podcast'})" title="AI Video Podcasts" class="side-item w-full px-3 py-2 rounded-lg text-xs font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
-          <i data-lucide="mic" class="w-4 h-4 text-sky-400 shrink-0"></i><span class="side-label">Podcasts</span>
-        </button>
-        <button onclick="navigate('create',{createTab:'product_review'})" title="Product Reviews (On-Camera &amp; Faceless Hands-Only)" class="side-item w-full px-3 py-2 rounded-lg text-xs font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
-          <i data-lucide="package-check" class="w-4 h-4 text-emerald-400 shrink-0"></i><span class="side-label">Product Reviews</span>
-        </button>
-        <button onclick="navigate('create',{createTab:'advertising'})" title="Advertising &amp; Commercials" class="side-item w-full px-3 py-2 rounded-lg text-xs font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
-          <i data-lucide="megaphone" class="w-4 h-4 text-rose-400 shrink-0"></i><span class="side-label">Advertising</span>
-        </button>
-        <button onclick="navigate('create',{createTab:'diy'})" title="DIY &amp; How-To Tutorials" class="side-item w-full px-3 py-2 rounded-lg text-xs font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
-          <i data-lucide="wrench" class="w-4 h-4 text-amber-400 shrink-0"></i><span class="side-label">DIY &amp; How-To</span>
-        </button>
-        <button onclick="navigate('create',{createTab:'training_hr'})" title="Corporate Training &amp; HR Onboarding" class="side-item w-full px-3 py-2 rounded-lg text-xs font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
-          <i data-lucide="graduation-cap" class="w-4 h-4 text-indigo-400 shrink-0"></i><span class="side-label">Training &amp; HR</span>
-        </button>
-        <button onclick="navigate('create',{createTab:'real_estate'})" title="Real Estate &amp; Property Tours" class="side-item w-full px-3 py-2 rounded-lg text-xs font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
-          <i data-lucide="building-2" class="w-4 h-4 text-emerald-400 shrink-0"></i><span class="side-label">Real Estate</span>
-        </button>
-        <button onclick="navigate('create',{createTab:'explainer'})" title="SaaS Explainers &amp; Sales Pitch" class="side-item w-full px-3 py-2 rounded-lg text-xs font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
-          <i data-lucide="presentation" class="w-4 h-4 text-violet-400 shrink-0"></i><span class="side-label">SaaS &amp; Sales Pitch</span>
-        </button>
-        <button onclick="navigate('create',{createTab:'news_briefing'})" title="News Anchor &amp; Market Briefings" class="side-item w-full px-3 py-2 rounded-lg text-xs font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
-          <i data-lucide="newspaper" class="w-4 h-4 text-sky-400 shrink-0"></i><span class="side-label">News &amp; Briefings</span>
-        </button>
-        <button onclick="navigate('create',{createTab:'education'})" title="Education &amp; Micro-Lessons" class="side-item w-full px-3 py-2 rounded-lg text-xs font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
-          <i data-lucide="book-open" class="w-4 h-4 text-teal-400 shrink-0"></i><span class="side-label">Education</span>
-        </button>
-        <button onclick="navigate('create',{createTab:'virtual_teacher'})" title="Virtual Teacher &amp; Classroom Lessons" class="side-item w-full px-3 py-2 rounded-lg text-xs font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
-          <i data-lucide="user-check" class="w-4 h-4 text-cyan-400 shrink-0"></i><span class="side-label">Virtual Teacher</span>
-        </button>
-        <button onclick="navigate('create',{createTab:'tutoring'})" title="1-on-1 Tutoring &amp; Exam Prep" class="side-item w-full px-3 py-2 rounded-lg text-xs font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
-          <i data-lucide="pencil-ruler" class="w-4 h-4 text-lime-400 shrink-0"></i><span class="side-label">Tutoring &amp; Exam Prep</span>
-        </button>
-        <button onclick="navigate('create',{createTab:'tutorial'})" title="Step-by-Step Software &amp; App Tutorials" class="side-item w-full px-3 py-2 rounded-lg text-xs font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
-          <i data-lucide="monitor-play" class="w-4 h-4 text-blue-400 shrink-0"></i><span class="side-label">Tutorials &amp; How-To</span>
-        </button>
-        <button onclick="navigate('create',{createTab:'tech_training'})" title="Technical &amp; Engineering Training" class="side-item w-full px-3 py-2 rounded-lg text-xs font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
-          <i data-lucide="cpu" class="w-4 h-4 text-orange-400 shrink-0"></i><span class="side-label">Technical Training</span>
-        </button>
-        <button onclick="navigate('create',{createTab:'event_film'})" title="Weddings, Celebrations &amp; Event Films" class="side-item w-full px-3 py-2 rounded-lg text-xs font-medium flex items-center gap-2.5 text-slate-300 hover:bg-slate-800/60 transition">
-          <i data-lucide="heart" class="w-4 h-4 text-pink-400 shrink-0"></i><span class="side-label">Weddings &amp; Events</span>
+        <button id="side-cinema_director" onclick="navigate('cinema_director')" title="Cinema Director (Pro)" class="side-btn side-item w-full font-medium flex items-center gap-2.5 text-slate-300 transition">
+          <i data-lucide="film" class="w-4 h-4 text-amber-500 shrink-0"></i><span class="side-label truncate">Cinema Director</span>
         </button>
       </div>
+
+      <!-- 2. LIBRARIES & MARKETPLACE (Open) -->
+      <details class="nav-group space-y-0.5 pt-2 border-t border-slate-800/30" open>
+        <summary class="side-section-title flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-slate-400 px-2 pb-1">
+          <span>Library &amp; Market</span><span class="nav-chev text-[9px]">▸</span>
+        </summary>
+        <div class="space-y-0.5">
+          <button id="side-references" onclick="navigate('references')" title="Reference Library" class="side-btn side-item w-full font-medium flex items-center gap-2.5 text-slate-300 transition">
+            <i data-lucide="users" class="w-4 h-4 shrink-0"></i><span class="side-label truncate">Reference Library</span>
+          </button>
+          <button id="side-purchased_vault" onclick="navigate('purchased_vault')" title="Purchased Vault" class="side-btn side-item w-full font-medium flex items-center gap-2.5 text-slate-300 transition">
+            <i data-lucide="shopping-bag" class="w-4 h-4 text-emerald-500 shrink-0"></i><span class="side-label truncate">Purchased Vault</span>
+          </button>
+          <button id="side-marketplace" onclick="navigate('marketplace')" title="Creator Marketplace" class="side-btn side-item w-full font-medium flex items-center gap-2.5 text-slate-300 transition">
+            <i data-lucide="store" class="w-4 h-4 text-amber-500 shrink-0"></i><span class="side-label truncate">Marketplace</span>
+          </button>
+          <button id="side-brand" onclick="navigate('brand')" title="Brand Kit &amp; Voices" class="side-btn side-item w-full font-medium flex items-center gap-2.5 text-slate-300 transition">
+            <i data-lucide="palette" class="w-4 h-4 shrink-0"></i><span class="side-label truncate">Brand Kit &amp; Voices</span>
+          </button>
+        </div>
+      </details>
+
+      <!-- 3. CREATIVE TOOLS (Collapsible) -->
+      <details class="nav-group space-y-0.5 pt-2 border-t border-slate-800/30">
+        <summary class="side-section-title flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-slate-400 px-2 pb-1">
+          <span>Creative Tools</span><span class="nav-chev text-[9px]">▸</span>
+        </summary>
+        <div class="space-y-0.5">
+          <button id="side-images" onclick="navigate('images')" title="Image Studio" class="side-btn side-item w-full font-medium flex items-center gap-2.5 text-slate-300 transition">
+            <i data-lucide="image-plus" class="w-4 h-4 shrink-0"></i><span class="side-label truncate">Image Studio</span>
+          </button>
+          <button id="side-music" onclick="navigate('music')" title="Music Studio" class="side-btn side-item w-full font-medium flex items-center gap-2.5 text-slate-300 transition">
+            <i data-lucide="music" class="w-4 h-4 shrink-0"></i><span class="side-label truncate">Music Studio</span>
+          </button>
+          <button id="side-templates" onclick="navigate('templates')" title="Templates &amp; UGC Ads" class="side-btn side-item w-full font-medium flex items-center gap-2.5 text-slate-300 transition">
+            <i data-lucide="layout-grid" class="w-4 h-4 shrink-0"></i><span class="side-label truncate">Templates &amp; Ads</span>
+          </button>
+          <button id="side-dubbing" onclick="navigate('dubbing')" title="Dubbing &amp; Publish" class="side-btn side-item w-full font-medium flex items-center gap-2.5 text-slate-300 transition">
+            <i data-lucide="languages" class="w-4 h-4 shrink-0"></i><span class="side-label truncate">Dubbing Studio</span>
+          </button>
+          <button id="side-ingest_dub" onclick="navigate('ingest_dub')" title="Audio/Video → Script &amp; Dub" class="side-btn side-item w-full font-medium flex items-center gap-2.5 text-slate-300 transition">
+            <i data-lucide="file-audio-2" class="w-4 h-4 text-fuchsia-500 shrink-0"></i><span class="side-label truncate">Audio/Video Dub</span>
+          </button>
+          <button id="side-enhancer" onclick="navigate('enhancer')" title="Media &amp; Footage Enhancer" class="side-btn side-item w-full font-medium flex items-center gap-2.5 text-slate-300 transition">
+            <i data-lucide="wand-2" class="w-4 h-4 text-amber-500 shrink-0"></i><span class="side-label truncate">Media Enhancer</span>
+          </button>
+          <a href="/mobile" target="_blank" title="Mobile Quick-Capture" class="side-btn side-item w-full font-medium flex items-center gap-2.5 text-slate-300 transition">
+            <i data-lucide="smartphone" class="w-4 h-4 text-pink-500 shrink-0"></i><span class="side-label truncate">Mobile Capture ↗</span>
+          </a>
+        </div>
+      </details>
+
+      <!-- 4. PUBLISH, BILLING & ADMIN (Collapsible) -->
+      <details class="nav-group space-y-0.5 pt-2 border-t border-slate-800/30">
+        <summary class="side-section-title flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-slate-400 px-2 pb-1">
+          <span>Publish &amp; Account</span><span class="nav-chev text-[9px]">▸</span>
+        </summary>
+        <div class="space-y-0.5">
+          <button id="side-channels" onclick="navigate('channels')" title="Channels" class="side-btn side-item w-full font-medium flex items-center gap-2.5 text-slate-300 transition">
+            <i data-lucide="radio" class="w-4 h-4 shrink-0"></i><span class="side-label truncate">Channels</span>
+          </button>
+          <button id="side-scheduler" onclick="navigate('scheduler')" title="Social Scheduler" class="side-btn side-item w-full font-medium flex items-center gap-2.5 text-slate-300 transition">
+            <i data-lucide="calendar-clock" class="w-4 h-4 shrink-0"></i><span class="side-label truncate">Social Scheduler</span>
+          </button>
+          <button id="side-billing" onclick="navigate('billing',{billingTab:'overview'})" title="Billing &amp; Credits" class="side-btn side-item w-full font-medium flex items-center gap-2.5 text-slate-300 transition">
+            <i data-lucide="credit-card" class="w-4 h-4 shrink-0"></i><span class="side-label truncate">Billing &amp; Credits</span>
+          </button>
+          <button id="side-usage" onclick="navigate('billing',{billingTab:'usage'})" title="Usage Analytics" class="side-btn side-item w-full font-medium flex items-center gap-2.5 text-slate-300 transition">
+            <i data-lucide="trending-up" class="w-4 h-4 shrink-0"></i><span class="side-label truncate">Usage Analytics</span>
+          </button>
+          <button id="side-estimator" onclick="navigate('estimator')" title="Credit Estimator" class="side-btn side-item w-full font-medium flex items-center gap-2.5 text-slate-300 transition">
+            <i data-lucide="calculator" class="w-4 h-4 shrink-0"></i><span class="side-label truncate">Credit Estimator</span>
+          </button>
+          <button id="side-benchmarks" onclick="navigate('benchmarks')" title="Cost &amp; Benchmarks" class="side-btn side-item w-full font-medium flex items-center gap-2.5 text-slate-300 transition">
+            <i data-lucide="bar-chart-3" class="w-4 h-4 shrink-0"></i><span class="side-label truncate">Benchmarks</span>
+          </button>
+          <button id="side-platform_hub" onclick="navigate('platform_hub')" title="AI Platform Hub" class="side-btn side-item w-full font-medium flex items-center gap-2.5 text-slate-300 transition">
+            <i data-lucide="rocket" class="w-4 h-4 text-emerald-500 shrink-0"></i><span class="side-label truncate">AI Platform Hub</span>
+          </button>
+          <button id="side-enterprise" onclick="navigate('enterprise')" title="Enterprise Hub" class="side-btn side-item w-full font-medium flex items-center gap-2.5 text-slate-300 transition">
+            <i data-lucide="shield-check" class="w-4 h-4 shrink-0"></i><span class="side-label truncate">Enterprise Hub</span>
+          </button>
+          <button id="side-status" onclick="navigate('status')" title="System Status" class="side-btn side-item w-full font-medium flex items-center gap-2.5 text-slate-300 transition">
+            <i data-lucide="activity" class="w-4 h-4 shrink-0"></i><span class="side-label truncate">System Status</span>
+          </button>
+          <button id="side-trash" onclick="navigate('trash')" title="Deleted Items" class="side-btn side-item w-full font-medium flex items-center gap-2.5 text-slate-300 transition">
+            <i data-lucide="trash-2" class="w-4 h-4 shrink-0"></i><span class="side-label truncate">Deleted Items</span>
+          </button>
+        </div>
+      </details>
     </div>
 
-    <!-- Bottom Channel & GPU Card -->
-    <div class="space-y-2.5 pt-3 border-t border-slate-800/80">
-      <button onclick="openChannelModal()" title="Connect Channel" class="side-item w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs font-semibold flex items-center gap-2 hover:border-indigo-400 transition">
-        <i data-lucide="plug" class="w-4 h-4 text-indigo-400 shrink-0"></i><span class="side-label" data-i18n="connect_channel">Connect Channel</span>
-      </button>
-      <div id="autoscaler-pill" class="px-2.5 py-2 rounded-xl text-[11px] bg-slate-900/90 border border-slate-800 text-slate-300 space-y-1.5 side-label">
-        <div class="flex items-center justify-between gap-1.5">
-          <span id="autoscaler-label" class="font-semibold truncate">⚡ Autoscaler: Checking...</span>
-          <button id="autoscaler-btn" onclick="autoscalerAction('pause')" class="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-indigo-600 text-[10px] font-bold text-slate-200 transition shrink-0">Pause</button>
+    <!-- Compact Footer -->
+    <div class="space-y-1.5 pt-2.5 border-t border-slate-800/40 shrink-0">
+      <div id="autoscaler-pill" class="px-2.5 py-1.5 rounded-lg text-[10px] bg-slate-900/80 border border-slate-800 text-slate-300 space-y-1 side-label">
+        <div class="flex items-center justify-between gap-1">
+          <span id="autoscaler-label" class="font-semibold truncate">⚡ Autoscaler</span>
+          <button id="autoscaler-btn" onclick="autoscalerAction('pause')" class="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-indigo-600 text-[9px] font-bold text-slate-200 transition shrink-0">Pause</button>
         </div>
-        <div id="autoscaler-sub" class="hidden text-[10px] text-amber-400 flex items-center justify-between gap-1"></div>
+        <div id="autoscaler-sub" class="hidden text-[9px] text-amber-400 flex items-center justify-between gap-1"></div>
       </div>
-      <div id="gpu-pill" title="GPU Status" class="flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-medium bg-slate-900 border border-slate-800 text-slate-400">
-        <span id="gpu-dot" class="w-2.5 h-2.5 rounded-full bg-slate-500 shrink-0"></span>
+      <div id="gpu-pill" title="GPU Status" class="flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-slate-900/70 border border-slate-800 text-slate-400">
+        <span id="gpu-dot" class="w-2 h-2 rounded-full bg-slate-500 shrink-0"></span>
         <span id="gpu-label" class="side-label truncate">Checking GPU...</span>
       </div>
     </div>
@@ -278,12 +339,12 @@
       </div>
 
       <div class="flex flex-wrap items-center gap-2 min-w-0">
-        <!-- Live Balance, AI Credits & Burn Rate Pill -->
-        <button id="top-wallet-pill" onclick="openBillingModal()" title="Available Balance, Equivalent AI Credits &amp; Multi-Provider Top-Up (Vast.ai, Gemini, fal.ai, Suno)" class="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-emerald-500/40 hover:border-emerald-400 text-xs font-semibold flex items-center gap-2 transition shadow-sm">
-          <span class="text-emerald-400 font-extrabold" id="top-wallet-usd">$--.--</span>
-          <span class="text-slate-600">•</span>
-          <span class="text-indigo-400 font-bold" id="top-wallet-credits">-- cr</span>
-          <span id="top-wallet-rate" class="hidden md:inline px-1.5 py-0.5 rounded bg-slate-800 text-[10px] font-bold text-slate-300">$0.00/hr</span>
+        <!-- Live Balance, AI Credits & Burn Rate Pill (USD + $/hr shown ONLY for Admin & QA Agent) -->
+        <button id="top-wallet-pill" onclick="openBillingModal()" title="Available AI Credits &amp; Top-Up" class="px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-700 hover:border-indigo-500 text-xs font-semibold flex items-center gap-2 transition shadow-sm">
+          <span class="hidden text-emerald-400 font-extrabold tracking-tight" id="top-wallet-usd">$--.--</span>
+          <span class="hidden text-slate-400" id="top-wallet-sep">•</span>
+          <span class="text-indigo-400 font-extrabold tracking-tight" id="top-wallet-credits">-- cr</span>
+          <span id="top-wallet-rate" class="hidden px-1.5 py-0.5 rounded-md bg-slate-800 text-[10px] font-bold text-slate-300">$0.00/hr</span>
         </button>
         <!-- Notifications Bell -->
         <button id="top-notif-btn" onclick="openNotificationsModal()" title="Notifications &amp; Alerts (lumina-notifications)" class="relative p-1.5 rounded-lg bg-slate-900 border border-slate-700/80 hover:border-indigo-500 text-slate-200 transition">
@@ -555,6 +616,6 @@
   <!-- Toast Notification Container -->
   <div id="app-toast-host" class="fixed bottom-5 right-5 z-[70] flex flex-col gap-2 pointer-events-none"></div>
 
-  <script type="module" src="/static/app.js?v=20261224styles20"></script>
+  <script type="module" src="/static/app.js?v=20261224rev29"></script>
 </body>
 </html>
